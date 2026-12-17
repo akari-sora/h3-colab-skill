@@ -95,3 +95,121 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 |---|---|
 | 配音 6 秒 | 14 秒 |
 | 影片 3 秒、480P、9:16、純文字 | 25 秒 |
+
+---
+
+# Apple Silicon Mac 版：用 MLX 在 Mac 上跑（`h3mac.py`）
+
+沒有 NVIDIA 顯示卡、但有 **M 系列晶片、24 GB 以上統一記憶體**的 Mac，用這一版：
+同一份 `manifest.json`、同一套提示詞規則，生成交給 Mac 上的 MLX 引擎
+[minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0），不用 ComfyUI、不用 Colab。
+
+| | 本地版（`h3local.py`） | Mac 版（`h3mac.py`） |
+|---|---|---|
+| 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
+| 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
+| 模型 | 約 50 GB | 約 117 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器，全部在 `~/h3` |
+| 能做什麼 | 全部 | **只有純文字影片（`mode: "text"`）**，其他種類標成 `skipped`（見下表） |
+| 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
+
+底層是 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
+原生 MLX 的 Turbo v4 LoRA。DiT 一個區塊一個區塊從 SSD 串流進來，所以 38 GB 的模型在 24 GB 的 Mac 上跑得動。
+
+## 指令
+
+Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所以一律從 `h3mac.sh` 進去
+（它會先裝固定版本、核對過 sha256 的 uv，再用 uv 的 Python 3.12 跑 `h3mac.py`）：
+
+```
+sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
+sh <skill>/scripts/h3mac.sh setup                  # 第一次：裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
+sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
+```
+
+- 全部裝在 `~/h3`（要換地方設 `H3MAC_HOME`）：`minimax-h3-mac/`（引擎＋`.venv`）、`models/`、`bin/ffmpeg`。
+- `setup` 下載固定 commit 的上游引擎原始碼，套上 `h3-multimodal-colab/mac/engine-patches/` 的補丁，`uv sync --frozen`；
+  模型用固定 revision 從 Hugging Face 下載（`HF_HUB_DISABLE_XET=1`，一般 HTTP 比 Xet 快），中斷了再跑一次會接著下載。
+- `run`：一次只跑一段（有鎖，兩批不會同時吃記憶體）、全程 `caffeinate` 不讓 Mac 睡著、每 10 秒回報進度
+  （正在第幾步、預估剩幾分鐘），做好一段就放進 `out/`，每支 mp4 都先用 ffmpeg 整支解碼過、確認有聲音才算成功。
+  兩支以上的影片一樣要先給使用者看規格與**估計時間**，確認後加 `--confirmed`。
+- 每一段的完整紀錄在 manifest 旁邊的 `.h3mac/<id>.log`（引擎輸出＋`/usr/bin/time -l`），
+  引擎實際收到的參數在 `.h3mac/<id>.cmd.json`，各階段耗時在 `.h3mac/<id>.profile.json`。
+
+## 兩個速度檔（`--profile`）
+
+| | `preview`（預設） | `quality` |
+|---|---|---|
+| DiT 次數 | 4（引擎 `--steps 5`） | 8（`--steps 9`） |
+| 480P、16:9、5 秒（864×480） | 估計約 8 分鐘 | 估計約 14 分鐘 |
+| 768×448、5 秒（實測） | 5.7 分鐘 | 約 10.5 分鐘 |
+| 記憶體峰值 | 約 8–9 GB | 約 8–9 GB |
+| 拿來 | 試提示詞、構圖、動作方向 | 定稿 |
+
+兩檔都是：INT8 DiT＋4-bit 文字編碼器＋Turbo v4 LoRA、不開 block cache、影片 VAE 用 bfloat16、一次串流一個區塊。
+為什麼這樣選（數字見最後的實測）：
+
+- Turbo v4 LoRA 的作者建議 4–8 步。4 步是最低：3 步的毛皮出現條紋；12 步比 8 步多 43% 時間，看不出差別。
+- block cache 不開：4 步開了畫面變成雜訊、聲音出現固定的音調條紋；8 步開了快 32%，但成品變成另一支（和不開的 PSNR 只有 16 dB）、動作變少。
+- 影片 VAE 用 bfloat16：解碼 74 秒 → 53 秒、記憶體峰值 13 GB → 8 GB，畫面和 float32 的 PSNR 42.9 dB、SSIM 0.986，肉眼看不出差別；聲音不受影響。
+- 同一個 seed 換成 quality 會得到**另一支**比較細、動作比較多的影片，不是把 preview 放大。
+- 每一段的聲音也檢查過：聲音長度和影片差不到 0.02 秒、平均音量 −11 到 −15 dB、頻譜是會變化的環境聲（沒有固定音調）。
+
+## 每一種工作在 Mac 上
+
+| manifest | Mac 版 | 為什麼 |
+|---|---|---|
+| `video` + `mode: "text"` | ✅ 生成 | 引擎的低記憶體路徑就是為這個做的 |
+| `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）、`extend` | ⏭️ skipped | 引擎只移植了 FL2VA 家族，沒有 Ref2VA 的參考圖／參考聲音打包與權重 |
+| `video` + `mode: "frames"` | ⏭️ skipped | 低記憶體路徑不收圖片（`pipeline.py`：`low-memory mode currently supports text-to-video only`），4-bit 文字編碼器沒有視覺塔；常駐路徑要放 BF16 文字編碼器（約 49 GB）＋影片 VAE，24 GB 放不下，而且上游把圖片列併進文字列的 `mx.where` 形狀對不上（實測 broadcast 錯誤） |
+| `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
+| `image` | ⏭️ skipped | P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
+| `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音） |
+
+skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"reason"`），其他段照跑。
+引擎做不到、但照樣生成的地方一律寫成 `warning`，不會默默改掉：
+
+- `intensity` 不是 `off`：動作 LoRA 只有 ComfyUI 版有，這一段照 off 生成。
+- 有寫 `model_set`：Mac 版只有一組權重，兩個選項都用它。
+- `fast: false`：這一段改用 quality 的步數。
+- `seconds`：引擎把影格數補到 17n+5（5 秒＝124 格＝5.17 秒）；差超過 0.25 秒會註明實際長度；短於 5 秒沒有驗證過。
+- `resolution: "1080P"`：超過 H3 的畫布上限（768×1344 像素），skipped。720P 可以跑，但時間約是 480P 的 3 倍。
+- 沒給 `seed` 就隨機挑一個，寫進 `results.json`，要重現就照填。
+
+## 排錯（Mac）
+
+| 症狀 | 處理 |
+|---|---|
+| `xcode-select: note: No developer tools were found` | 用了系統的 `python3`／`git`。改用 `sh h3mac.sh …`，不用裝 Xcode |
+| `check`：記憶體可用不到 17 GB | 關掉瀏覽器、其他模型或大型 App 再跑；生成時記憶體峰值約 8–9 GB |
+| `已經有一批在跑` | 24 GB 一次只能跑一段：等前一批做完（看 `.h3mac/<id>.log`） |
+| 某一段 `error` | 看 `out/results.json` 的 `error` 和 `.h3mac/<id>.log` 的最後幾行，只重送那一段（做好的會自動跳過） |
+| 下載中斷 | 再跑一次 `setup`，會接著下載；同一個檔案失敗兩次就會停下來回報 |
+
+## 實測（2026-12-18，Mac mini、Apple M6（12 核 GPU）、24 GB、macOS 27.3）
+
+同一個提示詞（上游 `examples/int8-turbo-768x448` 那支狐狸）、seed 42、768×448、5 秒（124 格）。時間是 `/usr/bin/time -l` 的整段時間，
+記憶體是它的 peak memory footprint；全程沒有用到 swap。同樣設定重跑兩次輸出完全一樣，所以下面的差別都來自設定本身。
+
+| 設定 | DiT 次數 | 每次 | 整段 | 記憶體峰值 | 看過畫面與聲音 |
+|---|---:|---:|---:|---:|---|
+| 8 步（上游食譜，float32 VAE） | 8 | 70.0 秒 | 650 秒 | 13.2 GB | 和上游 M4 Pro 的範例逐格相同；M4 Pro 要 1,378 秒 |
+| 4 步（float32 VAE） | 4 | 70.7 秒 | 373 秒 | 13.4 GB | 乾淨、比較軟、動作少一點 |
+| **4 步＋bfloat16 VAE（preview）** | 4 | 68.5 秒 | **343 秒** | **7.9 GB** | 和 float32 VAE PSNR 42.9 dB，看不出差別 |
+| 3 步 | 3 | 70.6 秒 | 302 秒 | 13.4 GB | 毛皮有條紋，不用 |
+| 12 步 | 12 | 69.9 秒 | 929 秒 | 13.7 GB | 和 8 步看不出差別 |
+| 8 步＋block cache | 8（4 次用快取） | 平均 43.5 秒 | 439 秒 | 13.9 GB | 變成另一支、動作少 |
+| 4 步＋block cache | 4（2 次用快取） | 平均 43.9 秒 | 266 秒 | 14.0 GB | **壞掉**：畫面雜訊、聲音有固定音調條紋 |
+| 8 步、BF16 文字編碼器 | 8 | 70.0 秒 | 656 秒 | 15.5 GB | 不同但沒有比較好，不用 |
+
+只跑 2 次 DiT 的篩選（每次的秒數才是重點）：
+
+| 設定 | 每次 | 結論 |
+|---|---:|---|
+| 基準（每次載 1 個區塊、記憶體上限 16 GB、guard 開），跑兩次 | 70.7／71.1 秒 | |
+| 每次載 2／4 個區塊 | 71.4／71.0 秒 | 沒差 |
+| 記憶體上限 19／12 GB；關掉 guard | 71.3／70.8／70.3 秒 | 沒差（峰值都在 13 GB 左右，上限沒有作用） |
+| MLX 0.32.5（macOS 27 版） | 79.2 秒 | 慢 12%，留在鎖定的 0.32.0 |
+| 預讀下一個區塊（`F_RDADVISE`） | 74.1 秒 | 慢 5%，不用 |
+| 864×480（480P） | 92.5 秒 | 480P 的估計就用這個數字 |
+
+時間花在哪（2 次 DiT 的剖析）：線性層 55%、attention 28%、從 SSD 載入區塊約 1%；影片 VAE 解碼 float32 74 秒、bfloat16 53 秒；文字編碼器 8 秒。

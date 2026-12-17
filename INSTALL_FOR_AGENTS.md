@@ -24,6 +24,13 @@ and running (https://comfy.org/download), an NVIDIA GPU with 16 GB+ VRAM and abo
 there is no colab-cli, no login and no compute units: still run Step 2 (it copies the skill), skip Step 3, and
 follow `localguide.md` (`scripts/h3local.py check` -> `setup` -> `run`). No answer -> Colab.
 
+On an **Apple Silicon Mac** (`uname -sm` prints `Darwin arm64`, 24 GB+ unified memory, ~140 GB free disk), local mode
+is the MLX backend instead of ComfyUI, and it makes **text-to-video only** (say so before installing). Copy the
+`h3-multimodal-colab` folder into the skills folder (Step 2 does that), skip Step 3, then run
+`sh <skill>/scripts/h3mac.sh setup` (it installs uv, Python 3.12, the engine and ffmpeg under `~/h3` and downloads
+about 117 GB). Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
+See the "Apple Silicon Mac" part of `localguide.md`.
+
 Only continue after the user agrees.
 
 ## Step 2 — Install
