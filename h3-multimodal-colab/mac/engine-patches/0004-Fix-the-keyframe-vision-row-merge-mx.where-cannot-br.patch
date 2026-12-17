@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:50:48 +0800
+Subject: [PATCH 4/9] Fix the keyframe vision-row merge: mx.where cannot
+ broadcast it
+
+MiniMaxH3TextEncoder.encode put the vision tower's rows into the prompt
+embeddings with mx.where(mask[..., None], rows[None], embeds). That
+broadcasts (1, L, 1) against (1, N, D) and fails whenever N != L, i.e. for
+every request with a keyframe ("broadcast_shapes ... cannot be broadcast").
+merge_vision_rows scatters the rows onto the <|image_pad|> positions.
+
+tests/test_vision_merge.py reproduces the old error and checks the rows land
+on the pad positions, in order, with the text rows untouched.
+---
+ minimax_h3_mlx/text_encoder.py | 16 ++++++++++++-
+ tests/test_vision_merge.py     | 44 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_vision_merge.py
+
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index f7d7a1f..8ab8581 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -33,6 +33,20 @@ from .config import TAG_TEXT, TAG_VIDEO
+ from .packing import TEXT_ENCODER_LAYER
+ 
+ 
++def merge_vision_rows(inputs_embeds: mx.array, image_mask: mx.array, vision_rows: mx.array) -> mx.array:
++    """Put the vision tower's rows at the ``<|image_pad|>`` positions of ``inputs_embeds`` (batch 1).
++
++    ``vision_rows`` holds one row per pad token, in order. A plain ``mx.where(mask, rows[None], embeds)``
++    cannot express this: it broadcasts ``(1, L, 1)`` against ``(1, N, D)`` and fails whenever N != L.
++    """
++    positions = np.flatnonzero(np.array(image_mask).reshape(-1))
++    if len(positions) != vision_rows.shape[0]:
++        raise ValueError(f"{len(positions)} image pad tokens but {vision_rows.shape[0]} vision rows")
++    merged = mx.array(inputs_embeds)
++    merged[0, mx.array(positions, dtype=mx.uint32)] = vision_rows.astype(inputs_embeds.dtype)
++    return merged
++
++
+ class MiniMaxH3TextEncoder:
+     """Qwen3-VL-32B truncated to the layers MiniMax-H3 actually conditions on."""
+ 
+@@ -442,7 +456,7 @@ class MiniMaxH3TextEncoder:
+             )
+             inputs_embeds = self.language.embed_tokens(input_ids)
+             image_mask = input_ids == self.image_token_id
+-            inputs_embeds = mx.where(image_mask[..., None], hidden.astype(inputs_embeds.dtype)[None], inputs_embeds)
++            inputs_embeds = merge_vision_rows(inputs_embeds, image_mask, hidden)
+             visual_pos_masks = image_mask
+ 
+         # Qwen3-VL's 3D M-RoPE index, derived from the vision-start/pad token ids.
+diff --git a/tests/test_vision_merge.py b/tests/test_vision_merge.py
+new file mode 100644
+index 0000000..6f9a40a
+--- /dev/null
++++ b/tests/test_vision_merge.py
+@@ -0,0 +1,44 @@
++"""Keyframe vision rows must land on the <|image_pad|> positions; the upstream mx.where merge could not."""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import mlx.core as mx
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx.text_encoder import merge_vision_rows
++
++
++def main() -> None:
++    L, N, D = 10, 4, 8
++    embeds = mx.zeros((1, L, D))
++    rows = mx.arange(N * D, dtype=mx.float32).reshape(N, D) + 1
++    mask = mx.array([[0, 0, 1, 1, 1, 1, 0, 0, 0, 0]]).astype(mx.bool_)
++
++    # the old expression in MiniMaxH3TextEncoder.encode
++    try:
++        mx.eval(mx.where(mask[..., None], rows[None], embeds))
++        raise AssertionError("the old merge unexpectedly broadcast")
++    except ValueError as exc:
++        assert "broadcast" in str(exc), exc
++
++    merged = merge_vision_rows(embeds, mask, rows)
++    got = np.array(merged[0])
++    assert np.array_equal(got[2:6], np.array(rows)), "vision rows not at the pad positions, in order"
++    assert not got[[0, 1, 6, 7, 8, 9]].any(), "text rows changed"
++    assert not np.array(embeds).any(), "input modified in place"
++
++    try:
++        merge_vision_rows(embeds, mask, rows[:3])
++        raise AssertionError("a row-count mismatch must be refused")
++    except ValueError:
++        pass
++    print("vision merge: old mx.where fails to broadcast; new merge places 4 rows at pads 2..5, text untouched")
++
++
++if __name__ == "__main__":
++    main()

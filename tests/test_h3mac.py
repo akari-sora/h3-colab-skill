@@ -48,7 +48,6 @@ class Plan(unittest.TestCase):
         cases = {
             "ref": text_job(mode="ref"),
             "default mode is ref": {k: v for k, v in text_job().items() if k != "mode"},
-            "frames": text_job(mode="frames", first="inputs/a.png"),
             "image": {"id": "img", "type": "image", "prompt": "x"},
             "tts": {"id": "line", "type": "tts", "prompt": "x"},
             "drive_audio": text_job(drive_audio="inputs/song.wav"),
@@ -60,8 +59,7 @@ class Plan(unittest.TestCase):
                 self.assertIn("skip", p)
                 self.assertGreater(len(p["skip"]), 20)
         self.assertIn("Ref2VA", h3mac.plan_job(cases["ref"], "preview")["skip"])
-        self.assertIn("low-memory", h3mac.plan_job(cases["frames"], "preview")["skip"])
-        for name in ("ref", "frames", "image", "tts", "drive_audio"):  # every refusal names the way out
+        for name in ("ref", "image", "tts", "drive_audio"):  # every refusal names the way out
             self.assertIn("Colab", h3mac.plan_job(cases[name], "preview")["skip"])
 
     def test_what_the_engine_cannot_honour_is_a_warning_not_silence(self):
@@ -92,6 +90,58 @@ class Plan(unittest.TestCase):
     def test_frame_and_token_math(self):
         self.assertEqual([h3mac.frames_for(s) for s in (1, 5, 10, 15)], [39, 124, 243, 362])
         self.assertEqual(h3mac.tokens_for(768, 448, 5), 37 * 14 * 24)
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class Frames(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-kf-"))
+        for name, size in (("a.png", "960x540"), ("b.png", "540x960")):
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:duration=1",
+                            "-frames:v", "1", str(self.dir / name)], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_first_frame_job_becomes_i2va_with_the_keyframe_canvas(self):
+        job = text_job(mode="frames", first="a.png", aspect="auto")
+        p = h3mac.plan_job(job, "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual(p["task"], "I2VA")
+        self.assertEqual((p["width"], p["height"]), (864, 480))  # 480P with the 16:9 keyframe's aspect
+        self.assertTrue(p["prompt"].startswith("For the target video, at 0.00 seconds"))
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertEqual(cmd[cmd.index("--image") + 1], str((self.dir / "a.png").resolve()))
+        self.assertEqual(cmd[cmd.index("--anchor") + 1], "first")
+        self.assertTrue(cmd[cmd.index("--vision-encoder") + 1].endswith("FL2VA/text_encoder"))
+        self.assertTrue(cmd[cmd.index("--text-encoder") + 1].endswith(h3mac.TE4))
+        self.assertGreater(p["estimate_s"], h3mac.plan_job(text_job(), "preview")["estimate_s"])
+
+    def test_first_and_last_become_fl2va_in_order(self):
+        p = h3mac.plan_job(text_job(mode="frames", first="a.png", last="b.png"), "preview", base=self.dir)
+        self.assertEqual(p["task"], "FL2VA")
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        anchors = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--anchor"]
+        self.assertEqual(anchors, ["first", "last"])
+        self.assertIn("aligns with the 5.00-second mark", p["prompt"])
+
+    def test_missing_or_unreadable_keyframes_are_skipped(self):
+        self.assertIn("skip", h3mac.plan_job(text_job(mode="frames", first="@frame01"), "preview", base=self.dir))
+        (self.dir / "bad.png").write_bytes(b"not a picture")
+        self.assertIn("skip", h3mac.plan_job(text_job(mode="frames", first="bad.png"), "preview", base=self.dir))
+        self.assertIn("skip", h3mac.plan_job(text_job(mode="frames"), "preview", base=self.dir))  # no keyframe
+        p = h3mac.plan_job(text_job(mode="frames", first="a.png", drive_audio="x.wav"), "preview", base=self.dir)
+        self.assertIn("skip", p)
+
+    def test_keyframe_match_reads_psnr_and_ssim(self):
+        f = self.dir / "clip.mp4"
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-loop", "1", "-i", str(self.dir / "a.png"), "-t", "1",
+                        "-r", "24", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(f)], check=True)
+        m = h3mac.keyframe_match(f, self.dir / "a.png", 0, 960, 540)
+        self.assertGreater(m["psnr_db"], 25)  # yuv420p + x264 of a test pattern
+        self.assertGreater(m["ssim"], 0.9)
+        other = h3mac.keyframe_match(f, self.dir / "b.png", 0, 960, 540)
+        self.assertLess(other["psnr_db"], m["psnr_db"])
 
 
 class Command(unittest.TestCase):

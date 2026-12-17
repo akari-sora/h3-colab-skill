@@ -10,9 +10,10 @@ without Xcode's command line tools has no working python3 or git).
   sh h3mac.sh setup                         install / download what is missing (idempotent, ~117 GB once)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
 
-What runs here: video jobs with mode "text". Every other job (ref, frames, image, tts, drive_audio) is not
-generated and gets status "skipped" with the reason in out/results.json: the MLX engine has no code path for it
-that fits in 24 GB. Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
+What runs here: video jobs with mode "text", and mode "frames" (first and/or last keyframe: I2VA / FL2VA / L2VA).
+Every other job (ref, image, tts, drive_audio) is not generated and gets status "skipped" with the reason in
+out/results.json: the MLX engine has no code path for it that fits in 24 GB. Nothing is silently changed: anything
+the engine cannot honour is a skip or a warning.
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
 import argparse
@@ -90,17 +91,19 @@ PROFILES = {
 # part of a job (text encoder, loads, bfloat16 VAE decode, mux) is about 120 s. The estimate scales the forward by
 # rows^1.45 (768x448 measured 70 s, i.e. attention grows faster than linear) and the fixed part by pixels x frames.
 MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_frames": 864 * 480 * 124}
+# Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
+# language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
+# (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
+KEYFRAME_TE = "4bit"
+KEYFRAME_FIXED_S = 25.0
 MAX_PIXELS = 768 * 1344  # H3's canvas limit (the engine refuses more)
+G_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電腦做這種工作。"
 SKIP = {
     "ref": "Mac 版不做參考生成（mode: ref，manifest 沒寫 mode 也是 ref）：MLX 引擎只移植了 FL2VA 家族，打包程式"
            "（packing.build_packed_sequence）沒有參考圖／參考聲音的列，Ref2VA 只有 torch 參考碼，也沒有 Ref2VA 的 INT8 權重。"
            "這一段沒有生成。純文字影片請寫 mode: text；" + OTHER_ROUTE,
-    "frames": "Mac 版不做頭尾格（mode: frames）：24 GB 只跑得動引擎的低記憶體路徑，它不收圖片（low-memory mode currently "
-              "supports text-to-video only）；常駐路徑實測不行：4-bit 文字編碼器沒有視覺塔（vision encoder missing 351 "
-              "tensors），BF16 文字編碼器 50 層約 49 GB，8 秒內 swap 就超過 8 GB；上游把圖片列併進文字列的 mx.where 也會"
-              "報 broadcast 錯誤。這一段沒有生成。" + OTHER_ROUTE,
     "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
              "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
     "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流，MLX 引擎不收參考聲音、"
@@ -205,20 +208,72 @@ def estimate_seconds(width, height, seconds, steps):
     return fixed + (steps - 1) * MEASURED["s_per_nfe"] * scale
 
 
-def plan_job(job, profile, rng=None):
+def image_size(path):
+    """(width, height) of a picture, read by ffmpeg (no Pillow in this Python)."""
+    ff = ffmpeg_exe()
+    if not ff:
+        return None
+    head = subprocess.run([ff, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    m = re.search(r"Video: [^\n]*?(\d{2,5})x(\d{2,5})", head)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def keyframe_file(ref, base):
+    """A first/last value: a file next to the manifest, or @id = that earlier job's picture in out/."""
+    base = Path(base or ".")
+    if str(ref).startswith("@"):
+        hits = [p for p in sorted((base / "out").glob(f"{ref[1:]}.*")) if p.suffix.lower() in G_IMAGE_EXT]
+        return hits[0] if hits else None
+    p = base / ref
+    return p if p.is_file() else None
+
+
+def plan_keyframes(job, base, profile, rng):
+    """Frames mode through the skill's own planner (h3graph.plan_video): canvas from the first keyframe when
+    aspect is auto, the alignment line H3 expects, the seed. Returns (plan, images) or (skip reason, None)."""
+    items = {}
+    for anchor in ("first", "last"):
+        ref = job.get(anchor)
+        if not ref:
+            continue
+        path = keyframe_file(ref, base)
+        if path is None:
+            return f"{anchor}: {ref} 找不到（@id 要指向這一批前面做好的圖片；Mac 版不生圖，image 工作會被跳過）", None
+        size = image_size(path)
+        if not size:
+            return f"{anchor}: 讀不到 {path.name} 的大小（不是圖片？）", None
+        items[anchor] = {"kind": "image", "name": str(path), "path": path, "width": size[0], "height": size[1]}
+    try:
+        plan = G.plan_video(dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"]),
+                            first=items.get("first"), last=items.get("last"), rng=rng)
+    except ValueError as e:
+        return str(e), None
+    return plan, [(items[a]["path"], a) for a in ("first", "last") if a in items]
+
+
+def plan_job(job, profile, rng=None, base=None):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
     t, mode = job.get("type"), job.get("mode", "ref")
     if t != "video":
         return {"skip": SKIP[t]}
     if job.get("drive_audio"):
         return {"skip": SKIP["drive_audio"]}
-    if mode in ("ref", "frames", "first_last"):
-        return {"skip": SKIP["frames" if mode != "ref" else "ref"]}
-    if mode != "text":
+    if mode == "ref":
+        return {"skip": SKIP["ref"]}
+    if mode not in ("text", "frames", "first_last"):
         return {"skip": f"未知的 mode：{mode}"}
     p = dict(PROFILES[profile])
     warnings = []
-    width, height = canvas(job, profile)
+    images, task, prompt = [], "T2VA", job["prompt"]
+    if mode == "text":
+        width, height = canvas(job, profile)
+        seed = G.pick_seed(job.get("seed"), rng)
+    else:
+        kplan, images = plan_keyframes(job, base, profile, rng)
+        if images is None:
+            return {"skip": kplan}
+        width, height, seed, task, prompt = (kplan["width"], kplan["height"], kplan["seed"], kplan["task"],
+                                             kplan["final_prompt"])
     if width * height > MAX_PIXELS:
         return {"skip": f"{job.get('resolution')} 是 {width}×{height}，超過 H3 的畫布上限（768×1344 像素），"
                         "引擎不收。改用 720P 以下。"}
@@ -239,10 +294,10 @@ def plan_job(job, profile, rng=None):
     if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
-    seed = G.pick_seed(job.get("seed"), rng)
+    est = estimate_seconds(width, height, seconds, p["steps"]) + (KEYFRAME_FIXED_S if images else 0)
     return {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
-            "steps": p["steps"], "profile": p, "prompt": job["prompt"], "warnings": warnings,
-            "estimate_s": estimate_seconds(width, height, seconds, p["steps"])}
+            "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
+            "images": images, "estimate_s": est}
 
 
 def engine_cmd(plan, output, profile_json):
@@ -272,6 +327,13 @@ def engine_cmd(plan, output, profile_json):
            "--output", str(output)]
     if p["guard"]:
         cmd.append("--memory-pressure-guard")
+    if plan.get("images"):
+        # the vision tower lives in the BF16 text encoder (the 4-bit build drops it)
+        cmd += ["--vision-encoder", str(fl2va / "text_encoder")]
+        if KEYFRAME_TE == "bf16":
+            cmd[cmd.index("--text-encoder") + 1] = str(fl2va / "text_encoder")
+        for path, anchor in plan["images"]:
+            cmd += ["--image", str(Path(path).resolve()), "--anchor", anchor]
     return cmd
 
 
@@ -314,6 +376,21 @@ def media_check(path):
     if m:
         info["audio_mean_db"] = float(m.group(1))
     return info, None
+
+
+def keyframe_match(video, image, n, width, height):
+    """PSNR / SSIM of frame n against the keyframe (stretched to the canvas, as the engine does)."""
+    ff = ffmpeg_exe()
+    graph = (f"[0:v]select=eq(n\\,{n}),format=rgb24[a];[1:v]scale={width}:{height},format=rgb24[b];[a][b]")
+    out = {}
+    for metric, pat in (("psnr", r"average:([\d.]+|inf)"), ("ssim", r"All:([\d.]+)")):
+        err = subprocess.run([ff, "-hide_banner", "-i", str(video), "-i", str(image), "-lavfi", graph + metric,
+                              "-frames:v", "1", "-f", "null", "-"], capture_output=True, text=True).stderr
+        m = re.search(pat, err)
+        if not m:
+            return None
+        out[metric] = m.group(1)
+    return {"frame": n, "psnr_db": round(float(out["psnr"]), 2), "ssim": round(float(out["ssim"]), 3)}
 
 
 # ---------------------------------------------------------------- check
@@ -542,7 +619,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                     continue
             raise
     res = {"type": "video", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
-           "final_prompt": plan["prompt"][:4000], "mode": "text", "width": plan["width"], "height": plan["height"],
+           "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
+           "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
            "peak_memory_gb": peak_memory_gb(log), "weights": WEIGHTS,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
@@ -557,6 +635,12 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     shutil.copy(tmp, dst)
     res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
     warn = list(plan["warnings"])
+    for path, anchor in plan.get("images", []):  # does the clip start / end on the keyframe?
+        n = 0 if anchor == "first" else plan["frames"] - 1
+        match = keyframe_match(dst, path, n, plan["width"], plan["height"])
+        res[f"{anchor}_frame_match"] = match
+        if match and match["psnr_db"] < 20:
+            warn.append(f"{anchor} 那一格和圖片對不上（PSNR {match['psnr_db']} dB）：看一下")
     if info.get("audio_mean_db") is not None and info["audio_mean_db"] < -60:
         warn.append(f"聲音幾乎是靜音（平均 {info['audio_mean_db']} dB）：聽一下")
     if warn:
@@ -567,7 +651,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
 def run(args):
     m, base = load_manifest(args.manifest)
     m = skip_finished(m, base, args.force)
-    plans = {j["id"]: plan_job(j, args.profile) for j in m["jobs"]}
+    plans = {j["id"]: plan_job(j, args.profile, base=base) for j in m["jobs"]}
     for p in plans.values():
         if "skip" not in p:
             p["profile_name"] = args.profile
@@ -611,7 +695,7 @@ def run(args):
                 say(f"⏭️ {jid}：{plan['skip']}")
                 save()
                 continue
-            say(f"▶ {jid}：{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
+            say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
                 f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
             res[jid] = {"type": "video", "status": "running"}
             save()

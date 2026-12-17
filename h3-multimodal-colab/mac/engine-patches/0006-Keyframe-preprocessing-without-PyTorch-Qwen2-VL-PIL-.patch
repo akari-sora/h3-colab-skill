@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:51:14 +0800
+Subject: [PATCH 6/9] Keyframe preprocessing without PyTorch: Qwen2-VL PIL
+ image processor
+
+transformers 5 resolves the FL2VA processor (Qwen2VLImageProcessorFast inside
+Qwen3VLProcessor, which also builds a video processor) to torchvision-backed
+classes, so a keyframe request failed with "requires the PyTorch library" in
+this torch-free port. The new image_processor property uses the PIL backend
+(Qwen2VLImageProcessorPil): same smart-resize and 16 px / merge-2 patching
+in numpy. transformers 4.x keeps the processor's own image processor.
+
+tests/test_image_processor_no_torch.py: 864x480 -> grid (1, 30, 54),
+405 vision tokens, and torch is never imported.
+---
+ minimax_h3_mlx/text_encoder.py         | 18 ++++++++++--
+ tests/test_image_processor_no_torch.py | 40 ++++++++++++++++++++++++++
+ 2 files changed, 56 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_image_processor_no_torch.py
+
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index 43ec528..c0ad82d 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -265,6 +265,20 @@ class MiniMaxH3TextEncoder:
+             self._tokenizer = tokenizer
+         return self._tokenizer
+ 
++    @property
++    def image_processor(self):
++        """Keyframe preprocessing. transformers 5 maps this processor to a torchvision backend (and the full
++        Qwen3VLProcessor also builds a video processor) that need PyTorch; the PIL backend does the same
++        resize/patching with numpy, so the port stays torch-free."""
++        if getattr(self, "_image_processor", None) is None:
++            try:
++                from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
++            except ImportError:  # transformers 4.x: the processor's own (numpy) image processor
++                self._image_processor = self.processor.image_processor
++            else:
++                self._image_processor = Qwen2VLImageProcessorPil.from_pretrained(str(self._processor_dir))
++        return self._image_processor
++
+     @property
+     def processor(self):
+         if self._processor is None:
+@@ -289,10 +303,10 @@ class MiniMaxH3TextEncoder:
+         vision_inputs = None
+ 
+         if images:
+-            vision = self.processor.image_processor(images=images, return_tensors="np")
++            vision = self.image_processor(images=images, return_tensors="np")
+             pixel_values = np.asarray(vision["pixel_values"])
+             grid_thw = np.asarray(vision["image_grid_thw"])
+-            merge = self.processor.image_processor.merge_size**2
++            merge = self.image_processor.merge_size**2
+             start = self.tokenizer.convert_tokens_to_ids("<|vision_start|>")
+             pad = self.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+             end = self.tokenizer.convert_tokens_to_ids("<|vision_end|>")
+diff --git a/tests/test_image_processor_no_torch.py b/tests/test_image_processor_no_torch.py
+new file mode 100644
+index 0000000..f374b6a
+--- /dev/null
++++ b/tests/test_image_processor_no_torch.py
+@@ -0,0 +1,40 @@
++"""Keyframe preprocessing must work without PyTorch (transformers 5 maps the FL2VA processor to torchvision)."""
++from __future__ import annotations
++
++import json
++import sys
++import tempfile
++from pathlib import Path
++from types import SimpleNamespace
++
++from PIL import Image
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx.text_encoder import MiniMaxH3TextEncoder
++
++FL2VA_PREPROCESSOR = {  # MiniMaxAI/MiniMax-H3 FL2VA/processor/preprocessor_config.json
++    "size": {"longest_edge": 16777216, "shortest_edge": 65536}, "patch_size": 16, "temporal_patch_size": 2,
++    "merge_size": 2, "image_mean": [0.5, 0.5, 0.5], "image_std": [0.5, 0.5, 0.5],
++    "processor_class": "Qwen3VLProcessor", "image_processor_type": "Qwen2VLImageProcessorFast",
++}
++
++
++def main() -> None:
++    assert "torch" not in sys.modules
++    with tempfile.TemporaryDirectory() as directory:
++        (Path(directory) / "preprocessor_config.json").write_text(json.dumps(FL2VA_PREPROCESSOR))
++        stub = SimpleNamespace(_processor_dir=Path(directory), _image_processor=None)
++        processor = MiniMaxH3TextEncoder.image_processor.fget(stub)
++        out = processor(images=[Image.new("RGB", (864, 480), (40, 80, 120))] * 2, return_tensors="np")
++    grid = out["image_grid_thw"].tolist()
++    assert grid == [[1, 30, 54], [1, 30, 54]], grid
++    assert out["pixel_values"].shape == (2 * 30 * 54, 3 * 2 * 16 * 16), out["pixel_values"].shape
++    assert processor.merge_size == 2
++    assert "torch" not in sys.modules, "the keyframe path imported torch"
++    print(f"{type(processor).__name__}: 864x480 -> grid {grid[0]}, {30 * 54 // 4} vision tokens, no torch")
++
++
++if __name__ == "__main__":
++    main()
