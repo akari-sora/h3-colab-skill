@@ -351,7 +351,7 @@ def check(args=None, quiet=False):
     for folder, repo, rev, _, need in ASSETS:
         miss = [f for f in need if not (MODELS / folder / f).is_file()]
         if not miss:
-            idx = [MODELS / folder / f for f in need if f.endswith("index.json")]
+            idx = [MODELS / folder / f for f in need if f.endswith(".safetensors.index.json")]
             for ix in idx:  # every shard the index points at
                 shards = set(json.loads(ix.read_text(encoding="utf-8"))["weight_map"].values())
                 miss += [str(Path(ix.parent.name) / s) for s in shards if not (ix.parent / s).is_file()]

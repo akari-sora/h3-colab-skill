@@ -203,6 +203,24 @@ class Pins(unittest.TestCase):
         self.assertTrue(patched <= set(m), patched - set(m))
 
 
+class Check(unittest.TestCase):
+    def test_weights_check_reads_only_shard_indexes(self):
+        """model_index.json (pipeline config) must not be read as a shard index; a missing shard must be reported."""
+        import contextlib, io
+        models = Path(TMP_HOME) / "models"
+        for folder, _, _, _, need in h3mac.ASSETS:
+            for f in need:
+                p = models / folder / f
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps({"weight_map": {"w": "model-00001.safetensors"}})
+                             if f.endswith(".safetensors.index.json") else json.dumps({"_class_name": "x"}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ok = h3mac.check()
+        self.assertFalse(ok)
+        self.assertIn("model-00001.safetensors", out.getvalue())  # the shard the index names is missing
+
+
 class Logs(unittest.TestCase):
     def test_progress_and_peak_memory_are_read_from_the_engine_log(self):
         d = Path(tempfile.mkdtemp())
