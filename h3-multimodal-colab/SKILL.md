@@ -23,6 +23,10 @@ description: Generate pictures, talking videos, video extensions and voice (TTS)
 
 ## 0. 第一次使用：先說花費，再問走哪一條路
 
+**例外：Apple Silicon Mac 上已經裝好 Mac 版**（`uname -sm` 是 `Darwin arm64`，而且
+`sh scripts/h3mac.sh check` 最後印出「✅ 可以開始生成」）：**不用問、不用講 Colab 花費**，純文字影片直接走
+下面「本地版（Apple Silicon Mac，MLX）」；只有使用者要求 Colab、或要做 Mac 版做不到的種類時，才回到這一節。
+
 **先用一兩句話說清楚花費**（細節在下面「Colab 版」第 3 點）：Colab 要 Google AI Pro，L4 約每小時 1.5 點、
 G4 約 11 點；每次開機先下載模型 3–5 分鐘，之後每段影片 L4 約數分鐘。
 
@@ -79,7 +83,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   **在這台 Mac 上，那幾種請改用 Colab 版或有 NVIDIA 顯示卡的電腦。**
   - `ref`：引擎沒有 Ref2VA 的打包與權重。`frames`：24 GB 放不下帶視覺塔的文字編碼器（實測）。
   - `image`：MLX 引擎沒有任何生圖路徑。`tts`：引擎只會生成整段影片＋聲音，沒有只解聲音、也不收參考聲音。
-- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。480P、16:9、5 秒一段約 8／14 分鐘（估計；768×448 實測 5.7／10.5 分鐘）。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
+- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。480P、16:9、5 秒一段約 8／14 分鐘（preview 實測 8.0 分鐘）。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落時間約兩倍半。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。
