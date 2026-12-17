@@ -228,6 +228,9 @@ def plan_job(job, profile, rng=None):
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
     if seconds < 5:
         warnings.append("短於 5 秒：引擎文件只寫 5–15 秒，短片沒有在這台 Mac 上驗證過")
+    if seconds > 5.5 or width * height > 864 * 480:
+        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：這台 Mac 只量過這種大小的時間與記憶體"
+                        "（720P 或 10 秒峰值約 11 GB），成品畫質只在 480P／5 秒驗證過，做好先看一下")
     if job.get("intensity", "off") != "off":
         warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
                         "這一段照 off 生成")
@@ -651,7 +654,11 @@ def main():
     args = ap.parse_args()
     if args.cmd == "check":
         sys.exit(0 if check() else 1)
-    {"setup": setup, "run": run}[args.cmd](args)
+    try:
+        {"setup": setup, "run": run}[args.cmd](args)
+    except KeyboardInterrupt as e:  # Ctrl-C, SIGTERM, SIGHUP: the engine is already stopped, results.json written
+        say(f"⏹ 中止（{e or 'Ctrl-C'}）：引擎已停止，做好的段落在 out/，results.json 記下了中斷的那一段")
+        sys.exit(130)
 
 
 if __name__ == "__main__":

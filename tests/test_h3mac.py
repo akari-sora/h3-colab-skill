@@ -72,6 +72,11 @@ class Plan(unittest.TestCase):
         self.assertIn("短於 5 秒", w)
         self.assertIn("實際長度 2.33 秒", w)  # 48 frames -> 56
 
+    def test_sizes_beyond_the_verified_envelope_are_flagged(self):
+        self.assertEqual(h3mac.plan_job(text_job(), "preview")["warnings"], [])
+        for job in (text_job(seconds=10), text_job(resolution="720P")):
+            self.assertTrue(any("只量過" in w for w in h3mac.plan_job(job, "preview")["warnings"]), job)
+
     def test_fast_false_takes_quality_steps(self):
         p = h3mac.plan_job(text_job(fast=False), "preview")
         self.assertEqual(p["steps"], h3mac.PROFILES["quality"]["steps"])

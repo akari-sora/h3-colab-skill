@@ -140,9 +140,9 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | | `preview`（預設） | `quality` |
 |---|---|---|
 | DiT 次數 | 4（引擎 `--steps 5`） | 8（`--steps 9`） |
-| 480P、16:9、5 秒（864×480） | 實測 8.0 分鐘（峰值 8.6 GB） | 估計約 14 分鐘 |
-| 768×448、5 秒（實測） | 5.7 分鐘 | 約 10.5 分鐘 |
-| 記憶體峰值 | 約 8–9 GB | 約 8–9 GB |
+| 480P、16:9、5 秒（864×480），實測 | 8.0 分鐘 | 13.8 分鐘 |
+| 記憶體峰值（480P，實測） | 8.6 GB | 8.1 GB |
+| 768×448、5 秒，實測 | 5.7 分鐘 | 10.8 分鐘（float32 VAE；bfloat16 約快 20 秒） |
 | 拿來 | 試提示詞、構圖、動作方向 | 定稿 |
 
 兩檔都是：INT8 DiT＋4-bit 文字編碼器＋Turbo v4 LoRA、不開 block cache、影片 VAE 用 bfloat16、一次串流一個區塊。
@@ -162,8 +162,8 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）、`extend` | ⏭️ skipped | 引擎只移植了 FL2VA 家族，沒有 Ref2VA 的參考圖／參考聲音打包與權重 |
 | `video` + `mode: "frames"` | ⏭️ skipped | 低記憶體路徑不收圖片（`pipeline.py`：`low-memory mode currently supports text-to-video only`），4-bit 文字編碼器沒有視覺塔；常駐路徑要放 BF16 文字編碼器（約 49 GB）＋影片 VAE，24 GB 放不下，而且上游把圖片列併進文字列的 `mx.where` 形狀對不上（實測 broadcast 錯誤） |
 | `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
-| `image` | ⏭️ skipped | P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
-| `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音） |
+| `image` | ⏭️ skipped | MLX 引擎沒有任何生圖路徑；P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
+| `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音）；引擎不收參考聲音。小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過 |
 
 skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"reason"`），其他段照跑。
 引擎做不到、但照樣生成的地方一律寫成 `warning`，不會默默改掉：
@@ -172,7 +172,9 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 - 有寫 `model_set`：Mac 版只有一組權重，兩個選項都用它。
 - `fast: false`：這一段改用 quality 的步數。
 - `seconds`：引擎把影格數補到 17n+5（5 秒＝124 格＝5.17 秒）；差超過 0.25 秒會註明實際長度；短於 5 秒沒有驗證過。
-- `resolution: "1080P"`：超過 H3 的畫布上限（768×1344 像素），skipped。720P 可以跑，但時間約是 480P 的 3 倍。
+- `resolution: "1080P"`：超過 H3 的畫布上限（768×1344 像素），skipped。
+- 720P、或超過 5 秒：跑得動，但只用 2 次 DiT 量過時間與記憶體（720P／5 秒每次 290 秒、480P／10 秒每次 250 秒，
+  峰值 10.9／10.1 GB，沒有用到 swap）；preview 估計約 23／20 分鐘。成品畫質只在 480P／5 秒驗證過，這種段落會帶一個 warning。
 - 沒給 `seed` 就隨機挑一個，寫進 `results.json`，要重現就照填。
 
 ## 排錯（Mac）
@@ -188,11 +190,12 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 ## 實測（2026-12-18，Mac mini、Apple M6（12 核 GPU）、24 GB、macOS 27.3）
 
 同一個提示詞（上游 `examples/int8-turbo-768x448` 那支狐狸）、seed 42、768×448、5 秒（124 格）。時間是 `/usr/bin/time -l` 的整段時間，
-記憶體是它的 peak memory footprint；全程沒有用到 swap。同樣設定重跑兩次輸出完全一樣，所以下面的差別都來自設定本身。
+記憶體是它的 peak memory footprint；swap 沒有增加過（bfloat16 VAE 那幾次開始前留有頭尾格測試剩下的 1.2 GB，跑的過程沒有變多）。
+同樣設定在這台 Mac 上重跑兩次輸出完全一樣（PSNR 無限大），所以下面的差別都來自設定本身。
 
 | 設定 | DiT 次數 | 每次 | 整段 | 記憶體峰值 | 看過畫面與聲音 |
 |---|---:|---:|---:|---:|---|
-| 8 步（上游食譜，float32 VAE） | 8 | 70.0 秒 | 650 秒 | 13.2 GB | 和上游 M4 Pro 的範例逐格相同；M4 Pro 要 1,378 秒 |
+| 8 步（上游食譜，float32 VAE） | 8 | 70.0 秒 | 650 秒 | 13.2 GB | 構圖與動作和上游 M4 Pro 的範例一樣（像素不同：PSNR 18.6 dB）；M4 Pro 要 1,378 秒 |
 | 4 步（float32 VAE） | 4 | 70.7 秒 | 373 秒 | 13.4 GB | 乾淨、比較軟、動作少一點 |
 | **4 步＋bfloat16 VAE（preview）** | 4 | 68.5 秒 | **343 秒** | **7.9 GB** | 和 float32 VAE PSNR 42.9 dB，看不出差別 |
 | 3 步 | 3 | 70.6 秒 | 302 秒 | 13.4 GB | 毛皮有條紋，不用 |
@@ -211,5 +214,10 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 | MLX 0.32.5（macOS 27 版） | 79.2 秒 | 慢 12%，留在鎖定的 0.32.0 |
 | 預讀下一個區塊（`F_RDADVISE`） | 74.1 秒 | 慢 5%，不用 |
 | 864×480（480P） | 92.5 秒 | 480P 的估計就用這個數字；preview 整段實測 480 秒（估計 8 分鐘） |
+| 864×480、10 秒（243 格） | 250 秒 | 峰值 10.1 GB，沒有 swap；只看時間與記憶體 |
+| 1280×704（720P）、5 秒 | 290 秒 | 峰值 10.9 GB，沒有 swap；只看時間與記憶體 |
 
 時間花在哪（2 次 DiT 的剖析）：線性層 55%、attention 28%、從 SSD 載入區塊約 1%；影片 VAE 解碼 float32 74 秒、bfloat16 53 秒；文字編碼器 8 秒。
+
+沒有量的兩個開關：`--dense-dequant-profile` 只作用在沒有掛 LoRA 的層（`dit.py` 的 `lora is None`），掛了 Turbo 之後一層都不會用到；
+`--cache-text-conditioning` 省的是 token refiner，整段只佔約 0.1 秒。
