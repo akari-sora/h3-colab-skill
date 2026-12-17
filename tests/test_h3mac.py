@@ -221,6 +221,43 @@ class Check(unittest.TestCase):
         self.assertIn("model-00001.safetensors", out.getvalue())  # the shard the index names is missing
 
 
+class Interrupt(unittest.TestCase):
+    def test_sigterm_stops_the_engine_and_records_the_job(self):
+        """An agent's tool timeout or a closed terminal sends SIGTERM: the engine must not keep running orphaned."""
+        d = Path(tempfile.mkdtemp(prefix="h3mac-int-"))
+        (d / "manifest.json").write_text(json.dumps({"jobs": [text_job()]}), encoding="utf-8")
+        marker = "301.7311"
+        driver = d / "driver.py"
+        driver.write_text(f"""
+import os, sys, argparse
+os.environ["H3MAC_HOME"] = {str(d / "home")!r}
+sys.path.insert(0, {str(ROOT / "h3-multimodal-colab" / "scripts")!r})
+import h3mac
+h3mac.check = lambda *a, **k: True
+h3mac.engine_cmd = lambda plan, out, prof: ["sleep", "{marker}"]
+h3mac.run(argparse.Namespace(manifest={str(d / "manifest.json")!r}, confirmed=False, force=False, profile="preview"))
+""", encoding="utf-8")
+        p = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = d / "out" / "results.json"
+        for _ in range(100):
+            if res.is_file() and "running" in res.read_text(encoding="utf-8"):
+                break
+            __import__("time").sleep(0.1)
+        __import__("time").sleep(0.5)
+        self.assertEqual(subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True).returncode, 0)
+        p.send_signal(__import__("signal").SIGTERM)
+        p.wait(60)
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True).returncode, 0,
+                            "the engine is still running after SIGTERM")
+        r = json.loads(res.read_text(encoding="utf-8"))["shot01"]
+        self.assertEqual(r["status"], "error")
+        self.assertIn("中斷", r["error"])
+        import fcntl
+        with open(d / "home" / "run.lock", "w") as lock:  # released: a new batch can start
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        shutil.rmtree(d)
+
+
 class Logs(unittest.TestCase):
     def test_progress_and_peak_memory_are_read_from_the_engine_log(self):
         d = Path(tempfile.mkdtemp())

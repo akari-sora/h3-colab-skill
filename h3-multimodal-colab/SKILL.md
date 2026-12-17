@@ -77,12 +77,20 @@ sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
+- 一段要 8–15 分鐘，比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
+  ```
+  nohup sh scripts/h3mac.sh run h3job/manifest.json > h3job/run.log 2>&1 &
+  tail -3 h3job/run.log          # 每 10 秒一行進度，做完最後一行是「完成：…」
+  cat h3job/out/results.json     # 每段的 status、file、seed、warning／reason
+  ```
+  還在跑時不要再送一批（會被鎖擋下）。要中止就 `pkill -f h3mac.py`：它會停掉引擎，在 results.json 記下中斷。
 - **只生成 `type: "video"` ＋ `mode: "text"`**。manifest 沒寫 mode 時預設是 `ref`，在 Mac 上會被跳過：
   Mac 的影片 job 一定寫 `"mode": "text"`，提示詞照 prompt-guide.md 的六段式把人物、場景、聲音都寫進文字。
   `ref`／`frames`／`extend`／`drive_audio`／`image`／`tts` 會寫成 `"status": "skipped"` 和原因，不會生成。
   **在這台 Mac 上，那幾種請改用 Colab 版或有 NVIDIA 顯示卡的電腦。**
   - `ref`：引擎沒有 Ref2VA 的打包與權重。`frames`：24 GB 放不下帶視覺塔的文字編碼器（實測）。
-  - `image`：MLX 引擎沒有任何生圖路徑。`tts`：引擎只會生成整段影片＋聲音，沒有只解聲音、也不收參考聲音。
+  - `image`：MLX 引擎沒有任何生圖路徑。`tts`：引擎不收參考聲音，也沒有 skill 那種只解聲音的流程
+    （小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過，所以不做）。
 - `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。480P、16:9、5 秒一段約 8／14 分鐘（preview 實測 8.0 分鐘）。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落時間約兩倍半。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；

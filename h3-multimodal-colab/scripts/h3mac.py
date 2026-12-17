@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -102,8 +103,8 @@ SKIP = {
               "報 broadcast 錯誤。這一段沒有生成。" + OTHER_ROUTE,
     "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
              "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
-    "tts": "Mac 版不能配音（type: tts）：MLX 引擎每次都生成整段影片＋聲音，沒有只解聲音的路徑，也不收參考聲音"
-           "（skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 工作流）。這一段沒有生成。" + OTHER_ROUTE,
+    "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流，MLX 引擎不收參考聲音、"
+           "也沒有那條流程（小畫布純文字影片會附聲音，但當配音沒有驗證過）。這一段沒有生成。" + OTHER_ROUTE,
     "drive_audio": "Mac 版不能鎖音（drive_audio）：那是 ComfyUI 的 T8 lock_source 節點，MLX 引擎沒有聲音條件輸入。"
                    "這一段沒有生成。" + OTHER_ROUTE,
 }
@@ -505,22 +506,37 @@ def peak_memory_gb(log):
     return round(int(m.group(1)) / 1e9, 2) if m else None
 
 
-def run_job(j, plan, work, out_dir, t_batch):
-    """One engine process under /usr/bin/time -l; progress every 10 s; the mp4 is decode-checked."""
+def stop_on_signal(signum, _frame):
+    """SIGTERM / SIGHUP (a closed terminal, an agent's tool timeout) unwind like Ctrl-C, so the engine is stopped and
+    results.json is written instead of the engine running on, orphaned, after this process is gone."""
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
+    """One engine process under /usr/bin/time -l; progress every 10 s; the mp4 is decode-checked.
+    The engine inherits the batch lock, so the lock is held as long as any engine runs."""
     jid = j["id"]
     log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}.mp4"
     cmd = ["/usr/bin/time", "-l"] + engine_cmd(plan, tmp, prof)
     (work / f"{jid}.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
     t0 = time.time()
     with open(log, "w", encoding="utf-8") as lf:
+        # its own process group: /usr/bin/time does not pass SIGTERM on, so the whole group is stopped together
         proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                pass_fds=(lock_fd,) if lock_fd is not None else (), start_new_session=True,
                                 env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
         try:
             while proc.poll() is None:
                 time.sleep(10)
                 say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
         except BaseException:
-            proc.terminate()
+            for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+                try:
+                    os.killpg(proc.pid, sig)
+                    proc.wait(wait)
+                    break
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    continue
             raise
     res = {"type": "video", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
            "final_prompt": plan["prompt"][:4000], "mode": "text", "width": plan["width"], "height": plan["height"],
@@ -566,6 +582,8 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit(f"❌ 這台 Mac 已經有一批在跑（{LOCK}）：24 GB 一次只能跑一段，等它做完")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop_on_signal)
     caffeinate = subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])  # no sleep while this batch runs
     work = base / ".h3mac"
     work.mkdir(exist_ok=True)
@@ -594,7 +612,11 @@ def run(args):
                 f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
             res[jid] = {"type": "video", "status": "running"}
             save()
-            res[jid] = run_job(j, plan, work, out_dir, t_batch)
+            try:
+                res[jid] = run_job(j, plan, work, out_dir, t_batch, lock.fileno())
+            except BaseException as e:
+                res[jid] = {"type": "video", "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
+                raise
             save()
             r = res[jid]
             if r["status"] == "done":
