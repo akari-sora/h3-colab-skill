@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 03:35:51 +0800
+Subject: [PATCH 10/12] Put keyframes on the canvas before the text encoder, as
+ the reference does
+
+The reference prepares keyframes onto the target canvas (first stretched,
+later ones cover-cropped) before encoding the request ("The keyframes,
+already prepared onto the target canvas"). The MLX pipeline handed the raw
+files to the vision tower and prepared them only for the VAE, so the text
+conditioning saw another view of the picture and its token count followed
+the source file: with the FL2VA processor (min 65,536 / max 16,777,216
+pixels) a 1920x1080 still gives 2,040 vision rows and a 4000x3000 photo
+11,750, against 405 for the 864x480 canvas. Keyframes are now prepared once,
+up front, for both the text encoder and the VAE.
+
+tests/test_keyframe_canvas.py: 4000x3000 and 1080x1920 keyframes reach the
+text encoder as 864x480 (before this change: their source sizes).
+---
+ minimax_h3_mlx/pipeline.py    | 14 ++++++++--
+ tests/test_keyframe_canvas.py | 49 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 61 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_keyframe_canvas.py
+
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index ffa224c..1b06226 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -488,6 +488,18 @@ class MiniMaxH3Pipeline:
+         """
+         run_started = time.perf_counter()
+ 
++        if images:
++            # As in the reference (before_encoder: keyframes "already prepared onto the target canvas"): the first
++            # keyframe is stretched onto the canvas, a later one cover-cropped, *before* the text encoder sees
++            # them. Handing the vision tower the raw file instead makes its token count follow the source
++            # (a 4000x3000 still: 11,750 vision rows instead of 405 at 864x480) and conditions on another view.
++            from .packing import prepare_keyframe_image
++
++            if height is None or width is None:
++                height, width = resolve_canvas_size(*aspect)
++            images = [prepare_keyframe_image(image, height, width, stretch=index == 0)
++                      for index, image in enumerate(images)]
++
+         if self._low_memory:
+             from .text_encoder import MiniMaxH3TextEncoder
+ 
+@@ -521,8 +533,6 @@ class MiniMaxH3Pipeline:
+             if images:
+                 # Keyframes go through the video VAE encoder now, while nothing else is resident (float32
+                 # VAE ~10.4 GB), and only their conditioning rows stay; the DiT is loaded after.
+-                if height is None or width is None:
+-                    height, width = resolve_canvas_size(*aspect)
+                 from .load import load_video_vae
+ 
+                 self.video_vae = profiled_call(
+diff --git a/tests/test_keyframe_canvas.py b/tests/test_keyframe_canvas.py
+new file mode 100644
+index 0000000..f13d144
+--- /dev/null
++++ b/tests/test_keyframe_canvas.py
+@@ -0,0 +1,49 @@
++"""Keyframes reach the text encoder already on the canvas (reference behaviour), whatever the source size."""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from PIL import Image
++
++from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++
++
++class Stop(Exception):
++    pass
++
++
++class RecordingEncoder:
++    def __init__(self):
++        self.sizes = None
++
++    def encode(self, prompt, images):
++        self.sizes = [image.size for image in images]
++        raise Stop
++
++
++def main() -> None:
++    pipe = MiniMaxH3Pipeline(None, None, None, None)
++    pipe.text_encoder = RecordingEncoder()
++    first = Image.new("RGB", (4000, 3000), (200, 30, 30))   # 4:3 phone still
++    last = Image.new("RGB", (1080, 1920), (30, 200, 30))    # portrait
++    try:
++        pipe("p", images=[first, last], keyframe_anchors=("first", "last"), height=480, width=864)
++    except Stop:
++        pass
++    assert pipe.text_encoder.sizes == [(864, 480), (864, 480)], pipe.text_encoder.sizes
++    canvas = Image.new("RGB", (864, 480))
++    pipe.text_encoder = RecordingEncoder()
++    try:
++        pipe("p", images=[canvas], keyframe_anchors=("first",), height=480, width=864)
++    except Stop:
++        pass
++    assert pipe.text_encoder.sizes == [(864, 480)]
++    print("keyframes reach the text encoder at the canvas size: 4000x3000 and 1080x1920 -> 864x480")
++
++
++if __name__ == "__main__":
++    main()

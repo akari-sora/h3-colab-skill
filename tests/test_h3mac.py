@@ -111,7 +111,8 @@ class Frames(unittest.TestCase):
         self.assertEqual((p["width"], p["height"]), (864, 480))  # 480P with the 16:9 keyframe's aspect
         self.assertTrue(p["prompt"].startswith("For the target video, at 0.00 seconds"))
         cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
-        self.assertEqual(cmd[cmd.index("--image") + 1], str((self.dir / "a.png").resolve()))
+        kf = Path(cmd[cmd.index("--image") + 1])
+        self.assertEqual(h3mac.image_size(kf), (864, 480))  # the engine gets the canvas-sized keyframe
         self.assertEqual(cmd[cmd.index("--anchor") + 1], "first")
         self.assertTrue(cmd[cmd.index("--vision-encoder") + 1].endswith("FL2VA/text_encoder"))
         self.assertTrue(cmd[cmd.index("--text-encoder") + 1].endswith(h3mac.TE4))
@@ -123,7 +124,24 @@ class Frames(unittest.TestCase):
         cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
         anchors = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--anchor"]
         self.assertEqual(anchors, ["first", "last"])
-        self.assertIn("aligns with the 5.00-second mark", p["prompt"])
+        self.assertIn("aligns with the 5.17-second mark", p["prompt"])  # 124 frames: the clip's real length
+        for path, anchor in p["images"]:
+            self.assertEqual(h3mac.image_size(path), (864, 480), anchor)  # portrait last frame cover-cropped
+
+    def test_exif_rotated_jpeg_sets_a_portrait_canvas(self):
+        """A phone JPEG stored landscape with EXIF orientation 6 is a portrait picture (the engine applies
+        exif_transpose); the canvas for aspect auto must follow the picture, not the stored pixels."""
+        import struct
+        jpg = self.dir / "phone.jpg"
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=960x540:duration=1",
+                        "-frames:v", "1", str(jpg)], check=True)
+        data = jpg.read_bytes()  # insert an APP1 Exif segment with Orientation = 6 after SOI
+        tiff = b"MM\x00\x2a" + struct.pack(">I", 8) + struct.pack(">H", 1) + struct.pack(">HHII", 0x0112, 3, 1, 6 << 16) + b"\x00" * 4
+        app1 = b"Exif\x00\x00" + tiff
+        jpg.write_bytes(data[:2] + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + data[2:])
+        self.assertEqual(h3mac.image_size(jpg), (960, 540))  # the header still says landscape
+        p = h3mac.plan_job(text_job(mode="frames", first="phone.jpg", aspect="auto"), "preview", base=self.dir)
+        self.assertEqual((p["width"], p["height"]), (480, 864))
 
     def test_missing_or_unreadable_keyframes_are_skipped(self):
         self.assertIn("skip", h3mac.plan_job(text_job(mode="frames", first="@frame01"), "preview", base=self.dir))
@@ -137,7 +155,7 @@ class Frames(unittest.TestCase):
         f = self.dir / "clip.mp4"
         subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-loop", "1", "-i", str(self.dir / "a.png"), "-t", "1",
                         "-r", "24", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(f)], check=True)
-        m = h3mac.keyframe_match(f, self.dir / "a.png", 0, 960, 540)
+        m = h3mac.keyframe_match(f, self.dir / "a.png", 0, 960, 540)  # noqa: the same picture
         self.assertGreater(m["psnr_db"], 25)  # yuv420p + x264 of a test pattern
         self.assertGreater(m["ssim"], 0.9)
         other = h3mac.keyframe_match(f, self.dir / "b.png", 0, 960, 540)

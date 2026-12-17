@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 03:35:51 +0800
+Subject: [PATCH 11/12] tests: drop an unused import
+
+---
+ tests/test_streamed_vision_encoder.py | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/tests/test_streamed_vision_encoder.py b/tests/test_streamed_vision_encoder.py
+index c6f17fa..986efcf 100644
+--- a/tests/test_streamed_vision_encoder.py
++++ b/tests/test_streamed_vision_encoder.py
+@@ -12,7 +12,6 @@ import tempfile
+ from pathlib import Path
+ 
+ import mlx.core as mx
+-import numpy as np
+ from mlx.utils import tree_flatten
+ 
+ ROOT = Path(__file__).resolve().parents[1]

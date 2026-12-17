@@ -209,7 +209,7 @@ def estimate_seconds(width, height, seconds, steps):
 
 
 def image_size(path):
-    """(width, height) of a picture, read by ffmpeg (no Pillow in this Python)."""
+    """(width, height) of a picture as ffmpeg's header reports it (no Pillow in this Python)."""
     ff = ffmpeg_exe()
     if not ff:
         return None
@@ -228,27 +228,53 @@ def keyframe_file(ref, base):
     return p if p.is_file() else None
 
 
-def plan_keyframes(job, base, profile, rng):
+def fit_keyframe(src, dst, width, height, stretch):
+    """The keyframe the engine will see, written as a canvas-sized PNG: the first keyframe stretched, a later one
+    cover-cropped (packing.prepare_keyframe_image). ffmpeg's decode also applies JPEG EXIF orientation."""
+    fit = (f"scale={width}:{height}:flags=lanczos" if stretch else
+           f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}")
+    p = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(src), "-frames:v", "1", "-vf", fit,
+                        "-pix_fmt", "rgb24", str(dst)], capture_output=True, text=True)
+    return p.returncode == 0 and Path(dst).is_file()
+
+
+def plan_keyframes(job, base, profile, rng, seconds):
     """Frames mode through the skill's own planner (h3graph.plan_video): canvas from the first keyframe when
-    aspect is auto, the alignment line H3 expects, the seed. Returns (plan, images) or (skip reason, None)."""
-    items = {}
+    aspect is auto, the alignment line H3 expects (at the clip's real length), the seed. The keyframes are decoded
+    (EXIF-oriented) and fitted to the canvas here, so the engine, its vision tower and the frame-match check all
+    see the same canvas-sized pictures. Returns (plan, [(fitted png, anchor)]) or (skip reason, None)."""
+    base = Path(base or ".")
+    kdir = base / ".h3mac" / "keyframes"
+    kdir.mkdir(parents=True, exist_ok=True)
+    items, decoded = {}, {}
     for anchor in ("first", "last"):
         ref = job.get(anchor)
         if not ref:
             continue
         path = keyframe_file(ref, base)
         if path is None:
-            return f"{anchor}: {ref} 找不到（@id 要指向這一批前面做好的圖片；Mac 版不生圖，image 工作會被跳過）", None
-        size = image_size(path)
+            return f"{anchor}: {ref} 找不到（@id 要指向 out/ 裡已經有的圖片；Mac 版不生圖，image 工作會被跳過）", None
+        oriented = kdir / f"{job['id']}_{anchor}_src.png"
+        p = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
+                            str(oriented)], capture_output=True, text=True)
+        size = image_size(oriented) if p.returncode == 0 else None
         if not size:
-            return f"{anchor}: 讀不到 {path.name} 的大小（不是圖片？）", None
-        items[anchor] = {"kind": "image", "name": str(path), "path": path, "width": size[0], "height": size[1]}
+            return f"{anchor}: 讀不到 {path.name}（不是圖片？）", None
+        decoded[anchor] = oriented
+        items[anchor] = {"kind": "image", "name": path.name, "width": size[0], "height": size[1]}
     try:
-        plan = G.plan_video(dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"]),
+        plan = G.plan_video(dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"],
+                                 seconds=round(seconds, 2)),
                             first=items.get("first"), last=items.get("last"), rng=rng)
     except ValueError as e:
         return str(e), None
-    return plan, [(items[a]["path"], a) for a in ("first", "last") if a in items]
+    fitted = []
+    for index, anchor in enumerate(a for a in ("first", "last") if a in items):
+        dst = kdir / f"{job['id']}_{anchor}.png"
+        if not fit_keyframe(decoded[anchor], dst, plan["width"], plan["height"], stretch=index == 0):
+            return f"{anchor}: ffmpeg 無法把 {items[anchor]['name']} 調成 {plan['width']}×{plan['height']}", None
+        fitted.append((dst, anchor))
+    return plan, fitted
 
 
 def plan_job(job, profile, rng=None, base=None):
@@ -269,7 +295,7 @@ def plan_job(job, profile, rng=None, base=None):
         width, height = canvas(job, profile)
         seed = G.pick_seed(job.get("seed"), rng)
     else:
-        kplan, images = plan_keyframes(job, base, profile, rng)
+        kplan, images = plan_keyframes(job, base, profile, rng, frames_for(job.get("seconds", 10)) / 24)
         if images is None:
             return {"skip": kplan}
         width, height, seed, task, prompt = (kplan["width"], kplan["height"], kplan["seed"], kplan["task"],
