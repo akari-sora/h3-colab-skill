@@ -162,12 +162,12 @@ def free_memory_gb():
     page = int(re.search(r"page size of (\d+)", out).group(1)) if "page size of" in out else 16384
     pages = {k.strip(): int(v.strip().rstrip(".")) for k, v in re.findall(r"^([^:]+):\s+(\d+)\.?$", out, re.M)}
     n = sum(pages.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
-    return n * page / 1e9
+    return n * page / 2**30
 
 
 def total_memory_gb():
     try:
-        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 1e9
+        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 2**30
     except (OSError, ValueError):
         return None
 
