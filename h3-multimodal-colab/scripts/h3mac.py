@@ -1,0 +1,636 @@
+# -*- coding: utf-8 -*-
+"""Mac mode: the same manifests as h3run.py / h3local.py, generated on this Apple Silicon Mac with MLX.
+
+No Colab, no ComfyUI, no NVIDIA. The engine is minimax-h3-mac (Argus-AiTeam, Apache-2.0): MiniMax-H3 FL2VA
+with the Argus calibrated INT8 DiT, a 4-bit streamed text encoder and the native MLX Turbo v4 LoRA, streamed
+block by block so a 24 GB Mac can run it. Start it through h3mac.sh (it brings uv and Python 3.12; a Mac
+without Xcode's command line tools has no working python3 or git).
+
+  sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
+  sh h3mac.sh setup                         install / download what is missing (idempotent, ~117 GB once)
+  sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
+
+What runs here: video jobs with mode "text". Every other job (ref, frames, image, tts, drive_audio) is not
+generated and gets status "skipped" with the reason in out/results.json: the MLX engine has no code path for it
+that fits in 24 GB. Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
+Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SKILL = HERE.parent
+sys.path.insert(0, str(SKILL / "remote"))
+sys.path.insert(0, str(HERE))
+import h3graph as G                                                        # noqa: E402  sizes, seeds
+from h3run import load_manifest, skip_finished                            # noqa: E402  same schema checks
+
+HOME = Path(os.environ.get("H3MAC_HOME", "~/h3")).expanduser()
+ENGINE = HOME / "minimax-h3-mac"
+PY = ENGINE / ".venv" / "bin" / "python"
+MODELS = HOME / "models"
+TOOLS = HOME / "tools"
+FFMPEG = HOME / "bin" / "ffmpeg"
+LOCK = HOME / "run.lock"
+
+# ---------------------------------------------------------------- pinned engine, weights, ffmpeg
+# mac/engine.json pins the engine: the upstream commit (fetched as a tarball, no git needed), the fork commit our
+# patches come from (mac/engine-patches/, `git format-patch`), and mac/engine-manifest.sha256 = every file of that
+# fork commit. setup rebuilds the fork tree from tarball + patches and refuses it unless every hash matches.
+MAC = SKILL / "mac"
+PIN = json.loads((MAC / "engine.json").read_text(encoding="utf-8"))
+ENGINE_REPO, ENGINE_BASE, ENGINE_COMMIT = PIN["repo"], PIN["base"], PIN["fork_commit"]
+ENGINE_TARBALL_SHA256 = PIN["tarball_sha256"]
+PATCHES = MAC / "engine-patches"
+ENGINE_MANIFEST = MAC / "engine-manifest.sha256"
+FFMPEG_PKG = "imageio-ffmpeg==0.8.2"       # static ffmpeg 9.0 with libx264 + aac (no ffprobe)
+H3 = "MiniMaxAI/MiniMax-H3"
+ASSETS = [  # (folder under models/, repo, revision, include patterns, files that must exist)
+    ("MiniMax-H3", H3, "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+     ["FL2VA/model_index.json", "FL2VA/tokenizer/*", "FL2VA/processor/*", "FL2VA/text_encoder/*",
+      "FL2VA/video_vae/*", "FL2VA/audio_vae/*"],
+     ["FL2VA/model_index.json", "FL2VA/tokenizer/tokenizer.json", "FL2VA/processor/preprocessor_config.json",
+      "FL2VA/text_encoder/model.safetensors.index.json", "FL2VA/video_vae/config.json", "FL2VA/audio_vae/config.json"]),
+    ("MiniMax-H3-MLX-Argus-Calibrated-INT8", "water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8",
+     "70505b09c80e298e684d798d8e0f946937dcfad4", None,
+     ["config.json", "quant_config.json", "model.safetensors.index.json"]),
+    ("MiniMax-H3-Turbo-v4-step600-EMA-MLX", "water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX",
+     "9771f9c606a50671bb94ee57191461602f02d1fc", ["*.json", "shards/*"],  # turbo_lora.safetensors is not read
+     ["conversion_manifest.json", "adapter.safetensors.index.json"]),
+]
+TE4 = "MiniMax-H3-MLX-TextEncoder-4bit"  # built here from the BF16 text encoder (50 layers, 4-bit, group 64)
+WEIGHTS = "MiniMax-H3 FL2VA (MiniMax) + Argus calibrated INT8 DiT + 4-bit text encoder + Turbo v4 step600 EMA (MLX)"
+
+# ---------------------------------------------------------------- profiles (measured on a Mac mini M6 24 GB, see localguide.md)
+# steps = sigma grid points; DiT forwards (NFE) = steps - 1. The Turbo v4 LoRA is made for 4-8 NFE: preview is its
+# minimum (4), quality its top (8); 3 NFE showed fur artifacts, 12 NFE no visible gain for +43 % time. Block cache
+# stays off: with 4 NFE it broke the clip (noise, tonal audio bands), with 8 NFE it changed the clip (PSNR 16 dB vs
+# the exact run). Group size, memory limit 12-19 GB and the guard made no measurable difference; the guard stays on.
+# Everything is passed to the engine explicitly so its own --profile presets never leak in.
+PROFILES = {
+    "preview": {"steps": 5, "block_cache": False, "group": 1, "memory_limit_gb": 16.0, "guard": True,
+                "vae": "bfloat16", "resolution": "480P"},
+    "quality": {"steps": 9, "block_cache": False, "group": 1, "memory_limit_gb": 16.0, "guard": True,
+                "vae": "bfloat16", "resolution": "480P"},
+}
+# measured at 864x480 (480P 16:9), 5 s = 124 frames = 14,985 packed video rows: 92.5 s per DiT forward; the fixed
+# part of a job (text encoder, loads, bfloat16 VAE decode, mux) is about 120 s. The estimate scales the forward by
+# rows^1.45 (768x448 measured 70 s, i.e. attention grows faster than linear) and the fixed part by pixels x frames.
+MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_frames": 864 * 480 * 124}
+MAX_PIXELS = 768 * 1344  # H3's canvas limit (the engine refuses more)
+
+OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電腦做這種工作。"
+SKIP = {
+    "ref": "Mac 版不做參考生成（mode: ref，manifest 沒寫 mode 也是 ref）：MLX 引擎只移植了 FL2VA 家族，打包程式"
+           "（packing.build_packed_sequence）沒有參考圖／參考聲音的列，Ref2VA 只有 torch 參考碼，也沒有 Ref2VA 的 INT8 權重。"
+           "這一段沒有生成。純文字影片請寫 mode: text；" + OTHER_ROUTE,
+    "frames": "Mac 版不做頭尾格（mode: frames）：24 GB 只跑得動引擎的低記憶體路徑，它不收圖片（low-memory mode currently "
+              "supports text-to-video only）；常駐路徑實測不行：4-bit 文字編碼器沒有視覺塔（vision encoder missing 351 "
+              "tensors），BF16 文字編碼器 50 層約 49 GB，8 秒內 swap 就超過 8 GB；上游把圖片列併進文字列的 mx.where 也會"
+              "報 broadcast 錯誤。這一段沒有生成。" + OTHER_ROUTE,
+    "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
+             "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
+    "tts": "Mac 版不能配音（type: tts）：MLX 引擎每次都生成整段影片＋聲音，沒有只解聲音的路徑，也不收參考聲音"
+           "（skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 工作流）。這一段沒有生成。" + OTHER_ROUTE,
+    "drive_audio": "Mac 版不能鎖音（drive_audio）：那是 ComfyUI 的 T8 lock_source 節點，MLX 引擎沒有聲音條件輸入。"
+                   "這一段沒有生成。" + OTHER_ROUTE,
+}
+
+
+# ---------------------------------------------------------------- small helpers
+def say(msg):
+    print(msg, flush=True)
+
+
+def uv_exe():
+    for c in (shutil.which("uv"), Path.home() / ".local" / "bin" / "uv"):
+        if c and Path(c).is_file():
+            return str(c)
+    return None
+
+
+def ffmpeg_exe():
+    """Our pinned ffmpeg, else one on PATH (check() verifies it has libx264 and aac)."""
+    if FFMPEG.exists():
+        return str(FFMPEG)
+    return shutil.which("ffmpeg")
+
+
+def read_manifest(path):
+    """`<sha256>  <relative path>` lines (shasum -a 256 format) -> {path: sha256}."""
+    out = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            digest, rel = line.split("  ", 1)
+            out[rel] = digest
+    return out
+
+
+def tree_mismatches(root, manifest):
+    """Files under `root` that are missing or whose sha256 differs from the manifest."""
+    bad = []
+    for rel, digest in manifest.items():
+        f = Path(root) / rel
+        if not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != digest:
+            bad.append(rel)
+    return bad
+
+
+def installed_version(root):
+    f = Path(root) / "VERSION"
+    return f.read_text(encoding="utf-8").strip() if f.is_file() else None
+
+
+def free_memory_gb():
+    """Memory the OS could hand out now (free + inactive + speculative + purgeable), from vm_stat."""
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    page = int(re.search(r"page size of (\d+)", out).group(1)) if "page size of" in out else 16384
+    pages = {k.strip(): int(v.strip().rstrip(".")) for k, v in re.findall(r"^([^:]+):\s+(\d+)\.?$", out, re.M)}
+    n = sum(pages.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
+    return n * page / 1e9
+
+
+def total_memory_gb():
+    try:
+        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 1e9
+    except (OSError, ValueError):
+        return None
+
+
+def swap_used_gb():
+    out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout
+    m = re.search(r"used = ([\d.]+)M", out)
+    return float(m.group(1)) / 1024 if m else None
+
+
+# ---------------------------------------------------------------- planning (no GPU needed; unit-tested)
+def canvas(job, profile):
+    """(width, height) the way the Colab/local modes size a video (h3graph.dims), default resolution per profile."""
+    res = job.get("resolution") or PROFILES[profile]["resolution"]
+    return G.dims(job.get("aspect", "auto"), res)
+
+
+def frames_for(seconds):
+    """The engine snaps the frame count up to 17n+5 at 24 fps (packing.align_num_frames)."""
+    n = max(1, int(round(float(seconds) * 24)))
+    while n % 17 != 5:
+        n += 1
+    return n
+
+
+def tokens_for(width, height, seconds):
+    latent_frames = (frames_for(seconds) - 5) // 17 * 5 + 2
+    return latent_frames * (height // 32) * (width // 32)  # VAE /16, patch 2x2
+
+
+def estimate_seconds(width, height, seconds, steps):
+    scale = (tokens_for(width, height, seconds) / MEASURED["tokens"]) ** 1.45
+    fixed = MEASURED["fixed_s"] * width * height * frames_for(seconds) / MEASURED["pixel_frames"]
+    return fixed + (steps - 1) * MEASURED["s_per_nfe"] * scale
+
+
+def plan_job(job, profile, rng=None):
+    """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
+    t, mode = job.get("type"), job.get("mode", "ref")
+    if t != "video":
+        return {"skip": SKIP[t]}
+    if job.get("drive_audio"):
+        return {"skip": SKIP["drive_audio"]}
+    if mode in ("ref", "frames", "first_last"):
+        return {"skip": SKIP["frames" if mode != "ref" else "ref"]}
+    if mode != "text":
+        return {"skip": f"未知的 mode：{mode}"}
+    p = dict(PROFILES[profile])
+    warnings = []
+    width, height = canvas(job, profile)
+    if width * height > MAX_PIXELS:
+        return {"skip": f"{job.get('resolution')} 是 {width}×{height}，超過 H3 的畫布上限（768×1344 像素），"
+                        "引擎不收。改用 720P 以下。"}
+    seconds = float(job.get("seconds", 10))
+    frames = frames_for(seconds)
+    if abs(frames / 24 - seconds) > 0.25:
+        warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
+    if seconds < 5:
+        warnings.append("短於 5 秒：引擎文件只寫 5–15 秒，短片沒有在這台 Mac 上驗證過")
+    if job.get("intensity", "off") != "off":
+        warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
+                        "這一段照 off 生成")
+    if "model_set" in job:
+        warnings.append(f"model_set={job['model_set']}：Mac 版只有一組權重（{WEIGHTS}），兩個選項都用它")
+    if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
+        p = dict(PROFILES["quality"], resolution=p["resolution"])
+        warnings.append("fast: false：這一段用 quality 的步數")
+    seed = G.pick_seed(job.get("seed"), rng)
+    return {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
+            "steps": p["steps"], "profile": p, "prompt": job["prompt"], "warnings": warnings,
+            "estimate_s": estimate_seconds(width, height, seconds, p["steps"])}
+
+
+def engine_cmd(plan, output, profile_json):
+    """The engine command line. Every switch is explicit (the engine's own presets change defaults)."""
+    p = plan["profile"]
+    fl2va = MODELS / "MiniMax-H3" / "FL2VA"
+    cmd = [str(PY), str(ENGINE / "scripts" / "generate.py"), plan["prompt"],
+           "--checkpoint", str(fl2va),
+           "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
+           "--text-encoder", str(MODELS / TE4),
+           "--turbo-lora", str(MODELS / "MiniMax-H3-Turbo-v4-step600-EMA-MLX"),
+           "--turbo-lora-scale", "1.0",
+           "--profile", "quality",  # every field it sets is overridden below
+           "--steps", str(plan["steps"]),
+           "--low-memory", "--stream-blocks",
+           "--stream-block-group-size", str(p["group"]),
+           "--block-cache" if p["block_cache"] else "--no-block-cache",
+           "--memory-limit-gb", f"{p['memory_limit_gb']:g}",
+           "--dense-dequant-profile", "off",
+           "--video-vae-dtype", p["vae"],
+           "--resolution", f"{plan['width']}x{plan['height']}",
+           "--duration", f"{plan['seconds']:g}",
+           "--seed", str(plan["seed"]),
+           "--ffmpeg", str(ffmpeg_exe() or "ffmpeg"),
+           "--require-muxed-mp4",
+           "--forward-profile-json", str(profile_json),
+           "--output", str(output)]
+    if p["guard"]:
+        cmd.append("--memory-pressure-guard")
+    return cmd
+
+
+def spec_summary(m, plans, profile):
+    vids = [(j, plans[j["id"]]) for j in m["jobs"] if j["type"] == "video"]
+    run = [(j, p) for j, p in vids if "skip" not in p]
+    skipped = [j["id"] for j in m["jobs"] if "skip" in plans[j["id"]]]
+    secs = sum(p["seconds"] for _, p in run)
+    sizes = sorted({f"{p['width']}x{p['height']}" for _, p in run})
+    est = sum(p["estimate_s"] for _, p in run) / 60
+    line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}），"
+            f"估計約 {est:.0f} 分鐘")
+    if skipped:
+        line += f"；這台 Mac 不做、會標成 skipped：{', '.join(skipped)}"
+    return line
+
+
+# ---------------------------------------------------------------- media checks
+def media_check(path):
+    """Full decode of video and audio, plus the streams and the audio level. Returns (info, error)."""
+    ff = ffmpeg_exe()
+    p = subprocess.run([ff, "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True)
+    if p.returncode != 0 or p.stderr.strip():
+        return {}, f"ffmpeg 解碼失敗：{(p.stderr or '').strip()[:400]}"
+    head = subprocess.run([ff, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    info = {"decode_check": "ok"}
+    v = re.search(r"Video: (\w+).*?, (\d+)x(\d+)", head)
+    a = re.search(r"Audio: (\w+).*?(\d+) Hz, (\w+)", head)
+    d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", head)
+    if v:
+        info["video"] = f"{v.group(1)} {v.group(2)}x{v.group(3)}"
+    if d:
+        info["duration"] = round(int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)), 3)
+    if not a:
+        return info, "成品沒有聲音軌"
+    info["audio"] = f"{a.group(1)} {a.group(2)} Hz {a.group(3)}"
+    vol = subprocess.run([ff, "-hide_banner", "-i", str(path), "-map", "0:a", "-af", "volumedetect", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    m = re.search(r"mean_volume: (-?[\d.]+) dB", vol)
+    if m:
+        info["audio_mean_db"] = float(m.group(1))
+    return info, None
+
+
+# ---------------------------------------------------------------- check
+def check(args=None, quiet=False):
+    ok = True
+    out = []
+    if sys.platform != "darwin" or os.uname().machine != "arm64":
+        out.append("❌ 這不是 Apple Silicon Mac：Mac 版只在 M 系列晶片上跑")
+        ok = False
+    if not PY.is_file():
+        out.append(f"❌ 引擎還沒裝：{ENGINE}")
+        ok = False
+    else:
+        info = subprocess.run([str(PY), "-I", "-c", "import json, mlx.core as mx; d = mx.device_info(); "
+                               "print(json.dumps([mx.__version__, d.get('device_name'), d.get('memory_size'), "
+                               "d.get('max_recommended_working_set_size')]))"],
+                              capture_output=True, text=True, timeout=120)
+        try:
+            ver, dev, mem, wset = json.loads(info.stdout.strip().splitlines()[-1])
+            out.append(f"✅ MLX {ver}　{dev}　記憶體 {mem / 2**30:.0f} GB（MLX 建議上限 {wset / 1e9:.1f} GB）")
+        except (ValueError, IndexError, TypeError):
+            out.append(f"❌ 引擎的 Python 起不來：{(info.stderr or '')[-400:]}")
+            ok = False
+        have = installed_version(ENGINE)
+        manifest = read_manifest(ENGINE_MANIFEST)
+        bad = tree_mismatches(ENGINE, manifest)
+        if have != ENGINE_COMMIT or bad:
+            out.append(f"❌ 引擎檔案和這個 skill 要的 {ENGINE_COMMIT[:12]} 不一樣（VERSION {str(have)[:12]}，"
+                       f"{len(bad)} 個檔案 sha256 不符{'：' + ', '.join(bad[:3]) if bad else ''}）：跑 setup")
+            ok = False
+        else:
+            out.append(f"✅ 引擎 minimax-h3-mac {ENGINE_COMMIT[:12]}（上游 {ENGINE_BASE[:7]}＋"
+                       f"{len(list(PATCHES.glob('*.patch')))} 個補丁，{len(manifest)} 個檔案 sha256 相符）")
+    skill_v = installed_version(SKILL)
+    if skill_v and (SKILL / "MANIFEST.sha256").is_file():
+        bad = tree_mismatches(SKILL, read_manifest(SKILL / "MANIFEST.sha256"))
+        out.append(f"✅ skill {skill_v[:12]}（檔案 sha256 相符）" if not bad else
+                   f"⚠️ skill 檔案和 VERSION {skill_v[:12]} 對不上：{', '.join(bad[:4])}")
+    for folder, repo, rev, _, need in ASSETS:
+        miss = [f for f in need if not (MODELS / folder / f).is_file()]
+        if not miss:
+            idx = [MODELS / folder / f for f in need if f.endswith("index.json")]
+            for ix in idx:  # every shard the index points at
+                shards = set(json.loads(ix.read_text(encoding="utf-8"))["weight_map"].values())
+                miss += [str(Path(ix.parent.name) / s) for s in shards if not (ix.parent / s).is_file()]
+        if miss:
+            out.append(f"❌ 少模型 {repo}@{rev[:7]}：{', '.join(miss[:4])}")
+            ok = False
+    if not (MODELS / TE4 / "quant_config.json").is_file():
+        out.append(f"❌ 還沒做 4-bit 文字編碼器：{MODELS / TE4}")
+        ok = False
+    if ok:
+        out.append(f"✅ 模型齊全：{MODELS}")
+    ff = ffmpeg_exe()
+    enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if ff else ""
+    if not ff or "libx264" not in enc or " aac " not in enc:
+        out.append("❌ 沒有可用的 ffmpeg（要有 libx264 與 aac）：跑 setup")
+        ok = False
+    else:
+        out.append(f"✅ ffmpeg：{ff}")
+    free, total, swap = free_memory_gb(), total_memory_gb(), swap_used_gb()
+    disk = shutil.disk_usage(HOME if HOME.exists() else Path.home()).free / 1e9
+    mem_line = f"記憶體可用約 {free:.1f}/{total:.0f} GB" if free and total else "記憶體：讀不到"
+    if swap:
+        mem_line += f"，swap 已用 {swap:.1f} GB"
+    if total and total < 23:
+        out.append(f"❌ {mem_line}：至少要 24 GB 統一記憶體")
+        ok = False
+    elif free is not None and free < 12:
+        out.append(f"⚠️ {mem_line}：生成時記憶體峰值約 9–10 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
+    else:
+        out.append(f"✅ {mem_line}")
+    out.append(("✅" if disk > 5 else "⚠️") + f" 硬碟剩 {disk:.0f} GB" + ("" if disk > 5 else "（成品要空間）"))
+    if not quiet:
+        for line in out:
+            say(line)
+        say("✅ 可以開始生成" if ok else "→ 執行 `sh h3mac.sh setup`，做完再 check 一次")
+    return ok
+
+
+# ---------------------------------------------------------------- setup
+def sh(cmd, **kw):
+    say("   $ " + " ".join(str(c) for c in cmd[:6]) + (" …" if len(cmd) > 6 else ""))
+    subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+
+def install_engine():
+    """Upstream tarball at the pinned commit (no git needed) + the fork's patches = the fork commit, checked file by
+    file against mac/engine-manifest.sha256, then VERSION. uv sync --frozen comes after."""
+    manifest = read_manifest(ENGINE_MANIFEST)
+    if installed_version(ENGINE) == ENGINE_COMMIT and PY.is_file() and not tree_mismatches(ENGINE, manifest):
+        say(f"   引擎已是 {ENGINE_COMMIT[:12]}（{len(manifest)} 個檔案 sha256 相符）")
+        return
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="engine-", dir=HOME))
+    url = f"https://codeload.github.com/{ENGINE_REPO}/tar.gz/{ENGINE_BASE}"
+    say(f"   下載引擎 {url}")
+    tgz = tmp / "engine.tar.gz"
+    with urllib.request.urlopen(url, timeout=120) as r, open(tgz, "wb") as f:
+        shutil.copyfileobj(r, f)
+    digest = hashlib.sha256(tgz.read_bytes()).hexdigest()
+    if digest != ENGINE_TARBALL_SHA256:
+        sys.exit(f"❌ 引擎壓縮檔的 sha256 不對（{digest}），停止")
+    with tarfile.open(tgz) as t:
+        t.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(tmp)
+    src = tmp / f"minimax-h3-mac-{ENGINE_BASE}"
+    for p in sorted(PATCHES.glob("*.patch")):
+        say(f"   補丁 {p.name}")
+        sh(["patch", "-p1", "-s", "-N", "-d", src, "-i", p])
+    bad = tree_mismatches(src, manifest)
+    if bad:
+        sys.exit(f"❌ 補上補丁後有 {len(bad)} 個檔案和 {ENGINE_COMMIT[:12]} 對不上（{', '.join(bad[:4])}），停止")
+    (src / "VERSION").write_text(ENGINE_COMMIT + "\n", encoding="utf-8")
+    keep_venv = ENGINE / ".venv"
+    if keep_venv.is_dir():  # uv sync --frozen makes it match the (maybe new) lock; no need to rebuild it
+        keep_venv.rename(src / ".venv")
+    if ENGINE.exists():
+        shutil.rmtree(ENGINE)
+    src.rename(ENGINE)
+    shutil.rmtree(tmp, ignore_errors=True)
+    say(f"   引擎 {ENGINE_COMMIT[:12]}：{len(manifest)} 個檔案 sha256 相符")
+
+
+def hf_download_cmd(asset):
+    """`hf download` of one pinned asset. One --include flag per pattern: with `--include a b`, b becomes a
+    positional file name and a is silently dropped (FL2VA/model_index.json went missing that way)."""
+    folder, repo, rev, include, _ = asset
+    return ([ENGINE / ".venv" / "bin" / "hf", "download", repo, "--revision", rev, "--local-dir", MODELS / folder,
+             "--max-workers", "8"] + [a for pat in include or [] for a in ("--include", pat)])
+
+
+def setup(args):
+    uv = uv_exe()
+    if not uv:
+        sys.exit("❌ 找不到 uv：用 `sh h3mac.sh setup` 啟動（它會先裝 uv）")
+    if sys.platform != "darwin" or os.uname().machine != "arm64":
+        sys.exit("❌ Mac 版只在 Apple Silicon 上跑")
+    say(f"① 引擎 → {ENGINE}")
+    install_engine()
+    sh([uv, "sync", "--frozen", "--python", "3.12", "--project", ENGINE])
+    say(f"② ffmpeg → {FFMPEG}")
+    if not FFMPEG.exists():
+        sh([uv, "venv", "--quiet", "--python", "3.12", TOOLS])
+        sh([uv, "pip", "install", "--quiet", "--python", TOOLS / "bin" / "python", FFMPEG_PKG])
+        exe = subprocess.run([str(TOOLS / "bin" / "python"), "-I", "-c",
+                              "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        FFMPEG.parent.mkdir(parents=True, exist_ok=True)
+        FFMPEG.symlink_to(exe)
+    say(f"③ 模型 → {MODELS}（第一次約 117 GB）")
+    env = dict(os.environ, HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_TELEMETRY="1")  # plain HTTP was ~3x faster than Xet here
+    for asset in ASSETS:
+        repo, cmd = asset[1], hf_download_cmd(asset)
+        for attempt in (1, 2):
+            try:
+                sh(cmd, env=env)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    sys.exit(f"❌ {repo} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
+                say("   下載中斷，再試一次")
+    say(f"④ 4-bit 文字編碼器 → {MODELS / TE4}")
+    if (MODELS / TE4 / "quant_config.json").is_file():
+        say("   已經有了")
+    else:
+        sh([PY, ENGINE / "scripts" / "quantize_text_encoder.py", "--source", MODELS / "MiniMax-H3" / "FL2VA" / "text_encoder",
+            "--output", MODELS / TE4, "--bits", "4", "--group-size", "64", "--num-layers", "50"])
+    say("✅ setup 完成")
+    check()
+
+
+# ---------------------------------------------------------------- run
+def last_status(log):
+    """The newest engine progress line worth showing (steps, stages)."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 8192))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(tail):
+        line = line.strip()
+        if re.match(r"step \d+/\d+", line):
+            return line
+        if line and not line.startswith(("[transformers]", "Fetching")):
+            return line[:80]
+    return ""
+
+
+def peak_memory_gb(log):
+    text = Path(log).read_text(encoding="utf-8", errors="replace")[-6000:]
+    m = re.search(r"(\d+)\s+peak memory footprint", text)
+    return round(int(m.group(1)) / 1e9, 2) if m else None
+
+
+def run_job(j, plan, work, out_dir, t_batch):
+    """One engine process under /usr/bin/time -l; progress every 10 s; the mp4 is decode-checked."""
+    jid = j["id"]
+    log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}.mp4"
+    cmd = ["/usr/bin/time", "-l"] + engine_cmd(plan, tmp, prof)
+    (work / f"{jid}.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
+    t0 = time.time()
+    with open(log, "w", encoding="utf-8") as lf:
+        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
+        try:
+            while proc.poll() is None:
+                time.sleep(10)
+                say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
+        except BaseException:
+            proc.terminate()
+            raise
+    res = {"type": "video", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
+           "final_prompt": plan["prompt"][:4000], "mode": "text", "width": plan["width"], "height": plan["height"],
+           "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
+           "peak_memory_gb": peak_memory_gb(log), "weights": WEIGHTS,
+           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
+    if proc.returncode != 0 or not tmp.is_file():
+        tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
+        return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
+    info, err = media_check(tmp)
+    res.update(info)
+    if err:
+        return dict(res, status="error", error=err)
+    dst = out_dir / f"{jid}.mp4"
+    shutil.copy(tmp, dst)
+    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
+    warn = list(plan["warnings"])
+    if info.get("audio_mean_db") is not None and info["audio_mean_db"] < -60:
+        warn.append(f"聲音幾乎是靜音（平均 {info['audio_mean_db']} dB）：聽一下")
+    if warn:
+        res["warning"] = "；".join(warn)
+    return res
+
+
+def run(args):
+    m, base = load_manifest(args.manifest)
+    m = skip_finished(m, base, args.force)
+    plans = {j["id"]: plan_job(j, args.profile) for j in m["jobs"]}
+    for p in plans.values():
+        if "skip" not in p:
+            p["profile_name"] = args.profile
+    say("這一批：" + spec_summary(m, plans, args.profile))
+    vids = [j for j in m["jobs"] if j["type"] == "video" and "skip" not in plans[j["id"]]]
+    if len(vids) >= 2 and not args.confirmed:
+        sys.exit("兩支以上的影片：先把上面這行規格給使用者確認，確認後加 --confirmed 再跑")
+    if vids and not check(quiet=True):
+        check()
+        sys.exit(1)
+
+    HOME.mkdir(parents=True, exist_ok=True)
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(f"❌ 這台 Mac 已經有一批在跑（{LOCK}）：24 GB 一次只能跑一段，等它做完")
+    caffeinate = subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])  # no sleep while this batch runs
+    work = base / ".h3mac"
+    work.mkdir(exist_ok=True)
+    out_dir = base / "out"
+    out_dir.mkdir(exist_ok=True)
+    results_path = out_dir / "results.json"
+    try:  # jobs finished by an earlier run (skip_finished) keep their entries
+        res = {k: v for k, v in json.loads(results_path.read_text(encoding="utf-8")).items()
+               if k not in plans}
+    except (OSError, ValueError):
+        res = {}
+
+    def save():
+        results_path.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    t_batch = time.time()
+    try:
+        for j in m["jobs"]:
+            jid, plan = j["id"], plans[j["id"]]
+            if "skip" in plan:
+                res[jid] = {"type": j["type"], "status": "skipped", "reason": plan["skip"]}
+                say(f"⏭️ {jid}：{plan['skip']}")
+                save()
+                continue
+            say(f"▶ {jid}：{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
+                f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
+            res[jid] = {"type": "video", "status": "running"}
+            save()
+            res[jid] = run_job(j, plan, work, out_dir, t_batch)
+            save()
+            r = res[jid]
+            if r["status"] == "done":
+                say(f"✅ {jid} → out/{r['file']}（{r['seconds_used']} 秒，記憶體峰值 {r.get('peak_memory_gb')} GB）")
+                if r.get("warning"):
+                    say(f"   ⚠️ {r['warning']}")
+            else:
+                say(f"❌ {jid}：{r['error'][-600:]}")
+                say(f"   完整紀錄：{work / (jid + '.log')}")
+                if m.get("stop_on_error"):
+                    break
+    finally:
+        caffeinate.terminate()
+        caffeinate.wait()
+        save()
+        lock.close()
+    done = sum(1 for v in res.values() if v.get("status") == "done")
+    say(f"完成：{done}/{len(res)}，跳過 {sum(1 for v in res.values() if v.get('status') == 'skipped')}，"
+        f"檔案在 {out_dir}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="H3 Mac mode (MLX on Apple Silicon)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check")
+    sub.add_parser("setup")
+    r = sub.add_parser("run")
+    r.add_argument("manifest")
+    r.add_argument("--confirmed", action="store_true")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("--profile", choices=sorted(PROFILES), default="preview")
+    args = ap.parse_args()
+    if args.cmd == "check":
+        sys.exit(0 if check() else 1)
+    {"setup": setup, "run": run}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

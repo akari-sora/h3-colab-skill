@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""h3mac.py without a GPU: manifest handling, skip reasons, engine command lines, results.json, media checks.
+
+  python3 -m unittest discover -s tests          (or: uv run --no-project --python 3.12 python -m unittest ...)
+"""
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP_HOME = tempfile.mkdtemp(prefix="h3mac-home-")
+os.environ["H3MAC_HOME"] = TMP_HOME  # before the import: run() takes its lock there, never in the real ~/h3
+sys.path.insert(0, str(ROOT / "h3-multimodal-colab" / "scripts"))
+import h3mac  # noqa: E402
+
+PROMPT = "A lighthouse keeper climbs a spiral staircase at dusk, warm lamp light, slow push-in, waves outside."
+
+
+def text_job(**kw):
+    return dict({"id": "shot01", "type": "video", "mode": "text", "prompt": PROMPT, "seconds": 5,
+                 "aspect": "16:9", "resolution": "480P", "seed": 7}, **kw)
+
+
+class Plan(unittest.TestCase):
+    def test_text_job_runs_with_the_same_canvas_as_colab(self):
+        p = h3mac.plan_job(text_job(aspect="9:16"), "preview")
+        self.assertNotIn("skip", p)
+        self.assertEqual((p["width"], p["height"]), (480, 864))  # h3graph.dims: 480P 9:16
+        self.assertEqual(p["frames"], 124)                       # 5 s -> 17n+5
+        self.assertEqual(p["seed"], 7)
+        self.assertEqual(p["steps"], h3mac.PROFILES["preview"]["steps"])
+        self.assertEqual(p["warnings"], [])
+
+    def test_default_resolution_comes_from_the_profile(self):
+        job = text_job()
+        del job["resolution"]
+        p = h3mac.plan_job(job, "quality")
+        self.assertEqual((p["width"], p["height"]), h3mac.G.dims("16:9", h3mac.PROFILES["quality"]["resolution"]))
+        self.assertEqual(p["steps"], h3mac.PROFILES["quality"]["steps"])
+
+    def test_every_unsupported_mode_is_skipped_with_a_reason(self):
+        cases = {
+            "ref": text_job(mode="ref"),
+            "default mode is ref": {k: v for k, v in text_job().items() if k != "mode"},
+            "frames": text_job(mode="frames", first="inputs/a.png"),
+            "image": {"id": "img", "type": "image", "prompt": "x"},
+            "tts": {"id": "line", "type": "tts", "prompt": "x"},
+            "drive_audio": text_job(drive_audio="inputs/song.wav"),
+            "1080P": text_job(resolution="1080P"),
+        }
+        for name, job in cases.items():
+            with self.subTest(name):
+                p = h3mac.plan_job(job, "preview")
+                self.assertIn("skip", p)
+                self.assertGreater(len(p["skip"]), 20)
+        self.assertIn("Ref2VA", h3mac.plan_job(cases["ref"], "preview")["skip"])
+        self.assertIn("low-memory", h3mac.plan_job(cases["frames"], "preview")["skip"])
+        for name in ("ref", "frames", "image", "tts", "drive_audio"):  # every refusal names the way out
+            self.assertIn("Colab", h3mac.plan_job(cases[name], "preview")["skip"])
+
+    def test_what_the_engine_cannot_honour_is_a_warning_not_silence(self):
+        p = h3mac.plan_job(text_job(intensity="high", model_set="official", seconds=2), "preview")
+        w = " ".join(p["warnings"])
+        self.assertIn("intensity=high", w)
+        self.assertIn("model_set=official", w)
+        self.assertIn("短於 5 秒", w)
+        self.assertIn("實際長度 2.33 秒", w)  # 48 frames -> 56
+
+    def test_fast_false_takes_quality_steps(self):
+        p = h3mac.plan_job(text_job(fast=False), "preview")
+        self.assertEqual(p["steps"], h3mac.PROFILES["quality"]["steps"])
+        self.assertTrue(any("fast: false" in w for w in p["warnings"]))
+
+    def test_seed_is_drawn_when_absent_and_kept(self):
+        job = text_job()
+        del job["seed"]
+        p = h3mac.plan_job(job, "preview", rng=random.Random(1))
+        self.assertIsInstance(p["seed"], int)
+        self.assertEqual(p["seed"], random.Random(1).randint(0, 2**48))
+
+    def test_frame_and_token_math(self):
+        self.assertEqual([h3mac.frames_for(s) for s in (1, 5, 10, 15)], [39, 124, 243, 362])
+        self.assertEqual(h3mac.tokens_for(768, 448, 5), 37 * 14 * 24)
+
+
+class Command(unittest.TestCase):
+    def test_every_switch_is_explicit(self):
+        plan = h3mac.plan_job(text_job(), "quality")
+        cmd = h3mac.engine_cmd(plan, Path("/x/out.mp4"), Path("/x/p.json"))
+        s = " ".join(cmd)
+        self.assertEqual(cmd[2], PROMPT)  # the prompt is one argv item, never split by a shell
+        for flag in ("--checkpoint", "--transformer", "--text-encoder", "--turbo-lora", "--low-memory",
+                     "--stream-blocks", "--require-muxed-mp4", "--forward-profile-json", "--ffmpeg"):
+            self.assertIn(flag, cmd)
+        p = h3mac.PROFILES["quality"]
+        self.assertIn(f"--steps {p['steps']}", s)
+        self.assertIn(f"--stream-block-group-size {p['group']}", s)
+        self.assertIn("--block-cache" if p["block_cache"] else "--no-block-cache", cmd)
+        self.assertIn(f"--memory-limit-gb {p['memory_limit_gb']:g}", s)
+        self.assertEqual("--memory-pressure-guard" in cmd, p["guard"])
+        self.assertIn("--resolution 864x480", s)
+        self.assertIn("--duration 5 ", s)
+        self.assertIn("--seed 7", s)
+        self.assertIn("--dense-dequant-profile off", s)
+        self.assertIn(f"--video-vae-dtype {p['vae']}", s)
+        self.assertTrue(cmd[1].endswith("scripts/generate.py"))
+        self.assertNotIn("--turbo-lora-alpha", cmd)  # the native MLX adapter records alpha=rank
+
+
+    def test_downloads_are_pinned_and_take_one_include_flag_per_pattern(self):
+        for asset in h3mac.ASSETS:
+            cmd = [str(c) for c in h3mac.hf_download_cmd(asset)]
+            self.assertEqual(cmd[cmd.index("--revision") + 1], asset[2])
+            self.assertRegex(asset[2], r"^[0-9a-f]{40}$")
+            pats = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--include"]
+            self.assertEqual(pats, list(asset[3] or []))
+            self.assertFalse(any(c.startswith("FL2VA/") and cmd[i - 1] != "--include" for i, c in enumerate(cmd)))
+        self.assertIn("FL2VA/model_index.json", h3mac.ASSETS[0][3])
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-job-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def manifest(self, jobs):
+        p = self.dir / "manifest.json"
+        p.write_text(json.dumps({"jobs": jobs}, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def args(self, path, **kw):
+        import argparse
+        return argparse.Namespace(manifest=str(path), confirmed=kw.get("confirmed", False), force=False,
+                                  profile=kw.get("profile", "preview"))
+
+    def test_a_batch_of_only_unsupported_jobs_writes_skipped_results(self):
+        (self.dir / "inputs").mkdir()
+        (self.dir / "inputs" / "a.png").write_bytes(b"png")
+        path = self.manifest([{"id": "line01", "type": "tts", "prompt": "hello"},
+                              text_job(id="shot02", mode="frames", first="inputs/a.png")])
+        h3mac.run(self.args(path))
+        res = json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(res), {"line01", "shot02"})
+        for v in res.values():
+            self.assertEqual(v["status"], "skipped")
+            self.assertTrue(v["reason"])
+
+    def test_two_videos_need_confirmation(self):
+        path = self.manifest([text_job(id="a"), text_job(id="b")])
+        with self.assertRaises(SystemExit) as e:
+            h3mac.run(self.args(path))
+        self.assertIn("--confirmed", str(e.exception))
+
+    def test_summary_names_the_skipped_jobs(self):
+        path = self.manifest([text_job(id="a"), {"id": "pic", "type": "image", "prompt": "x"}])
+        m, _ = h3mac.load_manifest(path)
+        plans = {j["id"]: h3mac.plan_job(j, "preview") for j in m["jobs"]}
+        line = h3mac.spec_summary(m, plans, "preview")
+        self.assertIn("影片 1 支", line)
+        self.assertIn("pic", line)
+
+    def test_broken_manifest_is_refused_like_the_other_modes(self):
+        path = self.manifest([text_job(id="bad id")])
+        with self.assertRaises(SystemExit):
+            h3mac.run(self.args(path))
+
+
+class Pins(unittest.TestCase):
+    def test_manifest_check_finds_changed_and_missing_files(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "a.py").write_text("print(1)\n")
+        (d / "sub").mkdir()
+        (d / "sub" / "b.json").write_text("{}")
+        lines = "".join(f"{__import__('hashlib').sha256((d / r).read_bytes()).hexdigest()}  {r}\n"
+                        for r in ("a.py", "sub/b.json"))
+        (d / "M.sha256").write_text(lines)
+        m = h3mac.read_manifest(d / "M.sha256")
+        self.assertEqual(h3mac.tree_mismatches(d, m), [])
+        (d / "a.py").write_text("print(2)\n")
+        (d / "sub" / "b.json").unlink()
+        self.assertEqual(sorted(h3mac.tree_mismatches(d, m)), ["a.py", "sub/b.json"])
+        self.assertIsNone(h3mac.installed_version(d))
+        (d / "VERSION").write_text("abc123\n")
+        self.assertEqual(h3mac.installed_version(d), "abc123")
+        shutil.rmtree(d)
+
+    def test_engine_pin_is_complete(self):
+        self.assertRegex(h3mac.ENGINE_BASE, r"^[0-9a-f]{40}$")
+        self.assertRegex(h3mac.ENGINE_COMMIT, r"^[0-9a-f]{40}$")
+        m = h3mac.read_manifest(h3mac.ENGINE_MANIFEST)
+        self.assertIn("scripts/generate.py", m)
+        self.assertIn("uv.lock", m)  # the lock decides the MLX build; it must be part of what is verified
+        patched = {line[len("+++ b/"):].split("\t")[0] for p in h3mac.PATCHES.glob("*.patch")
+                   for line in p.read_text(encoding="utf-8").splitlines() if line.startswith("+++ b/")}
+        self.assertTrue(patched <= set(m), patched - set(m))
+
+
+class Logs(unittest.TestCase):
+    def test_progress_and_peak_memory_are_read_from_the_engine_log(self):
+        d = Path(tempfile.mkdtemp())
+        log = d / "a.log"
+        log.write_text("loading\n  step 3/8  151.0s  eta 12.6 min\n"
+                       "        12345678912  peak memory footprint\n", encoding="utf-8")
+        self.assertEqual(h3mac.last_status(log), "12345678912  peak memory footprint")
+        log.write_text("loading\n  step 3/8  151.0s  eta 12.6 min\n", encoding="utf-8")
+        self.assertEqual(h3mac.last_status(log), "step 3/8  151.0s  eta 12.6 min")
+        log.write_text("x\n    15790000000  peak memory footprint\n", encoding="utf-8")
+        self.assertEqual(h3mac.peak_memory_gb(log), 15.79)
+        shutil.rmtree(d)
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class Media(unittest.TestCase):
+    def test_decode_check_reads_streams_and_level(self):
+        d = Path(tempfile.mkdtemp())
+        f = d / "t.mp4"
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24:duration=1",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=32000", "-ac", "2",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(f)], check=True)
+        info, err = h3mac.media_check(f)
+        self.assertIsNone(err)
+        self.assertEqual(info["decode_check"], "ok")
+        self.assertIn("64x64", info["video"])
+        self.assertIn("32000 Hz", info["audio"])
+        self.assertGreater(info["audio_mean_db"], -40)
+        f.write_bytes(f.read_bytes()[: len(f.read_bytes()) // 3])  # truncated file
+        _, err = h3mac.media_check(f)
+        self.assertTrue(err)
+        shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    unittest.main()
