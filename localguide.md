@@ -109,7 +109,7 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
 | 模型 | 約 50 GB | 約 117 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器，全部在 `~/h3` |
-| 能做什麼 | 全部 | **只有純文字影片（`mode: "text"`）**，其他種類標成 `skipped`（見下表） |
+| 能做什麼 | 全部 | **純文字影片（`mode: "text"`）與頭尾格（`mode: "frames"`）**，其他種類標成 `skipped`（見下表） |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
 底層是 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
@@ -160,7 +160,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 |---|---|---|
 | `video` + `mode: "text"` | ✅ 生成 | 引擎的低記憶體路徑就是為這個做的 |
 | `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）、`extend` | ⏭️ skipped | 引擎只移植了 FL2VA 家族，沒有 Ref2VA 的參考圖／參考聲音打包與權重 |
-| `video` + `mode: "frames"` | ⏭️ skipped | 低記憶體路徑不收圖片（`pipeline.py`：`low-memory mode currently supports text-to-video only`），4-bit 文字編碼器沒有視覺塔；常駐路徑要放 BF16 文字編碼器（約 49 GB）＋影片 VAE，24 GB 放不下，而且上游把圖片列併進文字列的 `mx.where` 形狀對不上（實測 broadcast 錯誤） |
+| `video` + `mode: "frames"`（首格、尾格或兩張） | ✅ 生成 | 這個 fork 讓低記憶體路徑收圖片：串流的 4-bit 文字編碼器＋BF16 視覺塔，VAE 先把首尾格編好、放掉，才載入 DiT。results.json 會寫第一格／最後一格和圖片的 PSNR、SSIM |
 | `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
 | `image` | ⏭️ skipped | MLX 引擎沒有任何生圖路徑；P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
 | `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音）；引擎不收參考聲音。小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過 |
@@ -221,3 +221,16 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 
 沒有量的兩個開關：`--dense-dequant-profile` 只作用在沒有掛 LoRA 的層（`dit.py` 的 `lora is None`），掛了 Turbo 之後一層都不會用到；
 `--cache-text-conditioning` 省的是 token refiner，整段只佔約 0.1 秒。
+
+頭尾格（`mode: "frames"`），864×480、5 秒、preview（4 次 DiT），首尾格是先前一支純文字影片的第 0 格與第 123 格：
+
+| 工作 | 整段 | 記憶體峰值 | 第一格／圖片 | 最後一格／圖片 |
+|---|---:|---:|---|---|
+| 純文字（對照） | 480 秒 | 8.6 GB | | |
+| 只有首格（I2VA），4-bit 文字編碼器 | 504 秒 | 12.2 GB | PSNR 32.4 dB、SSIM 0.861 | |
+| 只有首格（I2VA），BF16 文字編碼器 | 508 秒 | 14.3 GB | PSNR 32.3 dB、SSIM 0.861 | |
+| 首格＋尾格（FL2VA） | 537 秒 | 13.0 GB | PSNR 32.6 dB、SSIM 0.875 | PSNR 34.1 dB、SSIM 0.900 |
+| 首格＋尾格，經 `h3mac.sh run`（seed 7） | 541 秒 | 12.2 GB | PSNR 33.5 dB、SSIM 0.898 | PSNR 33.9 dB、SSIM 0.907 |
+
+都沒有用到 swap；聲音長度和影片一致（5.15／5.16 秒），頻譜有提示詞裡的碰撞聲和兩句台詞。
+4-bit 和 BF16 文字編碼器出來的畫面看不出差別，所以用 4-bit（少 2 GB）。峰值比純文字高，是因為 VAE 要用 float32 先把首尾格編好；那時 DiT 還沒載入。
