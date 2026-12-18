@@ -109,7 +109,7 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
 | 模型 | 約 50 GB | 約 185 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo，全部在 `~/h3` |
-| 能做什麼 | 全部 | **參考生成（圖片＋聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）**；參考影片、鎖音、圖片、配音標成 `skipped`（見下表） |
+| 能做什麼 | 全部 | **參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）**；鎖音、圖片、配音標成 `skipped`（見下表） |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
 純文字與頭尾格用 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
@@ -162,7 +162,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 |---|---|---|
 | `video` + `mode: "text"` | ✅ 生成 | 引擎的低記憶體路徑就是為這個做的 |
 | `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）：`@圖片N`、`@音訊N` | ✅ 生成 | 這個 fork 移植了 Ref2VA 的打包（和 diffusers 參考實作逐位元相同）。參考圖照 ComfyUI 預設縮到畫面面積（`match`），手機照片先依 EXIF 轉正；至少一張圖 |
-| `video` + `mode: "ref"`：`@影片N`（參考影片） | ⏭️ skipped | 參考影片要 Qwen3-VL 的影片視覺路徑，引擎還沒有；而且一支 480P 5 秒的參考影片會讓序列長一倍 |
+| `video` + `mode: "ref"`：`@影片N`（參考影片） | ✅ 生成（慢） | 這個 fork 加了影片參考：24 fps 解碼（直拍影片轉正）、只取這一段的長度，文字編碼器每秒看 2 格。ComfyUI 把參考影片放到 768 短邊，直拍手機影片在 480P 5 秒旁邊會變成約 5.4 萬列，這台跑不動，所以縮到畫面的面積（約 3.1 萬列）。它的聲音自己算一個 `<Audio>`，排在聲音檔前面 |
 | `video` + `extend` | ✅ 生成 | H3 Motion Context 的做法：原片最後 22 格（編成 7 個潛空間影格）釘在新片開頭、最後 1 秒的聲音結束在接點、原片最後一格當最後一張參考圖；生成後切掉開頭再接回原片。`out/<id>.mp4` 是完整版，`out/<id>_part.mp4` 是新的那段 |
 | `video` + `mode: "frames"`（首格、尾格或兩張） | ✅ 生成 | 這個 fork 讓低記憶體路徑收圖片：串流的 4-bit 文字編碼器＋BF16 視覺塔，VAE 先把首尾格編好、放掉，才載入 DiT。results.json 會寫第一格／最後一格和圖片的 PSNR、SSIM |
 | `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
@@ -176,6 +176,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | 一張參考圖 | 108 秒 | 9.3 分鐘 | 7.5 GB | 臉、帽子、鬍子、衣服都像照片，有說話聲 |
 | 一張參考圖＋一段參考聲音 | 103 秒 | 8.9 分鐘 | 7.5 GB | 說話的基頻 148 Hz，參考聲音 147 Hz（不給聲音時 211 Hz） |
 | 延伸前一支（兩張參考圖＋釘住的開頭） | 138 秒 | 12.8 分鐘 | 8.3 GB | 新片第一格接著原片最後一格，說話聲接得上；接好 9.42 秒、新的部分 4.25 秒 |
+| 一張參考圖＋一支 5 秒 480×864 有說話聲的參考影片 | 316 秒 | 29 分鐘 | 13.3 GB | 影片裡的書桌、窗、檯燈和畫畫的動作，換成照片裡的人；有說話聲。參考影片的 VAE 編碼就要約 5.5 分鐘 |
 
 （Turbo v4 LoRA 是 FL2VA 用的，用在 Ref2VA 上整個畫面會有紅綠條紋，所以參考生成改用 Ref2V Turbo。）
 

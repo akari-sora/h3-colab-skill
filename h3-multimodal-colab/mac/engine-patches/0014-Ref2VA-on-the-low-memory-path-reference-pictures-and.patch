@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:24:16 +0800
-Subject: [PATCH 14/16] Ref2VA on the low-memory path: reference pictures and
+Subject: [PATCH 14/17] Ref2VA on the low-memory path: reference pictures and
  audio, and clip continuation
 
 The MLX port only had the FL2VA family's layout. This adds the Ref2VA task

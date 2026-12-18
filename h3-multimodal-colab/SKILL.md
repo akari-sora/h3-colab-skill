@@ -1,6 +1,6 @@
 ---
 name: h3-multimodal-colab
-description: Generate pictures, talking videos, video extensions and voice (TTS) with MiniMax H3 on the user's own Google Colab GPU, driven entirely from this computer through google-colab-cli. Use when the user asks to 生圖／改圖／生成影片／延伸影片／配音／TTS／讓角色說話／把分鏡生出來, or wants storyboard frames, clips or voice lines made with H3 — including when you yourself have no image or video tool. Runs on Google Colab (needs Google AI Pro; the user's computer needs no GPU) or, if the user prefers, on their own ComfyUI Desktop (local mode, scripts/h3local.py) or, on an Apple Silicon Mac with 24 GB+, locally with MLX (reference video from pictures and audio, extensions, text-to-video and first/last-frame video; scripts/h3mac.sh).
+description: Generate pictures, talking videos, video extensions and voice (TTS) with MiniMax H3 on the user's own Google Colab GPU, driven entirely from this computer through google-colab-cli. Use when the user asks to 生圖／改圖／生成影片／延伸影片／配音／TTS／讓角色說話／把分鏡生出來, or wants storyboard frames, clips or voice lines made with H3 — including when you yourself have no image or video tool. Runs on Google Colab (needs Google AI Pro; the user's computer needs no GPU) or, if the user prefers, on their own ComfyUI Desktop (local mode, scripts/h3local.py) or, on an Apple Silicon Mac with 24 GB+, locally with MLX (reference video from pictures, videos and audio, extensions, text-to-video and first/last-frame video; scripts/h3mac.sh).
 ---
 
 # H3 多模態生成（Colab GPU）
@@ -43,8 +43,8 @@ G4 約 11 點；每次開機先下載模型 3–5 分鐘，之後每段影片 L4
 | **本地設定** | https://github.com/dseditor/h3-colab-skill/blob/main/localguide.md ＋本檔「本地版」一節 | 同上，本地也可以選官方 |
 
 - **Apple Silicon Mac（M 系列、24 GB 以上）**：使用者選「本地」、而這台是 Mac 時，不是 ComfyUI Desktop，
-  而是 Mac 版 `scripts/h3mac.sh`（MLX，見下面「本地版（Apple Silicon Mac）」）。它做**參考生成（圖片＋聲音當參考）、
-  延伸、純文字、頭尾格影片**；參考影片、鎖音、圖片、配音在 Mac 上會被標成 skipped，要先跟使用者說清楚。
+  而是 Mac 版 `scripts/h3mac.sh`（MLX，見下面「本地版（Apple Silicon Mac）」）。它做**參考生成（圖片、影片、聲音當參考）、
+  延伸、純文字、頭尾格影片**；鎖音、圖片、配音在 Mac 上會被標成 skipped，要先跟使用者說清楚。
 - 「官方」和「本地」可以疊：本地＋官方＝`h3local.py setup --official-only`，manifest 頂層寫 `official`。
 - 本地要提醒：**ComfyUI Desktop 要先自己安裝好並打開**（https://comfy.org/download），而且需要 NVIDIA 顯示卡、
   16 GB 以上顯示卡記憶體、約 50 GB 硬碟。沒有就用 Colab。
@@ -85,10 +85,14 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   ```
   還在跑時不要再送一批（會被鎖擋下）。要中止就 `pkill -f h3mac.py`：它會停掉引擎，在 results.json 記下中斷。
 - **生成 `type: "video"` 的 `ref`（預設）、`text`、`frames`，和 `extend`**。
-  - `ref`（Ref2VA）：`inputs` 放圖片（人物、服裝、場景）和聲音檔（音色、音樂），提示詞用 `@圖片N`／`@音訊N` 點名；
-    沒點名的素材不會用到（results.json 會有 warning）。至少要一張圖，聲音不能單獨當參考。手機直拍照（EXIF 轉向）會先轉正。
+  - `ref`（Ref2VA）：`inputs` 放圖片（人物、服裝、場景）、影片（動作、場景、運鏡）和聲音檔（音色、音樂），
+    提示詞用 `@圖片N`／`@影片N`／`@音訊N` 點名；沒點名的素材不會用到（results.json 會有 warning）。
+    至少要一張圖或一支影片，聲音不能單獨當參考。手機直拍照（EXIF 轉向）、直拍影片（旋轉標記）會先轉正。
     參考圖照 ComfyUI 的預設縮到和畫面一樣的面積（`match`）。480P、5 秒 preview 一張圖約 9–10 分鐘，記憶體峰值約 7.5 GB。
-    **參考影片（`@影片N`）Mac 版還不收**：那一段 skipped，改用一張截圖或 Colab。
+    參考影片只取和這一段一樣長的開頭，也縮到畫面的面積（ComfyUI 是放到 768 短邊，這台跑不動）；
+    它有聲音時，聲音自己算一個 `<Audio>`、排在聲音檔前面（提示詞裡 `@音訊1` 會自動改號）。
+    **參考影片很貴**：一支 5 秒的參考影片讓這一段變成約 29 分鐘、峰值 13.3 GB（序列長一倍、每步慢三倍），
+    短一點的參考影片快很多；兩支以上先跟使用者確認時間。
   - `extend`：寫前面某個 job 的 id（同一批，會等它做好再規劃）或一支影片檔。原片最後 22 格和最後 1 秒的聲音釘在新片開頭、
     原片最後一格加成最後一張參考圖，生成後切掉開頭、接回原片：`out/<id>.mp4` 是接好的完整版，`out/<id>_part.mp4` 是新的那一段。
     `seconds` 是新生成的長度（含被切掉的 0.92 秒），所以新的部分比 seconds 短將近一秒。480P、5 秒 preview 約 13 分鐘。
@@ -96,7 +100,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     已經有那張圖（例如之前用 Colab 做好）時才找得到，否則這一段 skipped。
     `aspect` 寫 `auto` 就照首格的比例。results.json 會多 `first_frame_match`／`last_frame_match`
     （第一格／最後一格和圖片的 PSNR、SSIM），低於 20 dB 會有 warning：看一下第一格。480P、5 秒 preview 約 9 分鐘。
-  `@影片N` 參考影片、`drive_audio`／`image`／`tts` 會寫成 `"status": "skipped"` 和原因，不會生成。
+  `drive_audio`／`image`／`tts` 會寫成 `"status": "skipped"` 和原因，不會生成。
   **在這台 Mac 上，那幾種請改用 Colab 版或有 NVIDIA 顯示卡的電腦。**
   - `image`：MLX 引擎沒有任何生圖路徑。`tts`：引擎不收參考聲音，也沒有 skill 那種只解聲音的流程
     （小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過，所以不做）。

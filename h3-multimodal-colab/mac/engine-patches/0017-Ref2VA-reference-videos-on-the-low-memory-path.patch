@@ -1,0 +1,558 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 19:03:32 +0800
+Subject: [PATCH 17/17] Ref2VA reference videos on the low-memory path
+
+--ref-video adds a reference video: decoded with ffmpeg at 24 fps (rotation
+applied), cut to the target's length and down to 17n+5 frames, VAE-encoded
+with the encoder-only load like the other conditions. Its sound becomes an
+<Audio j> of its own, packed and labelled before <Video k>. The text encoder
+sees the clip at 2 fps, two frames per vision block (they fill the temporal
+patch instead of one repeated picture), each after a "<t.t seconds>" stamp,
+the way H3 presents a reference video.
+
+--ref-video-size: canvas (default, ComfyUI's: the 768-pixel canvas of the
+video's aspect ratio, its own size when smaller) or match (scaled down to
+the target's area, like a picture at "match"). A portrait phone clip at
+canvas is about 54k packed rows next to a 480P 5 s target; at match about
+31k.
+
+Measured on a 24 GB M6: one picture plus a 5 s 480x864 reference video with
+speech, 480x864 5 s, 4 NFE: 34,454 rows, 316 s per NFE, 29 min, 13.3 GB
+peak, no swap growth.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/apple-m6-24gb.md          | 23 +++++++-
+ minimax_h3_mlx/generate_cli.py | 35 ++++++++++---
+ minimax_h3_mlx/media_input.py  | 32 ++++++++++++
+ minimax_h3_mlx/pipeline.py     | 95 +++++++++++++++++++++++++---------
+ minimax_h3_mlx/text_encoder.py | 76 ++++++++++++++++++++-------
+ tests/test_ref2va_request.py   | 44 ++++++++++++++--
+ 6 files changed, 251 insertions(+), 54 deletions(-)
+
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index e013739..ccda8f4 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -76,7 +76,7 @@ frame 123 of an earlier text clip:
+ - The peak rises above the text-only run's 8.6 GB because of the float32 VAE encode stage. The DiT is not loaded
+   at that point.
+ 
+-## Ref2VA: reference pictures and audio, and continuing a clip
++## Ref2VA: reference pictures, videos and audio, and continuing a clip
+ 
+ The Ref2VA DiT is MiniMax's own BF16 release (`Ref2VA/transformer` of MiniMaxAI/MiniMax-H3, 66 GB), streamed block
+ by block without conversion. Its text encoder, VAEs, tokenizer and processor are byte-identical to FL2VA's (same LFS
+@@ -123,3 +123,24 @@ peak is then set by the DiT (7.5 GB with one picture). No run increased swap.
+   (34 frames through the float32 encoder).
+ - `--ref-image-size max` (2048-pixel short edge) would add ~5,400 picture rows and as many vision tokens per photo:
+   not measured here.
++
++### Reference videos
++
++`--ref-video clip.mp4` (repeatable) decodes the clip at 24 fps with ffmpeg (upright: a phone's rotation is applied),
++cuts it to the target's length and down to `17n + 5` frames. Its sound, when it has one, becomes an `<Audio j>` of its
++own, packed and labelled before `<Video k>`; pictures come first, audio clips last (ComfyUI's order). The text encoder
++sees the video at 2 fps, two frames per vision block, each block after a `<t.t seconds>` stamp.
++
++`--ref-video-size canvas` (default, ComfyUI's) puts the video on the 768-pixel canvas of its own aspect ratio, or keeps
++its own size when that is smaller. A portrait phone clip lands at 768x1344: next to a 480x864, 5 s target that is about
++54k packed rows. `--ref-video-size match` scales it down to the target's area instead (480x864: about 31k rows), which
++is what fits this machine:
++
++| run (480x864, 5 s, 4 NFE) | packed rows | s / NFE | total | peak | result |
++|---|---:|---:|---:|---:|---|
++| one picture + a 5 s 480x864 reference video with speech, `match` | 34,454 (3,265 text, 15,376 condition) | 316.3 | 1,743 s | 13.3 GB | the desk, window, lamp and inking motion of the video with the person of the picture; speech at -17.7 dB |
++
++- The video's VAE encode (124 frames, encoder-only, float32, 256-pixel tiles) takes ~330 s at a 7.6 GB peak, a fifth
++  of the run.
++- Step time grows with rows to the power ~1.45 (108 s at 16.4k rows, 316 s at 34.5k), so a shorter reference clip is
++  much cheaper than a longer one. Swap did not grow.
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index ba1b56c..8d1b78e 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -203,6 +203,20 @@ def build_parser() -> argparse.ArgumentParser:
+         default=None,
+         help="Ref2VA reference picture (repeatable; <Picture 1>, <Picture 2>, ... in order); needs the Ref2VA --transformer",
+     )
++    parser.add_argument(
++        "--ref-video",
++        action="append",
++        default=None,
++        help="Ref2VA reference video (repeatable; <Video 1>, ... in order, its sound as an <Audio j> of its own), "
++        "decoded with ffmpeg at 24 fps and cut to the clip's length",
++    )
++    parser.add_argument(
++        "--ref-video-size",
++        choices=("canvas", "match"),
++        default="canvas",
++        help="reference video size: canvas (ComfyUI's: the 768-pixel canvas of its aspect ratio, its own size when "
++        "smaller) or match (scaled down to the clip's area: about half the rows on a 480P clip)",
++    )
+     parser.add_argument(
+         "--ref-audio",
+         action="append",
+@@ -421,10 +435,10 @@ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | No
+         if args.width is not None or args.height is not None:
+             parser.error("--resolution cannot be combined with --width or --height; use one canvas override surface")
+         args.width, args.height = args.resolution
+-    if (args.ref_image or args.ref_audio or args.context_video) and args.image:
+-        parser.error("--image keyframes cannot be combined with --ref-image / --ref-audio / --context-video")
+-    if args.ref_audio and not args.ref_image:
+-        parser.error("--ref-audio needs at least one --ref-image next to it")
++    if (args.ref_image or args.ref_video or args.ref_audio or args.context_video) and args.image:
++        parser.error("--image keyframes cannot be combined with --ref-image / --ref-video / --ref-audio / --context-video")
++    if args.ref_audio and not (args.ref_image or args.ref_video):
++        parser.error("--ref-audio needs at least one --ref-image or --ref-video next to it")
+     if args.context_video and (args.context_frames % 17 != 5):
+         parser.error("--context-frames must be 17n+5 (5, 22, 39, 56)")
+     if args.context_audio_frames < 0:
+@@ -483,7 +497,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+         images = [ImageOps.exif_transpose(Image.open(p).convert("RGB")) for p in args.image]
+     anchors = tuple(args.anchor or ())
+     references = None
+-    if args.ref_image or args.ref_audio:
++    if args.ref_image or args.ref_video or args.ref_audio:
+         from PIL import Image, ImageOps
+ 
+         references = [{"kind": "image", "image": ImageOps.exif_transpose(Image.open(p)).convert("RGB")}
+@@ -515,10 +529,16 @@ def main(argv: Sequence[str] | None = None) -> int:
+             vision_encoder_dir=args.vision_encoder,
+         )
+         motion_context = None
+-        if args.ref_audio or args.context_video:
+-            from minimax_h3_mlx.media_input import decode_audio, decode_clip_tail
++        if args.ref_video or args.ref_audio or args.context_video:
++            from minimax_h3_mlx.media_input import decode_audio, decode_clip_tail, decode_video, has_audio
++            from minimax_h3_mlx.packing import align_num_frames
+ 
+             rate = pipe._audio_config.sampling_rate
++            clip_frames = align_num_frames(int(round(args.duration * 24)))
++            for path in args.ref_video or ():  # pictures, then videos, then audio clips: ComfyUI's order
++                references.append({"kind": "video", "frames": decode_video(path, clip_frames, args.ffmpeg),
++                                   "waveform": decode_audio(path, rate, args.ffmpeg) if has_audio(path, args.ffmpeg) else None,
++                                   "sample_rate": rate})
+             for path in args.ref_audio or ():
+                 references.append({"kind": "audio", "waveform": decode_audio(path, rate, args.ffmpeg), "sample_rate": rate})
+             if args.context_video:
+@@ -551,6 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             cache_text_conditioning=args.cache_text_conditioning,
+             references=references,
+             ref_image_size=args.ref_image_size,
++            ref_video_size=args.ref_video_size,
+             motion_context=motion_context,
+         )
+ 
+diff --git a/minimax_h3_mlx/media_input.py b/minimax_h3_mlx/media_input.py
+index 5dfb7ee..dedcd92 100644
+--- a/minimax_h3_mlx/media_input.py
++++ b/minimax_h3_mlx/media_input.py
+@@ -72,3 +72,35 @@ def decode_clip_tail(
+     wave = wave[:, :length]
+     want = int(round(audio_seconds * sample_rate))
+     return frames, wave[:, max(0, length - want):].copy()
++
++
++def decode_video(path: str | Path, max_frames: int, ffmpeg: str | Path | None = None) -> np.ndarray:
++    """A clip's frames at 24 fps, upright (ffmpeg applies the rotation a phone stores), at its own size:
++    ``(frames, H, W, 3)`` uint8, at most ``max_frames``. Frames come over a pipe as PPM, which carries each
++    frame's size."""
++    cmd = [_ffmpeg(ffmpeg), "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf", f"fps={FPS}",
++           "-frames:v", str(int(max_frames)), "-f", "image2pipe", "-vcodec", "ppm", "-"]
++    proc = subprocess.run(cmd, capture_output=True)
++    if proc.returncode != 0:
++        raise RuntimeError(f"ffmpeg could not decode frames from {path}: {proc.stderr.decode()[:300]}")
++    data, frames, pos = proc.stdout, [], 0
++    while pos < len(data):
++        fields, cursor = [], pos + 2  # "P6", then width, height, maxval as whitespace-separated ASCII
++        if data[pos:pos + 2] != b"P6":
++            raise RuntimeError(f"unexpected frame data from ffmpeg for {path}")
++        while len(fields) < 3:
++            while data[cursor:cursor + 1].isspace():
++                cursor += 1
++            end = cursor
++            while not data[end:end + 1].isspace():
++                end += 1
++            fields.append(int(data[cursor:end]))
++            cursor = end
++        cursor += 1  # the single whitespace byte after maxval
++        width, height = fields[0], fields[1]
++        size = width * height * 3
++        frames.append(np.frombuffer(data[cursor:cursor + size], dtype=np.uint8).reshape(height, width, 3))
++        pos = cursor + size
++    if not frames:
++        raise ValueError(f"no video frames in {path}")
++    return np.stack(frames)
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 10ff498..36e8fb6 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -502,27 +502,40 @@ class MiniMaxH3Pipeline:
+         mx.eval(rows)
+         return rows, int(latents.shape[1])
+ 
+-    def _prepare_references(self, references, height, width, num_frames, ref_image_size):
++    def _prepare_references(self, references, height, width, num_frames, ref_image_size, ref_video_size="canvas"):
+         """Resolve the request's references into packed order: pictures at their own size
+-        (``ref_image_size``), audio as a stereo waveform at the audio VAE's rate cut to the clip."""
++        (``ref_image_size``), videos as 24 fps frames (``ref_video_size``) cut to the clip and down to
++        ``17n + 5`` frames, audio as a stereo waveform at the audio VAE's rate cut to the clip."""
+         from PIL import Image
+ 
+         from .packing import (
+             MAX_REFERENCE_AUDIOS,
+             MAX_REFERENCE_IMAGES,
++            MAX_REFERENCE_VIDEOS,
+             MAX_REFERENCES,
+             reference_image_size,
+         )
+ 
+         kinds = [ref.get("kind") for ref in references]
+         if len(kinds) > MAX_REFERENCES or kinds.count("image") > MAX_REFERENCE_IMAGES or (
+-            kinds.count("audio") > MAX_REFERENCE_AUDIOS
++            kinds.count("audio") > MAX_REFERENCE_AUDIOS or kinds.count("video") > MAX_REFERENCE_VIDEOS
+         ):
+-            raise ValueError("Ref2VA takes at most 9 pictures and 3 audio clips, 12 references in total")
++            raise ValueError("Ref2VA takes at most 9 pictures, 3 videos and 3 audio clips, 12 references in total")
+         if kinds and set(kinds) == {"audio"}:
+-            raise ValueError("an audio reference needs at least one picture reference next to it")
++            raise ValueError("an audio reference needs at least one picture or video reference next to it")
+         rate = self._audio_config.sampling_rate
+         max_samples = int(num_frames / FPS * rate)
++
++        def stereo(wave):
++            wave = np.asarray(wave, np.float32)
++            if wave.ndim == 1:
++                wave = wave[None]
++            if wave.shape[0] == 1:
++                wave = np.repeat(wave, AUDIO_CHANNELS, axis=0)
++            if wave.shape[0] != AUDIO_CHANNELS or wave.shape[1] == 0:
++                raise ValueError(f"reference audio must be a mono or stereo waveform, got {wave.shape}")
++            return wave[:, :max_samples]
++
+         prepared = []
+         for ref in references:
+             kind = ref.get("kind")
+@@ -535,16 +548,36 @@ class MiniMaxH3Pipeline:
+             elif kind == "audio":
+                 if int(ref.get("sample_rate", rate)) != rate:
+                     raise ValueError(f"reference audio must be at {rate} Hz, got {ref.get('sample_rate')}")
+-                wave = np.asarray(ref["waveform"], np.float32)
+-                if wave.ndim == 1:
+-                    wave = wave[None]
+-                if wave.shape[0] == 1:
+-                    wave = np.repeat(wave, AUDIO_CHANNELS, axis=0)
+-                if wave.shape[0] != AUDIO_CHANNELS or wave.shape[1] == 0:
+-                    raise ValueError(f"reference audio must be a mono or stereo waveform, got {wave.shape}")
+-                prepared.append({"kind": "audio", "image": None, "waveform": wave[:, :max_samples]})
++                prepared.append({"kind": "audio", "image": None, "waveform": stereo(ref["waveform"])})
++            elif kind == "video":
++                # ComfyUI ("canvas"): the 768-pixel canvas of the video's own aspect ratio, or its own size snapped
++                # to 32 when it is smaller. "match" first scales it down to the clip's area, like a picture.
++                frames = np.asarray(ref["frames"], dtype=np.uint8)[:num_frames]
++                n = frames.shape[0]
++                while n % 17 != 5:
++                    n -= 1
++                if n < 5:
++                    raise ValueError("a reference video needs at least 5 frames at 24 fps")
++                frames = frames[:n]
++                fh, fw = frames.shape[1:3]
++                ch, cw = resolve_canvas_size(fw, fh)
++                if ref_video_size == "match":
++                    ch, cw = reference_image_size(fw, fh, width, height, "match")
++                elif ref_video_size != "canvas":
++                    raise ValueError(f"ref_video_size must be 'canvas' or 'match', got {ref_video_size!r}")
++                elif fw * fh < cw * ch:
++                    ch, cw = max(32, round(fh / 32) * 32), max(32, round(fw / 32) * 32)
++                if (fh, fw) != (ch, cw):
++                    frames = np.stack([np.asarray(Image.fromarray(f).resize((cw, ch), Image.Resampling.LANCZOS))
++                                       for f in frames])
++                wave = ref.get("waveform")
++                if wave is not None and int(ref.get("sample_rate", rate)) != rate:
++                    raise ValueError(f"reference audio must be at {rate} Hz, got {ref.get('sample_rate')}")
++                prepared.append({"kind": "video", "image": None, "frames": frames,
++                                 "sampled": frames[::FPS // 2],  # what the conditioner sees: 2 fps
++                                 "waveform": None if wave is None else stereo(wave)})
+             else:
+-                raise ValueError(f"unsupported reference kind {kind!r} (pictures and audio clips)")
++                raise ValueError(f"unsupported reference kind {kind!r}")
+         return prepared
+ 
+     def _encode_conditions(self, prepared, motion_context, timeline):
+@@ -555,7 +588,7 @@ class MiniMaxH3Pipeline:
+         from .packing import ReferenceBlock
+ 
+         video_rows, audio_rows, blocks = [], [], []
+-        needs_video = (motion_context is not None) or any(r["kind"] == "image" for r in prepared)
++        needs_video = (motion_context is not None) or any(r["kind"] in ("image", "video") for r in prepared)
+         needs_audio = any(r["waveform"] is not None for r in prepared) or (
+             motion_context is not None and motion_context.get("waveform") is not None
+         )
+@@ -569,6 +602,8 @@ class MiniMaxH3Pipeline:
+             for index, ref in enumerate(prepared):
+                 if ref["kind"] == "image":
+                     encoded[index] = self._encode_visual(np.asarray(ref["image"], dtype=np.uint8)[None])
++                elif ref["kind"] == "video":
++                    encoded[index] = self._encode_visual(ref["frames"])
+             if self._low_memory:
+                 self._release_component("video_vae")
+         else:
+@@ -586,14 +621,16 @@ class MiniMaxH3Pipeline:
+             if self._low_memory:
+                 self._release_component("audio_vae")
+         for index, ref in enumerate(prepared):
+-            if ref["kind"] == "image":
++            sound = 0
++            if index in audio_encoded:  # an audio clip, or a video's soundtrack (packed before its frames)
++                rows, sound = audio_encoded[index]
++                audio_rows.append(rows)
++            if ref["kind"] in ("image", "video"):
+                 rows, (lf, lh, lw) = encoded[index]
+                 video_rows.append(rows)
+-                blocks.append(ReferenceBlock("image", lf, lh, lw))
++                blocks.append(ReferenceBlock(ref["kind"], lf, lh, lw, sound))
+             else:
+-                rows, n = audio_encoded[index]
+-                audio_rows.append(rows)
+-                blocks.append(ReferenceBlock("audio", num_audio_latents=n))
++                blocks.append(ReferenceBlock("audio", num_audio_latents=sound))
+         host = lambda rows: mx.array(np.array(mx.concatenate(rows)), dtype=mx.float32) if rows else None
+         return host(video_rows), host(audio_rows), blocks
+ 
+@@ -615,6 +652,7 @@ class MiniMaxH3Pipeline:
+         cache_text_conditioning: bool = False,
+         references: list | None = None,
+         ref_image_size: str = "match",
++        ref_video_size: str = "canvas",
+         motion_context: dict | None = None,
+         verbose: bool = True,
+     ) -> GenerationResult:
+@@ -631,10 +669,15 @@ class MiniMaxH3Pipeline:
+                 text stream once and reuses it for every denoising DiT call.
+             references: Ref2VA references in packed order (needs the Ref2VA transformer), each
+                 ``{"kind": "image", "image": PIL.Image}`` (EXIF-transposed) or
+-                ``{"kind": "audio", "waveform": (channels, samples), "sample_rate": int}`` at the
+-                audio VAE's rate. Pictures are labelled ``<Picture i>``, audio ``<Audio j>``.
++                ``{"kind": "video", "frames": uint8 (n, H, W, 3) at 24 fps, "waveform": its sound or None,
++                "sample_rate": int}`` or ``{"kind": "audio", "waveform": (channels, samples),
++                "sample_rate": int}`` at the audio VAE's rate. Pictures are labelled ``<Picture i>``,
++                videos ``<Video k>`` (their sound first, as an ``<Audio j>`` of its own), audio ``<Audio j>``.
+             ref_image_size: ``"match"`` (default, ComfyUI's) scales a picture down to the canvas
+                 area; ``"max"`` keeps up to a 2048-pixel short edge (several times more rows).
++            ref_video_size: ``"canvas"`` (default, ComfyUI's) puts a reference video on the 768-pixel
++                canvas of its own aspect ratio (its own size when smaller); ``"match"`` scales it down
++                to the clip's area. A video adds about as many rows as the clip itself at ``"match"``.
+             motion_context: continue an earlier clip: ``{"frames": uint8 (n, H, W, 3)`` — its last
+                 ``17k + 5`` frames at this canvas — ``"waveform": (2, samples) or None`` — its
+                 audio ending at the same instant, at the audio VAE's rate}. The frames are pinned
+@@ -652,8 +695,10 @@ class MiniMaxH3Pipeline:
+             if height is None or width is None:
+                 height, width = resolve_canvas_size(*aspect)
+             planned_frames = align_num_frames(int(round(duration_seconds * FPS)))
+-            prepared_refs = self._prepare_references(references or [], height, width, planned_frames, ref_image_size)
+-            ref_presentation = [(r["kind"], r["image"], r["waveform"] is not None) for r in prepared_refs]
++            prepared_refs = self._prepare_references(references or [], height, width, planned_frames, ref_image_size,
++                                                     ref_video_size)
++            ref_presentation = [(r["kind"], r["sampled"] if r["kind"] == "video" else r["image"],
++                                 r["waveform"] is not None) for r in prepared_refs]
+             if motion_context is not None:
+                 context_frames = int(np.asarray(motion_context["frames"]).shape[0])
+                 if np.asarray(motion_context["frames"]).shape[1:3] != (height, width):
+@@ -684,7 +729,7 @@ class MiniMaxH3Pipeline:
+                 "load_overhead",
+                 lambda: MiniMaxH3TextEncoder(
+                     self._text_encoder_path,
+-                    load_vision=bool(images) or any(r[0] == "image" for r in ref_presentation or ()),
++                    load_vision=bool(images) or any(r[0] in ("image", "video") for r in ref_presentation or ()),
+                     verbose=verbose,
+                     tokenizer_dir=self._checkpoint_root / "tokenizer",
+                     processor_dir=self._checkpoint_root / "processor",
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index b8ca9ab..928ab3a 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -347,51 +347,91 @@ class MiniMaxH3TextEncoder:
+             vision_inputs,
+         )
+ 
++    def _video_block_patches(self, pair: np.ndarray) -> tuple[np.ndarray, list[int]]:
++        """One vision block of a reference video: two sampled frames ``(2, H, W, 3)`` uint8 fill the temporal
++        patch (instead of one picture repeated), with the image processor's resize, rescale, normalisation and
++        patch order. Returns ``(rows, [1, grid_h, grid_w])``."""
++        from PIL import Image
++        from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import smart_resize  # the torch-free module
++
++        ip = self.image_processor
++        patch, merge, temporal = int(ip.patch_size), int(ip.merge_size), int(ip.temporal_patch_size)
++        size = ip.size if isinstance(ip.size, dict) else {"shortest_edge": ip.size.shortest_edge,
++                                                         "longest_edge": ip.size.longest_edge}
++        height, width = pair.shape[1:3]
++        rh, rw = smart_resize(height, width, factor=patch * merge,
++                              min_pixels=size["shortest_edge"], max_pixels=size["longest_edge"])
++        if (rh, rw) != (height, width):
++            pair = np.stack([np.asarray(Image.fromarray(f).resize((rw, rh), Image.Resampling.BICUBIC)) for f in pair])
++        x = pair.astype(np.float64) * float(ip.rescale_factor)
++        mean = np.asarray(ip.image_mean, np.float64)
++        std = np.asarray(ip.image_std, np.float64)
++        x = ((x - mean) / std).astype(np.float32).transpose(0, 3, 1, 2)  # (T, C, H, W)
++        gh, gw = rh // patch, rw // patch
++        x = x.reshape(1, temporal, 3, gh // merge, merge, patch, gw // merge, merge, patch)
++        x = x.transpose(0, 3, 6, 4, 7, 2, 1, 5, 8).reshape(gh * gw, 3 * temporal * patch * patch)
++        return x, [1, gh, gw]
++
+     def build_reference_request(self, prompt: str, references: list):
+         """H3's presentation of a Ref2VA request, in packed order.
+ 
+-        ``references`` holds one ``(kind, image, has_audio)`` per reference. A picture is
++        ``references`` holds one ``(kind, media, has_audio)`` per reference. A picture is
+         ``"<Picture i>: "`` plus its vision block; an audio clip is ``"<Audio j>: "`` alone (a
+-        waveform never reaches the conditioner). Labels are numbered per kind. The prompt follows
+-        verbatim. Returns what :meth:`build_request` returns.
++        waveform never reaches the conditioner); a video is ``"<Audio j>: "`` first when it carries
++        sound, then ``"<Video k>: "`` and, for every pair of its frames sampled at 2 fps,
++        ``"<t.t seconds>"`` (the pair's mean timestamp) plus a vision block. Labels are numbered per
++        kind. The prompt follows verbatim. Returns what :meth:`build_request` returns.
+         """
+         if not isinstance(prompt, str):
+             raise ValueError(f"`prompt` must be a single string, got {type(prompt).__name__}.")
+-        images = [image for kind, image, _ in references if kind == "image"]
+-        token_counts: list[int] = []
+-        vision_inputs = None
+-        if images:
+-            vision = self.image_processor(images=images, return_tensors="np")
+-            grid_thw = np.asarray(vision["image_grid_thw"])
+-            merge = self.image_processor.merge_size**2
+-            token_counts = [int(grid.prod()) // merge for grid in grid_thw]
+-            vision_inputs = (np.asarray(vision["pixel_values"]), grid_thw)
+-
+         start = self.tokenizer.convert_tokens_to_ids("<|vision_start|>")
+         pad = self.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+         end = self.tokenizer.convert_tokens_to_ids("<|vision_end|>")
++        merge = self.image_processor.merge_size ** 2
+         token_ids: list[int] = []
+         token_tags: list[int] = []
++        pixel_rows: list[np.ndarray] = []
++        grids: list[list[int]] = []
+ 
+         def text(value: str) -> None:
+             ids = self.tokenizer(value, add_special_tokens=False)["input_ids"]
+             token_ids.extend(ids)
+             token_tags.extend([TAG_TEXT] * len(ids))
+ 
+-        counts = {"image": 0, "audio": 0}
+-        for kind, _, has_audio in references:
++        def vision(rows: np.ndarray, grid) -> None:
++            grid = [int(g) for g in grid]
++            pixel_rows.append(rows)
++            grids.append(grid)
++            ids = [start] + [pad] * (grid[0] * grid[1] * grid[2] // merge) + [end]
++            token_ids.extend(ids)
++            token_tags.extend([TAG_VIDEO] * len(ids))
++
++        counts = {"image": 0, "audio": 0, "video": 0}
++        for kind, media, has_audio in references:
+             if has_audio:
+                 counts["audio"] += 1
+                 text(f"<Audio {counts['audio']}>: ")
+             if kind == "image":
+                 counts["image"] += 1
+                 text(f"<Picture {counts['image']}>: ")
+-                ids = [start] + [pad] * token_counts[counts["image"] - 1] + [end]
+-                token_ids.extend(ids)
+-                token_tags.extend([TAG_VIDEO] * len(ids))
++                processed = self.image_processor(images=[media], return_tensors="np")
++                vision(np.asarray(processed["pixel_values"]), np.asarray(processed["image_grid_thw"])[0])
++            elif kind == "video":
++                counts["video"] += 1
++                text(f"<Video {counts['video']}>: ")
++                frames = np.asarray(media)
++                stamps = [i / 2.0 for i in range(len(frames))]
++                if len(frames) % 2:  # the last frame repeats to fill the temporal patch
++                    frames = np.concatenate([frames, frames[-1:]])
++                    stamps.append(stamps[-1])
++                for i in range(0, len(frames), 2):
++                    # "{:.1f}" rounds half to even: the first block of a 2 fps pair reads "<0.2 seconds>"
++                    text(f"<{(stamps[i] + stamps[i + 1]) / 2:.1f} seconds>")
++                    vision(*self._video_block_patches(frames[i:i + 2]))
+             elif kind != "audio":
+                 raise ValueError(f"reference kind {kind!r} is not supported by this encoder")
+         text(prompt)
++        vision_inputs = (np.concatenate(pixel_rows), np.asarray(grids, dtype=np.int64)) if grids else None
+         return (
+             mx.array(np.array([token_ids], dtype=np.int32)),
+             np.array(token_tags, dtype=np.int64),
+diff --git a/tests/test_ref2va_request.py b/tests/test_ref2va_request.py
+index a68e4bb..0604e54 100644
+--- a/tests/test_ref2va_request.py
++++ b/tests/test_ref2va_request.py
+@@ -32,11 +32,14 @@ class Tokenizer:
+ 
+ 
+ class ImageProcessor:
+-    merge_size = 2
++    merge_size, patch_size, temporal_patch_size = 2, 16, 2
++    size = {"shortest_edge": 32 * 32, "longest_edge": 1 << 24}
++    rescale_factor, image_mean, image_std = 1 / 255, [0.5] * 3, [0.5] * 3
+ 
+     def __call__(self, images, return_tensors="np"):
+         grids = [[1, im.size[1] // 16, im.size[0] // 16] for im in images]
+-        return {"pixel_values": np.zeros((1, 1)), "image_grid_thw": np.array(grids)}
++        rows = sum(t * h * w for t, h, w in grids)
++        return {"pixel_values": np.zeros((rows, 3 * 2 * 16 * 16), np.float32), "image_grid_thw": np.array(grids)}
+ 
+ 
+ def decode(ids):
+@@ -61,6 +64,20 @@ def test_presentation() -> None:
+     assert vision[1].tolist() == [[1, 2, 4], [1, 2, 2]]
+     print("Ref2VA presentation:", text)
+ 
++    # a video with sound: <Audio j> first, then <Video k> and one timestamped block per pair of 2 fps frames
++    frames = np.random.default_rng(0).integers(0, 255, (5, 32, 64, 3), dtype=np.uint8)
++    ids, tags, vision = enc.build_reference_request("go", [("image", a, False), ("video", frames, True)])
++    text = decode(np.array(ids)[0].tolist())
++    want = "<Picture 1>: [##]<Audio 1>: <Video 1>: <0.2 seconds>[##]<1.2 seconds>[##]<2.0 seconds>[##]go"
++    assert text == want, text
++    assert vision[1].tolist() == [[1, 2, 4]] * 4
++    pair = vision[0][8:16]  # the first video block's rows: frames 0 and 1 fill the temporal patch
++    first = ((frames[0, :16, :16].astype(np.float64) / 255 - 0.5) / 0.5).astype(np.float32)
++    assert np.allclose(pair[0].reshape(3, 2, 16, 16)[:, 0], first.transpose(2, 0, 1)), "patch order"
++    second = ((frames[1, :16, :16].astype(np.float64) / 255 - 0.5) / 0.5).astype(np.float32)
++    assert np.allclose(pair[0].reshape(3, 2, 16, 16)[:, 1], second.transpose(2, 0, 1)), "temporal patch"
++    print("Ref2VA video presentation:", text)
++
+ 
+ class Stop(Exception):
+     pass
+@@ -95,8 +112,29 @@ def test_references_reach_the_encoder_at_their_own_size() -> None:
+     assert refs[1][1].size == (288, 192), refs[1][1].size   # never scaled up, only snapped to 32
+     assert refs[2][2] is True
+     print("references reach the encoder: 4284x5712 -> 544x736, 300x200 -> 288x192, audio labelled")
++    clip = np.zeros((130, 200, 300, 3), np.uint8)  # 130 frames at 24 fps, smaller than its 768 canvas
++    pipe.text_encoder = RecordingEncoder()
++    try:
++        pipe("p", references=[{"kind": "video", "frames": clip, "waveform": wave, "sample_rate": 32000}],
++             height=864, width=480, duration_seconds=5)
++    except Stop:
++        pass
++    kind, sampled, has_audio = pipe.text_encoder.references[0]
++    assert kind == "video" and has_audio and sampled.shape == (11, 192, 288, 3), sampled.shape  # 124 frames, every 12th
++    print("a reference video: 130 frames 300x200 -> 124 frames 288x192, 11 frames for the conditioner")
++    phone = np.zeros((5, 1920, 1080, 3), np.uint8)  # a portrait phone clip: ComfyUI's canvas, or the clip's area
++    for size, want in (("canvas", (1344, 768)), ("match", (864, 480))):
++        pipe.text_encoder = RecordingEncoder()
++        try:
++            pipe("p", references=[{"kind": "video", "frames": phone}], ref_video_size=size,
++                 height=864, width=480, duration_seconds=5)
++        except Stop:
++            pass
++        got = pipe.text_encoder.references[0][1].shape[1:3]
++        assert got == want, (size, got)
++    print("a 1080x1920 reference video: canvas -> 768x1344, match (480x864 clip) -> 480x864")
+     for bad, why in (([{"kind": "audio", "waveform": wave}], "needs a picture"),
+-                     ([{"kind": "video", "frames": None}], "video")):
++                     ([{"kind": "video", "frames": np.zeros((3, 32, 32, 3), np.uint8)}], "too short")):
+         try:
+             pipe("p", references=bad, height=864, width=480)
+         except Stop:

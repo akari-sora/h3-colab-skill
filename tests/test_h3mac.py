@@ -145,10 +145,29 @@ class Reference(unittest.TestCase):
             with self.subTest(name):
                 p = h3mac.plan_job(self.ref_job(prompt=prompt), "preview", base=self.dir)
                 self.assertIn("圖片", p["skip"])
-        p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4", "lin.png"], prompt="@圖片1 dances like @影片1."),
-                           "preview", base=self.dir)
-        self.assertEqual(p["skip"], h3mac.SKIP["ref_video"])
         self.assertIn("找不到", h3mac.plan_job(self.ref_job(inputs=["nope.png"]), "preview", base=self.dir)["skip"])
+
+    def test_a_reference_video_goes_after_the_pictures_and_its_sound_is_numbered_before_the_audio_clips(self):
+        p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4", "lin.png", "voice.wav"],
+                                        prompt="@圖片1 dances like @影片1 and sings with the voice of @音訊1."),
+                           "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        # prev.mp4 has sound: it is <Audio 1> to H3 (before <Video 1>), so the audio clip is <Audio 2>
+        self.assertIn("<Picture 1> dances like <Video 1> and sings with the voice of <Audio 2>.", p["prompt"])
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertEqual(cmd[cmd.index("--ref-video") + 1], str((self.dir / "prev.mp4").resolve()))
+        self.assertEqual(cmd[cmd.index("--ref-video-size") + 1], "match")
+        self.assertEqual(cmd[cmd.index("--ref-audio") + 1], str((self.dir / "voice.wav").resolve()))
+        alone = h3mac.plan_job(self.ref_job(inputs=["lin.png"], prompt="@圖片1 dances."), "preview", base=self.dir)
+        # a 5 s 480x864 reference video next to a 480x864 clip: about as many rows again, about twice the time
+        self.assertGreater(p["estimate_s"], 1.7 * alone["estimate_s"] - h3mac.REF_FIXED_S)
+        self.assertGreater(h3mac.ref_video_rows(480, 864, 5.0, True, 480, 864, 5), 15000)
+        self.assertEqual(h3mac.ref_video_rows(480, 864, 0.1, True, 480, 864, 5), 0)
+        # a video alone is enough
+        p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4"], prompt="A dancer moves like @影片1."), "preview",
+                           base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual(p["ref_images"], [])
 
     def test_extend_pins_the_source_tail_and_adds_its_last_frame_as_the_last_picture(self):
         # a prompt written with H3's labels (the web page's rewriter), naming the last frame itself

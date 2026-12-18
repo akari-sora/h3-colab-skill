@@ -10,9 +10,10 @@ without Xcode's command line tools has no working python3 or git).
   sh h3mac.sh setup                         install / download what is missing (idempotent, ~185 GB once)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
 
-What runs here: video jobs with mode "ref" (Ref2VA: pictures and audio clips as references, @圖片N / @音訊N), "extend"
-(continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last keyframe: I2VA / FL2VA / L2VA).
-Reference videos, image, tts and drive_audio jobs are not generated and get status "skipped" with the reason in
+What runs here: video jobs with mode "ref" (Ref2VA: pictures, videos and audio clips as references, @圖片N /
+@影片N / @音訊N), "extend" (continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last
+keyframe: I2VA / FL2VA / L2VA).
+Image, tts and drive_audio jobs are not generated and get status "skipped" with the reason in
 out/results.json. Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
@@ -119,6 +120,10 @@ REF_ASSETS = [
 ]
 REF_WEIGHTS = "MiniMax-H3 Ref2VA (MiniMax, BF16 streamed) + 4-bit text encoder + Ref2V Turbo 4-step v0.1 (Comfy-Org, MLX)"
 REF_IMAGE_SIZE = "match"  # ComfyUI's default: a reference picture is scaled down to the canvas area
+# ComfyUI puts a reference video on the 768-pixel canvas of its own aspect ratio (a phone clip: 768x1344, about 54k
+# packed rows next to a 480P 5 s clip, several times the time). Here it is scaled down to the clip's area instead,
+# like a picture: about twice the rows of the clip alone.
+REF_VIDEO_SIZE = "match"
 # extend (H3 Motion Context, as the Colab / local modes): the source's last 3 s at the new clip's size; its last
 # 22 frames and 1 s of sound are pinned at the head of the new clip and cut off again; the result is joined on
 EXTEND_TAIL_S = float(G.EXTEND["tail_seconds"])
@@ -129,12 +134,10 @@ OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電
 SKIP = {
     "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）：跑 `sh h3mac.sh setup` 會下載。"
            "這一段沒有生成（純文字與頭尾格不受影響）。",
-    "ref_video": "Mac 版的參考生成只收圖片和聲音，還不收參考影片（@影片N）：這一段沒有生成。把影片換成一張截圖"
-                 "（@圖片N），或" + OTHER_ROUTE,
     "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
              "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
-    "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流，MLX 引擎不收參考聲音、"
-           "也沒有那條流程（小畫布純文字影片會附聲音，但當配音沒有驗證過）。這一段沒有生成。" + OTHER_ROUTE,
+    "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流（加 pika LoRA），"
+           "Mac 版沒有那條流程（小畫布純文字影片會附聲音，但當配音沒有驗證過）。這一段沒有生成。" + OTHER_ROUTE,
     "drive_audio": "Mac 版不能鎖音（drive_audio）：那是 ComfyUI 的 T8 lock_source 節點，MLX 引擎沒有聲音條件輸入。"
                    "這一段沒有生成。" + OTHER_ROUTE,
 }
@@ -363,6 +366,19 @@ def ref_picture_rows(w, h, width, height):
     return 2 * (rw // 32) * (rh // 32)
 
 
+def ref_video_rows(w, h, video_seconds, has_audio, width, height, seconds):
+    """Packed rows a reference video adds at REF_VIDEO_SIZE "match": its latent frames at about the clip's area,
+    the vision tokens of its 2 fps frames (two frames a block) and its sound, all cut to the clip's length."""
+    frames = min(frames_for(seconds), int(video_seconds * 24))
+    frames -= (frames - 5) % 17 if frames >= 5 else frames
+    if frames < 5:
+        return 0
+    per_frame = ref_picture_rows(w, h, width, height) // 2  # DiT rows of one latent frame = vision tokens of a block
+    latent_frames = (frames - 5) // 17 * 5 + 2
+    blocks = -(-len(range(0, frames, 12)) // 2)
+    return latent_frames * per_frame + blocks * per_frame + (2 * round(frames / 24 * 40) if has_audio else 0)
+
+
 def plan_ref(job, base, profile, rng, batch_ids=()):
     """Reference mode through the skill's own planner (h3graph.plan_video): @圖片N / @音訊N -> <Picture N> /
     <Audio N> in mention order, the canvas (16:9 unless aspect says otherwise; an extension follows its source), the
@@ -427,15 +443,25 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
     chosen = g["chosen"]
     if last_label:
         g["final_prompt"] = g["final_prompt"].replace(last_label, f"<Picture {len(chosen['image'])}>")
-    if chosen["video"]:
-        return None, SKIP["ref_video"]
-    if not chosen["image"]:
-        return None, ("沒有用 @圖片N 點名任何圖片：參考生成至少要一張圖（聲音不能單獨當參考）。"
+    if not chosen["image"] and not chosen["video"]:
+        return None, ("沒有用 @圖片N／@影片N 點名任何圖片或影片：參考生成至少要一張圖或一支影片（聲音不能單獨當參考）。"
                       "純文字影片請寫 mode: text")
+    for v in chosen["video"]:
+        if not v.get("width") or not v.get("seconds"):
+            return None, f"讀不到參考影片 {v['name']} 的畫面"
+        if v["seconds"] < 0.25:
+            return None, f"參考影片 {v['name']} 太短：至少要 5 格（約 0.2 秒）"
+    sound = sum(1 for v in chosen["video"] if v.get("has_audio"))
+    if sound and chosen["audio"]:
+        # H3 numbers a reference video's sound as an <Audio j> of its own, before the audio clips (ComfyUI's order:
+        # pictures, videos with their sound, audio clips): the clips' labels move up by that many.
+        g["final_prompt"] = re.sub(r"<Audio (\d+)>", lambda m: f"<Audio {int(m.group(1)) + sound}>", g["final_prompt"])
     if src and EXTEND_FRAMES / 24 >= frames_for(float(job.get("seconds", 10))) / 24 - 0.5:
         return None, f"extend 的新片段太短：開頭 {EXTEND_FRAMES} 格會被切掉，seconds 至少要 2"
     g["images"] = [i["path"] for i in chosen["image"]]
     g["audios"] = [i["path"] for i in chosen["audio"]]
+    g["videos"] = [(i["path"], i["width"], i["height"], i["seconds"], i.get("has_audio", False))
+                   for i in chosen["video"]]
     g["extend_src"] = src
     return g, None
 
@@ -514,10 +540,13 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     if refs is not None:
         extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
         extra += sum(2 * round(min(seconds, probe(a)[1] or seconds) * 40) for a in refs["audios"])
+        extra += sum(ref_video_rows(vw, vh, vsecs, vsound, width, height, seconds)
+                     for _, vw, vh, vsecs, vsound in refs["videos"])
         if refs["extend_src"]:
             extra += 7 * (height // 32) * (width // 32) + 80
         base_tokens = tokens_for(width, height, seconds)
-        plan.update(ref_images=refs["images"], ref_audios=refs["audios"], extend_src=refs["extend_src"],
+        plan.update(ref_images=refs["images"], ref_audios=refs["audios"], ref_videos=[v[0] for v in refs["videos"]],
+                    extend_src=refs["extend_src"],
                     estimate_s=REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
                     + (p["steps"] - 1) * MEASURED["s_per_nfe"] * ((base_tokens + extra) ** 1.45 - base_tokens ** 1.45)
                     / MEASURED["tokens"] ** 1.45)
@@ -560,6 +589,10 @@ def engine_cmd(plan, output, profile_json):
         cmd += ["--vision-encoder", str(fl2va / "text_encoder"), "--ref-image-size", REF_IMAGE_SIZE]
         for path in plan["ref_images"]:
             cmd += ["--ref-image", str(Path(path).resolve())]
+        for path in plan.get("ref_videos", ()):
+            cmd += ["--ref-video", str(Path(path).resolve())]
+        if plan.get("ref_videos"):
+            cmd += ["--ref-video-size", REF_VIDEO_SIZE]
         for path in plan["ref_audios"]:
             cmd += ["--ref-audio", str(Path(path).resolve())]
         if plan.get("tail"):
