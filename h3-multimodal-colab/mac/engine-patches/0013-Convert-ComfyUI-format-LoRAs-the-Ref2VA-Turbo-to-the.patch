@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:24:16 +0800
-Subject: [PATCH 13/15] Convert ComfyUI-format LoRAs (the Ref2VA Turbo) to the
+Subject: [PATCH 13/16] Convert ComfyUI-format LoRAs (the Ref2VA Turbo) to the
  native streaming layout
 
 scripts/convert_comfy_lora_to_mlx.py takes a ComfyUI MiniMax-H3 LoRA such as
