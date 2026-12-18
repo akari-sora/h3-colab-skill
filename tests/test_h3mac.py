@@ -147,6 +147,23 @@ class Reference(unittest.TestCase):
                 self.assertIn("圖片", p["skip"])
         self.assertIn("找不到", h3mac.plan_job(self.ref_job(inputs=["nope.png"]), "preview", base=self.dir)["skip"])
 
+    def test_a_phone_clip_stored_landscape_with_a_rotation_is_portrait(self):
+        ff = h3mac.ffmpeg_exe()
+        coded, phone = self.dir / "coded.mp4", self.dir / "phone.mp4"
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:rate=24:duration=5", "-f", "lavfi",
+                        "-i", "sine=duration=5", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        str(coded)], check=True)
+        subprocess.run([ff, "-v", "error", "-display_rotation", "90", "-i", str(coded), "-c", "copy", str(phone)],
+                       check=True)
+        self.assertEqual(h3mac.probe(phone)[0], (480, 864))
+        self.assertEqual(h3mac.probe(coded)[0], (864, 480))
+        p = h3mac.plan_job(self.ref_job(inputs=["lin.png"], extend="phone.mp4", aspect="auto",
+                                        prompt="@圖片1 keeps walking."), "preview", base=self.dir)
+        self.assertEqual((p["width"], p["height"]), (480, 864))  # the extension follows the upright source
+        tail = self.dir / "tail.mp4"
+        h3mac.conform(phone, tail, 480, 864, True, tail=3.0)
+        self.assertEqual(h3mac.probe(tail)[0], (480, 864))
+
     def test_a_reference_video_goes_after_the_pictures_and_its_sound_is_numbered_before_the_audio_clips(self):
         p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4", "lin.png", "voice.wav"],
                                         prompt="@圖片1 dances like @影片1 and sings with the voice of @音訊1."),

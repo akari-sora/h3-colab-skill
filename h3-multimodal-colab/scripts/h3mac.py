@@ -321,12 +321,18 @@ def media_kind(path):
 
 
 def probe(path):
-    """What ffmpeg's header says about a media file: (width, height) of its picture, seconds, has audio."""
+    """What ffmpeg's header says about a media file: (width, height) of its picture as it is shown, seconds, has
+    audio. A phone stores a portrait clip landscape with a display rotation; ffmpeg applies it when decoding, so the
+    size is swapped here to match."""
     head = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
     v = re.search(r"Video: [^\n]*?(\d{2,5})x(\d{2,5})", head)
     d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", head)
     secs = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)) if d else None
-    return ((int(v.group(1)), int(v.group(2))) if v else None), secs, "Audio:" in head
+    size = (int(v.group(1)), int(v.group(2))) if v else None
+    r = re.search(r"(?:display ?matrix: rotation of|rotate\s*:)\s*(-?[\d.]+)", head, re.IGNORECASE)
+    if size and r and round(float(r.group(1))) % 180 == 90:
+        size = (size[1], size[0])
+    return size, secs, "Audio:" in head
 
 
 def batch_file(ref, base, batch_ids=()):
