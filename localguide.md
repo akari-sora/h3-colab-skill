@@ -108,12 +108,14 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 |---|---|---|
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
-| 模型 | 約 50 GB | 約 117 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器，全部在 `~/h3` |
-| 能做什麼 | 全部 | **純文字影片（`mode: "text"`）與頭尾格（`mode: "frames"`）**，其他種類標成 `skipped`（見下表） |
+| 模型 | 約 50 GB | 約 185 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo，全部在 `~/h3` |
+| 能做什麼 | 全部 | **參考生成（圖片＋聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）**；參考影片、鎖音、圖片、配音標成 `skipped`（見下表） |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
-底層是 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
-原生 MLX 的 Turbo v4 LoRA。DiT 一個區塊一個區塊從 SSD 串流進來，所以 38 GB 的模型在 24 GB 的 Mac 上跑得動。
+純文字與頭尾格用 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
+原生 MLX 的 Turbo v4 LoRA。參考生成與延伸用 MiniMax 官方的 Ref2VA DiT（BF16 原檔，66 GB，不轉檔直接串流）
+和 Comfy-Org 的 Ref2V Turbo 4 步 LoRA（`setup` 轉成引擎的格式）；文字編碼器、VAE 兩邊是同一份檔案。
+DiT 一個區塊一個區塊從 SSD 串流進來，所以 38／66 GB 的模型在 24 GB 的 Mac 上跑得動。
 
 ## 指令
 
@@ -159,11 +161,23 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | manifest | Mac 版 | 為什麼 |
 |---|---|---|
 | `video` + `mode: "text"` | ✅ 生成 | 引擎的低記憶體路徑就是為這個做的 |
-| `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）、`extend` | ⏭️ skipped | 引擎只移植了 FL2VA 家族，沒有 Ref2VA 的參考圖／參考聲音打包與權重 |
+| `video` + `mode: "ref"`（**沒寫 mode 就是 ref**）：`@圖片N`、`@音訊N` | ✅ 生成 | 這個 fork 移植了 Ref2VA 的打包（和 diffusers 參考實作逐位元相同）。參考圖照 ComfyUI 預設縮到畫面面積（`match`），手機照片先依 EXIF 轉正；至少一張圖 |
+| `video` + `mode: "ref"`：`@影片N`（參考影片） | ⏭️ skipped | 參考影片要 Qwen3-VL 的影片視覺路徑，引擎還沒有；而且一支 480P 5 秒的參考影片會讓序列長一倍 |
+| `video` + `extend` | ✅ 生成 | H3 Motion Context 的做法：原片最後 22 格（編成 7 個潛空間影格）釘在新片開頭、最後 1 秒的聲音結束在接點、原片最後一格當最後一張參考圖；生成後切掉開頭再接回原片。`out/<id>.mp4` 是完整版，`out/<id>_part.mp4` 是新的那段 |
 | `video` + `mode: "frames"`（首格、尾格或兩張） | ✅ 生成 | 這個 fork 讓低記憶體路徑收圖片：串流的 4-bit 文字編碼器＋BF16 視覺塔，VAE 先把首尾格編好、放掉，才載入 DiT。results.json 會寫第一格／最後一格和圖片的 PSNR、SSIM |
 | `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
 | `image` | ⏭️ skipped | MLX 引擎沒有任何生圖路徑；P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
 | `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音）；引擎不收參考聲音。小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過 |
+
+參考生成與延伸實測（480P 直式 480×864、5 秒、preview 4 步；參考是 iPhone 直拍照，存成橫的、EXIF 轉 6）：
+
+| 工作 | 每步 | 總時間 | 記憶體峰值 | 成品 |
+|---|---:|---:|---:|---|
+| 一張參考圖 | 108 秒 | 9.3 分鐘 | 7.5 GB | 臉、帽子、鬍子、衣服都像照片，有說話聲 |
+| 一張參考圖＋一段參考聲音 | 103 秒 | 8.9 分鐘 | 7.5 GB | 說話的基頻 148 Hz，參考聲音 147 Hz（不給聲音時 211 Hz） |
+| 延伸前一支（兩張參考圖＋釘住的開頭） | 138 秒 | 12.8 分鐘 | 見 results.json | 新片第一格接著原片最後一格，說話聲接得上 |
+
+（Turbo v4 LoRA 是 FL2VA 用的，用在 Ref2VA 上整個畫面會有紅綠條紋，所以參考生成改用 Ref2V Turbo。）
 
 skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"reason"`），其他段照跑。
 引擎做不到、但照樣生成的地方一律寫成 `warning`，不會默默改掉：

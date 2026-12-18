@@ -7,13 +7,13 @@ block by block so a 24 GB Mac can run it. Start it through h3mac.sh (it brings u
 without Xcode's command line tools has no working python3 or git).
 
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
-  sh h3mac.sh setup                         install / download what is missing (idempotent, ~117 GB once)
+  sh h3mac.sh setup                         install / download what is missing (idempotent, ~185 GB once)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
 
-What runs here: video jobs with mode "text", and mode "frames" (first and/or last keyframe: I2VA / FL2VA / L2VA).
-Every other job (ref, image, tts, drive_audio) is not generated and gets status "skipped" with the reason in
-out/results.json: the MLX engine has no code path for it that fits in 24 GB. Nothing is silently changed: anything
-the engine cannot honour is a skip or a warning.
+What runs here: video jobs with mode "ref" (Ref2VA: pictures and audio clips as references, @圖片N / @音訊N), "extend"
+(continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last keyframe: I2VA / FL2VA / L2VA).
+Reference videos, image, tts and drive_audio jobs are not generated and get status "skipped" with the reason in
+out/results.json. Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
 import argparse
@@ -96,14 +96,41 @@ MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_
 # (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
 KEYFRAME_TE = "4bit"
 KEYFRAME_FIXED_S = 25.0
+# references: vision tower, float32 VAE encode of each picture, audio VAE, and the BF16 DiT's larger blocks
+REF_FIXED_S = 60.0
 MAX_PIXELS = 768 * 1344  # H3's canvas limit (the engine refuses more)
-G_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+G_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heic"}
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+
+# ---------------------------------------------------------------- reference mode (Ref2VA) and extend
+# The Ref2VA DiT (MiniMax's own BF16 release, streamed block by block like the INT8 one) and its 4-step Turbo LoRA
+# (Comfy-Org's ref2v_turbo_4step_v0.1, converted to the engine's layout). Optional: without them `ref` jobs are
+# skipped and text / frames jobs still run.
+REF_TRANSFORMER = MODELS / "MiniMax-H3" / "Ref2VA" / "transformer"
+REF_TURBO = MODELS / "MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX"
+REF_TURBO_SOURCE = {"repo": "Comfy-Org/MiniMax-H3", "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+                    "file": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+                    "sha256": "5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c"}
+REF_ASSETS = [
+    ("MiniMax-H3", H3, "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+     ["Ref2VA/model_index.json", "Ref2VA/transformer/*"],
+     ["Ref2VA/model_index.json", "Ref2VA/transformer/config.json", "Ref2VA/transformer/model.safetensors.index.json"]),
+]
+REF_WEIGHTS = "MiniMax-H3 Ref2VA (MiniMax, BF16 streamed) + 4-bit text encoder + Ref2V Turbo 4-step v0.1 (Comfy-Org, MLX)"
+REF_IMAGE_SIZE = "match"  # ComfyUI's default: a reference picture is scaled down to the canvas area
+# extend (H3 Motion Context, as the Colab / local modes): the source's last 3 s at the new clip's size; its last
+# 22 frames and 1 s of sound are pinned at the head of the new clip and cut off again; the result is joined on
+EXTEND_TAIL_S = float(G.EXTEND["tail_seconds"])
+EXTEND_FRAMES = int(G.EXTEND["context_length"])
+EXTEND_AUDIO_FRAMES = int(G.EXTEND["audio_context_length"])
 
 OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電腦做這種工作。"
 SKIP = {
-    "ref": "Mac 版不做參考生成（mode: ref，manifest 沒寫 mode 也是 ref）：MLX 引擎只移植了 FL2VA 家族，打包程式"
-           "（packing.build_packed_sequence）沒有參考圖／參考聲音的列，Ref2VA 只有 torch 參考碼，也沒有 Ref2VA 的 INT8 權重。"
-           "這一段沒有生成。純文字影片請寫 mode: text；" + OTHER_ROUTE,
+    "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）：跑 `sh h3mac.sh setup` 會下載。"
+           "這一段沒有生成（純文字與頭尾格不受影響）。",
+    "ref_video": "Mac 版的參考生成只收圖片和聲音，還不收參考影片（@影片N）：這一段沒有生成。把影片換成一張截圖"
+                 "（@圖片N），或" + OTHER_ROUTE,
     "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
              "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
     "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流，MLX 引擎不收參考聲音、"
@@ -277,21 +304,181 @@ def plan_keyframes(job, base, profile, rng, seconds):
     return plan, fitted
 
 
-def plan_job(job, profile, rng=None, base=None):
+def media_kind(path):
+    ext = Path(path).suffix.lower()
+    return ("image" if ext in G_IMAGE_EXT else "audio" if ext in AUDIO_EXT else "video" if ext in VIDEO_EXT
+            else None)
+
+
+def probe(path):
+    """What ffmpeg's header says about a media file: (width, height) of its picture, seconds, has audio."""
+    head = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    v = re.search(r"Video: [^\n]*?(\d{2,5})x(\d{2,5})", head)
+    d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", head)
+    secs = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)) if d else None
+    return ((int(v.group(1)), int(v.group(2))) if v else None), secs, "Audio:" in head
+
+
+def batch_file(ref, base, batch_ids=()):
+    """A manifest file field: a path next to the manifest, or @id / an earlier job's id (extend) = its file in out/.
+    Returns (path or None, produced_in_this_batch)."""
+    base = Path(base or ".")
+    ref = str(ref)
+    key = ref[1:] if ref.startswith("@") else ref
+    if ref.startswith("@") or key in batch_ids:
+        hits = sorted(p for p in (base / "out").glob(f"{key}.*") if media_kind(p))
+        return (hits[0] if hits else None), True
+    p = base / ref
+    return (p if p.is_file() else None), False
+
+
+def ref_item(path, work, tag):
+    """A media item for h3graph.plan_video. Pictures are decoded once to an EXIF-oriented PNG (the engine and the
+    canvas both see the upright picture); audio and video are read where they are."""
+    kind = media_kind(path)
+    if kind is None:
+        raise ValueError(f"不支援的檔案格式：{Path(path).name}")
+    item = {"kind": kind, "name": Path(path).name, "path": str(path), "width": None, "height": None,
+            "has_audio": False}
+    if kind == "image":
+        oriented = Path(work) / f"{tag}.png"
+        r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
+                            str(oriented)], capture_output=True, text=True)
+        size = image_size(oriented) if r.returncode == 0 else None
+        if not size:
+            raise ValueError(f"讀不到 {Path(path).name}（不是圖片？）")
+        item.update(path=str(oriented), width=size[0], height=size[1])
+    else:
+        size, secs, has_audio = probe(path)
+        item.update(seconds=secs, has_audio=has_audio)
+        if size:
+            item["width"], item["height"] = size
+    return item
+
+
+def ref_picture_rows(w, h, width, height):
+    """Packed rows a reference picture adds at REF_IMAGE_SIZE "match": its DiT rows and as many vision tokens."""
+    scale = min(1.0, (width * height / (w * h)) ** 0.5)
+    rw, rh = max(32, round(w * scale / 32) * 32), max(32, round(h * scale / 32) * 32)
+    return 2 * (rw // 32) * (rh // 32)
+
+
+def plan_ref(job, base, profile, rng, batch_ids=()):
+    """Reference mode through the skill's own planner (h3graph.plan_video): @圖片N / @音訊N -> <Picture N> /
+    <Audio N> in mention order, the canvas (16:9 unless aspect says otherwise; an extension follows its source), the
+    seed. extend adds the source's last frame as the last <Picture k> and pins its tail. Returns (plan, None) or
+    (None, skip reason); a plan whose files come from an earlier job of this batch that has not run yet is marked
+    deferred (planned again right before it runs)."""
+    base = Path(base or ".")
+    work = base / ".h3mac" / "refs"
+    work.mkdir(parents=True, exist_ok=True)
+    items, deferred = [], False
+    for n, ref in enumerate(job.get("inputs") or []):
+        path, produced = batch_file(ref, base)
+        if path is None:
+            if produced:
+                deferred = True
+                continue
+            return None, f"inputs：{ref} 找不到"
+        try:
+            items.append(ref_item(path, work, f"{job['id']}_in{n}"))
+        except ValueError as e:
+            return None, str(e)
+    src = None
+    if job.get("extend"):
+        path, produced = batch_file(job["extend"], base, batch_ids)
+        if path is None:
+            if not produced:
+                return None, f"extend：{job['extend']} 找不到"
+            deferred = True
+        elif media_kind(path) != "video":
+            return None, "extend 只能接影片"
+        else:
+            size, secs, has_audio = probe(path)
+            if not size or not secs:
+                return None, f"extend：讀不到 {path.name}"
+            last = work / f"{job['id']}_last.png"
+            r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-sseof", "-1.5", "-i", str(path), "-update", "1",
+                                "-pix_fmt", "rgb24", str(last)], capture_output=True, text=True)
+            if r.returncode != 0 or not last.is_file():
+                return None, f"extend：讀不到 {path.name} 的最後一格"
+            src = {"path": str(path), "width": size[0], "height": size[1], "has_audio": has_audio, "seconds": secs,
+                   "last_frame": {"kind": "image", "name": last.name, "path": str(last), "width": size[0],
+                                  "height": size[1], "has_audio": False}}
+    if deferred:
+        width, height = canvas(job, profile)
+        return {"deferred": True, "width": width, "height": height}, None
+    if src is None and not items:
+        return None, "ref 模式沒有任何素材（inputs 是空的）"
+    job = dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"])
+    last_label = None
+    if src and not G.MENTION_RE.search(job["prompt"]):
+        # A prompt already written with H3's own labels (a rewriter's output) names the source's last frame as the
+        # picture after the inputs' pictures. plan_video appends that frame itself and states what it is, so the
+        # label is held out of the @-mention mapping and put back with the frame's final number.
+        k = sum(1 for i in items if i["kind"] == "image") + 1
+        text = re.sub(rf"\n?<Picture {k}> is the last frame of the previous clip[^\n]*", "", job["prompt"])
+        last_label = "\x00LAST\x00"
+        job["prompt"] = text.replace(f"<Picture {k}>", last_label)
+    try:
+        g = G.plan_video(job, inputs=items, extend=src, rng=rng)
+    except ValueError as e:
+        return None, str(e)
+    chosen = g["chosen"]
+    if last_label:
+        g["final_prompt"] = g["final_prompt"].replace(last_label, f"<Picture {len(chosen['image'])}>")
+    if chosen["video"]:
+        return None, SKIP["ref_video"]
+    if not chosen["image"]:
+        return None, ("沒有用 @圖片N 點名任何圖片：參考生成至少要一張圖（聲音不能單獨當參考）。"
+                      "純文字影片請寫 mode: text")
+    if src and EXTEND_FRAMES / 24 >= frames_for(float(job.get("seconds", 10))) / 24 - 0.5:
+        return None, f"extend 的新片段太短：開頭 {EXTEND_FRAMES} 格會被切掉，seconds 至少要 2"
+    g["images"] = [i["path"] for i in chosen["image"]]
+    g["audios"] = [i["path"] for i in chosen["audio"]]
+    g["extend_src"] = src
+    return g, None
+
+
+def ref_ready():
+    """The Ref2VA DiT (every shard its index names) and the converted Turbo LoRA are on disk."""
+    index = REF_TRANSFORMER / "model.safetensors.index.json"
+    if not (index.is_file() and (REF_TRANSFORMER / "config.json").is_file()
+            and (REF_TURBO / "conversion_manifest.json").is_file()):
+        return False
+    shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+    return all((REF_TRANSFORMER / s).is_file() for s in shards)
+
+
+def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
     t, mode = job.get("type"), job.get("mode", "ref")
     if t != "video":
         return {"skip": SKIP[t]}
     if job.get("drive_audio"):
         return {"skip": SKIP["drive_audio"]}
-    if mode == "ref":
-        return {"skip": SKIP["ref"]}
-    if mode not in ("text", "frames", "first_last"):
+    if mode not in ("text", "frames", "first_last", "ref"):
         return {"skip": f"未知的 mode：{mode}"}
     p = dict(PROFILES[profile])
     warnings = []
     images, task, prompt = [], "T2VA", job["prompt"]
-    if mode == "text":
+    refs = None
+    if mode == "ref":
+        if not ref_ready():
+            return {"skip": SKIP["ref"]}
+        refs, why = plan_ref(job, base, profile, rng, batch_ids)
+        if why:
+            return {"skip": why}
+        if refs.get("deferred"):
+            seconds = float(job.get("seconds", 10))
+            est = estimate_seconds(refs["width"], refs["height"], seconds, p["steps"]) + KEYFRAME_FIXED_S
+            return {"deferred": True, "width": refs["width"], "height": refs["height"], "seconds": seconds,
+                    "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "estimate_s": est,
+                    "warnings": [], "mode": mode, "task": "Ref2VA"}
+        width, height, seed, task, prompt = refs["width"], refs["height"], refs["seed"], "Ref2VA", refs["final_prompt"]
+        if refs.get("unused_inputs"):
+            warnings.append("inputs 裡沒有用 @ 點名的素材沒有用到：" + "、".join(refs["unused_inputs"]))
+    elif mode == "text":
         width, height = canvas(job, profile)
         seed = G.pick_seed(job.get("seed"), rng)
     else:
@@ -321,9 +508,23 @@ def plan_job(job, profile, rng=None, base=None):
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
     est = estimate_seconds(width, height, seconds, p["steps"]) + (KEYFRAME_FIXED_S if images else 0)
-    return {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
+    plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
+    if refs is not None:
+        extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
+        extra += sum(2 * round(min(seconds, probe(a)[1] or seconds) * 40) for a in refs["audios"])
+        if refs["extend_src"]:
+            extra += 7 * (height // 32) * (width // 32) + 80
+        base_tokens = tokens_for(width, height, seconds)
+        plan.update(ref_images=refs["images"], ref_audios=refs["audios"], extend_src=refs["extend_src"],
+                    estimate_s=REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
+                    + (p["steps"] - 1) * MEASURED["s_per_nfe"] * ((base_tokens + extra) ** 1.45 - base_tokens ** 1.45)
+                    / MEASURED["tokens"] ** 1.45)
+        if refs["extend_src"]:
+            plan["warnings"].append(f"延伸：開頭 {EXTEND_FRAMES} 格（{EXTEND_FRAMES / 24:.2f} 秒）是原片結尾、會切掉，"
+                                    f"新的部分約 {(frames - EXTEND_FRAMES) / 24:.1f} 秒，接回原片後放在 out/")
+    return plan
 
 
 def engine_cmd(plan, output, profile_json):
@@ -353,6 +554,18 @@ def engine_cmd(plan, output, profile_json):
            "--output", str(output)]
     if p["guard"]:
         cmd.append("--memory-pressure-guard")
+    if plan.get("task") == "Ref2VA":
+        cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
+        cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
+        cmd += ["--vision-encoder", str(fl2va / "text_encoder"), "--ref-image-size", REF_IMAGE_SIZE]
+        for path in plan["ref_images"]:
+            cmd += ["--ref-image", str(Path(path).resolve())]
+        for path in plan["ref_audios"]:
+            cmd += ["--ref-audio", str(Path(path).resolve())]
+        if plan.get("tail"):
+            cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
+                    "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
+        return cmd
     if plan.get("images"):
         # the vision tower lives in the BF16 text encoder (the 4-bit build drops it)
         cmd += ["--vision-encoder", str(fl2va / "text_encoder")]
@@ -470,6 +683,9 @@ def check(args=None, quiet=False):
         ok = False
     if ok:
         out.append(f"✅ 模型齊全：{MODELS}")
+    # optional: without them ref / extend jobs are skipped, text and frames still run
+    out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了" if ref_ready() else
+               "⚠️ 沒有參考生成的權重：ref／extend 工作會跳過（setup 會下載約 68 GB）")
     ff = ffmpeg_exe()
     enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if ff else ""
     if not ff or "libx264" not in enc or " aac " not in enc:
@@ -566,7 +782,7 @@ def setup(args):
                              capture_output=True, text=True, check=True).stdout.strip()
         FFMPEG.parent.mkdir(parents=True, exist_ok=True)
         FFMPEG.symlink_to(exe)
-    say(f"③ 模型 → {MODELS}（第一次約 117 GB）")
+    say(f"③ 模型 → {MODELS}（第一次約 117 GB，參考生成另外約 68 GB）")
     env = dict(os.environ, HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_TELEMETRY="1")  # plain HTTP was ~3x faster than Xet here
     for asset in ASSETS:
         repo, cmd = asset[1], hf_download_cmd(asset)
@@ -584,6 +800,32 @@ def setup(args):
     else:
         sh([PY, ENGINE / "scripts" / "quantize_text_encoder.py", "--source", MODELS / "MiniMax-H3" / "FL2VA" / "text_encoder",
             "--output", MODELS / TE4, "--bits", "4", "--group-size", "64", "--num-layers", "50"])
+    say(f"⑤ 參考生成：Ref2VA DiT（約 66 GB）與 Ref2V Turbo LoRA → {MODELS}")
+    for asset in REF_ASSETS:
+        for attempt in (1, 2):
+            try:
+                sh(hf_download_cmd(asset), env=env)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    sys.exit(f"❌ {asset[1]} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
+                say("   下載中斷，再試一次")
+    if (REF_TURBO / "conversion_manifest.json").is_file():
+        say("   Ref2V Turbo 已經轉好了")
+    else:
+        src_dir = MODELS / "comfy-loras"
+        src = src_dir / REF_TURBO_SOURCE["file"]
+        sh([ENGINE / ".venv" / "bin" / "hf", "download", REF_TURBO_SOURCE["repo"], REF_TURBO_SOURCE["file"],
+            "--revision", REF_TURBO_SOURCE["revision"], "--local-dir", src_dir], env=env)
+        digest = hashlib.sha256()
+        with open(src, "rb") as f:
+            for chunk in iter(lambda: f.read(8 << 20), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != REF_TURBO_SOURCE["sha256"]:
+            sys.exit(f"❌ {src.name} 的 sha256 不對，停止")
+        sh([PY, ENGINE / "scripts" / "convert_comfy_lora_to_mlx.py", "--source", src,
+            "--config", REF_TRANSFORMER / "config.json", "--output-dir", REF_TURBO,
+            "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
     say("✅ setup 完成")
     check()
 
@@ -618,11 +860,39 @@ def stop_on_signal(signum, _frame):
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+def conform(src, dest, width, height, has_audio, tail=None):
+    """(The tail of) a video at 24 fps and the clip's size, always with a stereo track (as the Colab mode does)."""
+    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
+    if tail:
+        cmd += ["-sseof", f"-{tail}"]
+    cmd += ["-i", str(src)]
+    if not has_audio:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    cmd += ["-vf", f"fps=24,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
+            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-shortest",
+            "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dest)]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
+def join_clips(first, second, dest):
+    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
+           "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
+           "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
+           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
 def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     """One engine process under /usr/bin/time -l; progress every 10 s; the mp4 is decode-checked.
     The engine inherits the batch lock, so the lock is held as long as any engine runs."""
     jid = j["id"]
     log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}.mp4"
+    src = plan.get("extend_src")
+    if src:  # the source's last seconds at this clip's size: the engine pins their last frames and sound
+        plan["tail"] = str(work / f"{jid}_tail.mp4")
+        conform(src["path"], plan["tail"], plan["width"], plan["height"], src["has_audio"], tail=EXTEND_TAIL_S)
     cmd = ["/usr/bin/time", "-l"] + engine_cmd(plan, tmp, prof)
     (work / f"{jid}.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
     t0 = time.time()
@@ -648,7 +918,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": WEIGHTS,
+           "peak_memory_gb": peak_memory_gb(log), "weights": REF_WEIGHTS if plan["task"] == "Ref2VA" else WEIGHTS,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
@@ -658,9 +928,32 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     if err:
         return dict(res, status="error", error=err)
     dst = out_dir / f"{jid}.mp4"
-    shutil.copy(tmp, dst)
-    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
     warn = list(plan["warnings"])
+    if plan["task"] == "Ref2VA":
+        res.update(references={"pictures": len(plan["ref_images"]), "audio": len(plan["ref_audios"])},
+                   ref_image_size=REF_IMAGE_SIZE)
+    if src:  # extension: the new part (pinned head already cut by the engine) joined onto the conformed source
+        part = out_dir / f"{jid}_part.mp4"
+        shutil.copy(tmp, part)
+        full_src = work / f"{jid}_src.mp4"
+        try:
+            conform(src["path"], full_src, plan["width"], plan["height"], src["has_audio"])
+            join_clips(full_src, tmp, dst)
+            joined, jerr = media_check(dst)
+            if jerr:
+                raise RuntimeError(jerr)
+            res.update(part_file=part.name, part_duration=res.get("duration"), source=Path(src["path"]).name,
+                       duration=joined.get("duration"))
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            err = e.stderr.decode("utf-8", "replace")[-300:] if getattr(e, "stderr", None) else str(e)
+            shutil.copy(tmp, dst)
+            warn.append(f"接回原片失敗，只交出新的那一段：{err}")
+        finally:
+            Path(plan["tail"]).unlink(missing_ok=True)
+            full_src.unlink(missing_ok=True)
+    else:
+        shutil.copy(tmp, dst)
+    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
     for path, anchor in plan.get("images", []):  # does the clip start / end on the keyframe?
         n = 0 if anchor == "first" else plan["frames"] - 1
         match = keyframe_match(dst, path, n, plan["width"], plan["height"])
@@ -677,7 +970,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
 def run(args):
     m, base = load_manifest(args.manifest)
     m = skip_finished(m, base, args.force)
-    plans = {j["id"]: plan_job(j, args.profile, base=base) for j in m["jobs"]}
+    ids = [j["id"] for j in m["jobs"]]
+    plans = {j["id"]: plan_job(j, args.profile, base=base, batch_ids=ids) for j in m["jobs"]}
     for p in plans.values():
         if "skip" not in p:
             p["profile_name"] = args.profile
@@ -716,6 +1010,11 @@ def run(args):
     try:
         for j in m["jobs"]:
             jid, plan = j["id"], plans[j["id"]]
+            if plan.get("deferred"):  # its files come from an earlier job of this batch: plan it now
+                plan = plan_job(j, args.profile, base=base, batch_ids=ids)
+                plan.pop("deferred", None)
+                plan["profile_name"] = args.profile
+                plans[jid] = plan
             if "skip" in plan:
                 res[jid] = {"type": j["type"], "status": "skipped", "reason": plan["skip"]}
                 say(f"⏭️ {jid}：{plan['skip']}")

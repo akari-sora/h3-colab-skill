@@ -1,0 +1,1222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:24:16 +0800
+Subject: [PATCH 14/15] Ref2VA on the low-memory path: reference pictures and
+ audio, and clip continuation
+
+The MLX port only had the FL2VA family's layout. This adds the Ref2VA task
+of the Ref2VA checkpoint (MiniMax's Ref2VA/transformer, streamed block by
+block like any other DiT build) and continuing a clip from its tail.
+
+References (--ref-image, --ref-audio; pictures labelled <Picture i>, audio
+<Audio j>, numbered per kind in packed order):
+- packing.build_ref2va_packed_sequence ports the reference's
+  [text | reference blocks | target audio | target video] layout: every
+  reference on its own aspect-normalised grid, a picture one rotary slot,
+  audio as many as its latents, a video the longer of its two spans
+  (summed sequentially, as the reference does at that call site). Parity:
+  tests/test_ref2va_packing_parity.py matches the vendored torch reference
+  bit for bit in float32 for pictures, audio, and videos with a soundtrack.
+- Pictures are sized like ComfyUI's default ("match": scaled down, never
+  up, to the canvas area; --ref-image-size max keeps up to a 2048 px short
+  edge). A 3:4 phone photo at 864x480 is 391 rows instead of ~5,400.
+- The text encoder presents "<Picture i>: " + vision block, "<Audio j>: ",
+  then the prompt; vision rows are tagged video.
+- Pictures go through the VAE's spatial encoder (posterior sampled under its
+  own seed 42, float16 round trip), audio through the audio VAE (posterior
+  mean), both before the DiT is loaded. The conditioning encode loads the
+  video VAE without its decoder (9.7 of its 10.4 GB): the rows are
+  bit-identical and the stage peaks at 6.6 GB instead of 16.3 GB.
+- Audio rows ride along clean at t = 1.0; picture rows are noised to 0.999.
+
+Continuation (--context-video, --context-frames 22, --context-audio-frames
+24): the tail's last 17n+5 frames are encoded as video and pinned at the
+head of the new clip on its own first latent frames; the tail's audio window
+ends where those frames end, snapped to the integer audio grid, so the model
+continues the sound rather than starting a new take. The head is cut off the
+result, picture and sound together. Pinned conditions sit on the target
+timeline after every reference's span. Reference videos (a Qwen3-VL video
+presentation) are not part of this change.
+
+ffmpeg decodes reference audio and the tail (media_input.py). FL2VA / T2VA
+requests take the unchanged path: a T2VA clip from before and after this
+change decodes to the same video and audio (MD5 of the decoded streams).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py      |  66 ++++++++
+ minimax_h3_mlx/load.py              |  13 +-
+ minimax_h3_mlx/media_input.py       |  74 +++++++++
+ minimax_h3_mlx/packing.py           | 244 +++++++++++++++++++++++++++
+ minimax_h3_mlx/pipeline.py          | 246 ++++++++++++++++++++++++++--
+ minimax_h3_mlx/text_encoder.py      |  68 +++++++-
+ tests/test_ref2va_packing_parity.py | 136 +++++++++++++++
+ tests/test_ref2va_request.py        | 111 +++++++++++++
+ 8 files changed, 940 insertions(+), 18 deletions(-)
+ create mode 100644 minimax_h3_mlx/media_input.py
+ create mode 100644 tests/test_ref2va_packing_parity.py
+ create mode 100644 tests/test_ref2va_request.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 4b29165..ba1b56c 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -197,6 +197,41 @@ def build_parser() -> argparse.ArgumentParser:
+         choices=["first", "last"],
+         help="anchor for each --image, in order",
+     )
++    parser.add_argument(
++        "--ref-image",
++        action="append",
++        default=None,
++        help="Ref2VA reference picture (repeatable; <Picture 1>, <Picture 2>, ... in order); needs the Ref2VA --transformer",
++    )
++    parser.add_argument(
++        "--ref-audio",
++        action="append",
++        default=None,
++        help="Ref2VA reference audio file (repeatable; <Audio 1>, ... in order), decoded with ffmpeg; needs a --ref-image too",
++    )
++    parser.add_argument(
++        "--ref-image-size",
++        choices=("match", "max"),
++        default="match",
++        help="reference picture size: match = scaled down to the canvas area (ComfyUI's default); max = up to a 2048 px short edge",
++    )
++    parser.add_argument(
++        "--context-video",
++        default=None,
++        help="continue this clip: its last --context-frames frames (and its sound) are pinned at the head and cut off the output",
++    )
++    parser.add_argument(
++        "--context-frames",
++        type=int,
++        default=22,
++        help="frames of --context-video pinned at the head (17n+5: 5, 22, 39, 56)",
++    )
++    parser.add_argument(
++        "--context-audio-frames",
++        type=int,
++        default=24,
++        help="length of the --context-video audio window, in 24 fps frames, ending where the pinned frames end (0 = no audio)",
++    )
+     parser.add_argument(
+         "--keep-adaln",
+         action="store_true",
+@@ -386,6 +421,14 @@ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | No
+         if args.width is not None or args.height is not None:
+             parser.error("--resolution cannot be combined with --width or --height; use one canvas override surface")
+         args.width, args.height = args.resolution
++    if (args.ref_image or args.ref_audio or args.context_video) and args.image:
++        parser.error("--image keyframes cannot be combined with --ref-image / --ref-audio / --context-video")
++    if args.ref_audio and not args.ref_image:
++        parser.error("--ref-audio needs at least one --ref-image next to it")
++    if args.context_video and (args.context_frames % 17 != 5):
++        parser.error("--context-frames must be 17n+5 (5, 22, 39, 56)")
++    if args.context_audio_frames < 0:
++        parser.error("--context-audio-frames must be non-negative")
+     if args.image and len(args.anchor or ()) != len(args.image):
+         parser.error(f"--anchor must be given once per --image ({len(args.image)} images, {len(args.anchor or ())} anchors)")
+     for name in ("width", "height"):
+@@ -439,6 +482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
+ 
+         images = [ImageOps.exif_transpose(Image.open(p).convert("RGB")) for p in args.image]
+     anchors = tuple(args.anchor or ())
++    references = None
++    if args.ref_image or args.ref_audio:
++        from PIL import Image, ImageOps
++
++        references = [{"kind": "image", "image": ImageOps.exif_transpose(Image.open(p)).convert("RGB")}
++                      for p in args.ref_image or ()]
+ 
+     profiler = ForwardPassProfiler() if args.forward_profile_json else None
+     profile_write_error: str | None = None
+@@ -465,6 +514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
+             video_vae_dtype=args.video_vae_dtype,
+             vision_encoder_dir=args.vision_encoder,
+         )
++        motion_context = None
++        if args.ref_audio or args.context_video:
++            from minimax_h3_mlx.media_input import decode_audio, decode_clip_tail
++
++            rate = pipe._audio_config.sampling_rate
++            for path in args.ref_audio or ():
++                references.append({"kind": "audio", "waveform": decode_audio(path, rate, args.ffmpeg), "sample_rate": rate})
++            if args.context_video:
++                from minimax_h3_mlx.packing import resolve_canvas_size
++
++                ctx_h, ctx_w = (args.height, args.width) if args.height else resolve_canvas_size(*args.aspect)
++                frames, wave = decode_clip_tail(args.context_video, ctx_w, ctx_h, args.context_frames,
++                                                args.context_audio_frames / 24, rate, args.ffmpeg)
++                motion_context = {"frames": frames, "waveform": wave}
+         result = pipe(
+             args.prompt,
+             duration_seconds=args.duration,
+@@ -486,6 +549,9 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 else None
+             ),
+             cache_text_conditioning=args.cache_text_conditioning,
++            references=references,
++            ref_image_size=args.ref_image_size,
++            motion_context=motion_context,
+         )
+ 
+         output = Path(args.output)
+diff --git a/minimax_h3_mlx/load.py b/minimax_h3_mlx/load.py
+index 9df1c92..5cdeef0 100644
+--- a/minimax_h3_mlx/load.py
++++ b/minimax_h3_mlx/load.py
+@@ -18,6 +18,7 @@ import time
+ from pathlib import Path
+ 
+ import mlx.core as mx
++import mlx.nn as nn
+ from mlx.utils import tree_flatten, tree_unflatten
+ 
+ from .config import DiTConfig
+@@ -172,12 +173,17 @@ def read_video_vae_config(model_dir: str | Path):
+     )
+ 
+ 
+-def load_video_vae(model_dir: str | Path, strict: bool = True, dtype: mx.Dtype | None = None):
++def load_video_vae(
++    model_dir: str | Path, strict: bool = True, dtype: mx.Dtype | None = None, encoder_only: bool = False
++):
+     """Load the video VAE from a released ``video_vae/`` directory.
+ 
+     The weights live in ``source/model.safetensors`` under the original CompVis-style names, which
+     the port reproduces. Only the convolution weights move: torch stores
+     ``(C_out, C_in, kD, kH, kW)`` and MLX wants ``(C_out, kD, kH, kW, C_in)``.
++
++    ``encoder_only`` leaves the ViT decoder out (9.7 GB of the 10.4 GB of float32 weights): enough to
++    encode conditioning, which never decodes.
+     """
+     from .video_vae import VideoVAE, VideoVAEConfig
+ 
+@@ -207,6 +213,9 @@ def load_video_vae(model_dir: str | Path, strict: bool = True, dtype: mx.Dtype |
+         latents_std=tuple(wrapper.get("latents_std", ())),
+     )
+     model = VideoVAE(config)
++    if encoder_only:
++        # drop the decoder before anything is evaluated: its freshly initialised parameters are never materialized
++        model.decoder = nn.Module()
+     expected = {key for key, _ in tree_flatten(model.parameters())}
+ 
+     weights: dict[str, mx.array] = {}
+@@ -216,7 +225,7 @@ def load_video_vae(model_dir: str | Path, strict: bool = True, dtype: mx.Dtype |
+         # pop: once a cast copy is evaluated nothing may still hold its float32 source
+         tensor = arrays.pop(key)
+         # An all-zero buffer of the masked-autoencoding objective; the decoder never reads it.
+-        if key == "decoder.mask_token":
++        if key == "decoder.mask_token" or (encoder_only and key.startswith("decoder.")):
+             continue
+         if key not in expected:
+             unexpected.append(key)
+diff --git a/minimax_h3_mlx/media_input.py b/minimax_h3_mlx/media_input.py
+new file mode 100644
+index 0000000..5dfb7ee
+--- /dev/null
++++ b/minimax_h3_mlx/media_input.py
+@@ -0,0 +1,74 @@
++"""Reading reference audio and a clip's tail with ffmpeg, for Ref2VA and clip continuation.
++
++The engine has no audio or video decoder of its own; ffmpeg (the one used for muxing) decodes,
++resamples and scales, and hands over raw samples / frames on a pipe.
++"""
++
++from __future__ import annotations
++
++import subprocess
++from pathlib import Path
++
++import numpy as np
++
++from .media import _resolve_executable
++
++FPS = 24
++
++
++def _ffmpeg(explicit: str | Path | None) -> str:
++    return _resolve_executable("ffmpeg", explicit, env_var="MINIMAX_H3_FFMPEG")
++
++
++def decode_audio(path: str | Path, sample_rate: int, ffmpeg: str | Path | None = None) -> np.ndarray:
++    """A file's first audio stream as a ``(2, samples)`` float32 waveform at ``sample_rate``."""
++    cmd = [_ffmpeg(ffmpeg), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "2", "-ar", str(sample_rate),
++           "-f", "f32le", "-"]
++    proc = subprocess.run(cmd, capture_output=True)
++    if proc.returncode != 0:
++        raise RuntimeError(f"ffmpeg could not decode audio from {path}: {proc.stderr.decode()[:300]}")
++    samples = np.frombuffer(proc.stdout, dtype=np.float32)
++    if samples.size < 2:
++        raise ValueError(f"no audio samples in {path}")
++    return samples[: samples.size // 2 * 2].reshape(-1, 2).T.copy()
++
++
++def has_audio(path: str | Path, ffmpeg: str | Path | None = None) -> bool:
++    head = subprocess.run([_ffmpeg(ffmpeg), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
++    return "Audio:" in head
++
++
++def decode_clip_tail(
++    path: str | Path,
++    width: int,
++    height: int,
++    num_frames: int,
++    audio_seconds: float,
++    sample_rate: int,
++    ffmpeg: str | Path | None = None,
++) -> tuple[np.ndarray, np.ndarray | None]:
++    """The last ``num_frames`` frames of a clip at 24 fps on a ``width x height`` canvas, and the
++    last ``audio_seconds`` of its sound ending at the same instant (``None`` without a soundtrack).
++
++    The soundtrack is cut or padded to the picture's length first, so both windows end together.
++    """
++    cmd = [_ffmpeg(ffmpeg), "-v", "error", "-i", str(path), "-map", "0:v:0",
++           "-vf", f"fps={FPS},scale={width}:{height}:flags=lanczos", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
++    proc = subprocess.run(cmd, capture_output=True)
++    if proc.returncode != 0:
++        raise RuntimeError(f"ffmpeg could not decode frames from {path}: {proc.stderr.decode()[:300]}")
++    frame_bytes = width * height * 3
++    total = len(proc.stdout) // frame_bytes
++    if total < num_frames:
++        raise ValueError(f"{path} has {total} frames at {FPS} fps, fewer than the {num_frames} to pin")
++    frames = np.frombuffer(proc.stdout[: total * frame_bytes], dtype=np.uint8).reshape(total, height, width, 3)
++    frames = frames[total - num_frames:].copy()
++    if not audio_seconds or not has_audio(path, ffmpeg):
++        return frames, None
++    wave = decode_audio(path, sample_rate, ffmpeg)
++    length = int(round(total / FPS * sample_rate))
++    if wave.shape[1] < length:
++        wave = np.pad(wave, ((0, 0), (0, length - wave.shape[1])))
++    wave = wave[:, :length]
++    want = int(round(audio_seconds * sample_rate))
++    return frames, wave[:, max(0, length - want):].copy()
+diff --git a/minimax_h3_mlx/packing.py b/minimax_h3_mlx/packing.py
+index ae35156..33d770d 100644
+--- a/minimax_h3_mlx/packing.py
++++ b/minimax_h3_mlx/packing.py
+@@ -375,3 +375,247 @@ def build_row_timesteps(
+ 
+     distinct, inverse = np.unique(rows, return_inverse=True)
+     return mx.array(distinct.astype(np.float32)), mx.array(inverse.astype(np.int32))
++
++
++# ---------------------------------------------------------------------------------------------
++# Ref2VA: omni-reference conditioning, and conditions pinned onto the target timeline.
++#
++# The Ref2VA checkpoint reads an ordered list of references (pictures, videos with their
++# soundtrack, audio clips) packed ahead of the generated rows. Each reference keeps its own
++# resolution and its own aspect-normalised spatial grid, and advances one shared rotary clock:
++# a picture by one slot, an audio clip by its number of latents, a video by the longer of its
++# soundtrack and its frames. The generated rows start where the last reference left the clock.
++#
++# Conditions pinned onto the *target* timeline (a run of latent frames at the head of the clip,
++# an audio window ending at a given frame) are placed relative to that target origin:
++# ``5/3`` rotary units per pixel frame for video, one unit per latent for audio. That is how a
++# clip is continued from the tail of an earlier one.
++#
++# Row order: [ text | timeline conditions | reference blocks | target audio | target video ].
++# The transformer has no attention mask, so the order only fixes bookkeeping; the rotary grid
++# is what places every row.
++
++#: ComfyUI's default ("match"): a reference picture is scaled down (never up), keeping its
++#: aspect ratio, to the pixel area of the generated canvas. "max" keeps up to a 2048-pixel short
++#: edge (the reference pipeline's resolution) — several times more rows on every step.
++REFERENCE_IMAGE_SHORT_EDGE = 2048
++REFERENCE_IMAGE_SIZES = ("match", "max")
++MAX_REFERENCE_IMAGES = 9
++MAX_REFERENCE_VIDEOS = 3
++MAX_REFERENCE_AUDIOS = 3
++MAX_REFERENCES = 12
++
++
++@dataclass
++class ReferenceBlock:
++    """One Ref2VA reference with its latent geometry resolved, in packed order.
++
++    ``kind`` is ``"image"``, ``"video"`` or ``"audio"``. ``num_audio_latents`` is the number of
++    audio latents per stereo channel: the clip for an audio reference, the soundtrack for a
++    video reference (0 when it has none), always 0 for a picture.
++    """
++
++    kind: str
++    num_latent_frames: int = 1
++    latent_height: int = 0
++    latent_width: int = 0
++    num_audio_latents: int = 0
++
++    def num_video_rows(self, patch_size: tuple[int, int, int]) -> int:
++        if self.kind == "audio":
++            return 0
++        _, ph, pw = patch_size
++        return self.num_latent_frames * (self.latent_height // ph) * (self.latent_width // pw)
++
++
++@dataclass
++class TimelineCondition:
++    """A condition pinned onto the generated clip's own timeline.
++
++    ``start`` is the rotary offset from the target origin where the block begins. Video rows
++    (``num_latent_frames`` latent frames on the target's spatial grid) follow the target's own
++    temporal grid from there, so ``start = 5/3 * f`` puts the block's first latent frame on
++    pixel frame ``f``; audio rows (``num_audio_latents`` per channel) advance one unit per latent.
++    """
++
++    start: float
++    num_latent_frames: int = 0
++    num_audio_latents: int = 0
++
++
++def reference_image_size(
++    width: int, height: int, canvas_width: int, canvas_height: int, mode: str = "match"
++) -> tuple[int, int]:
++    """``(height, width)`` a reference picture is encoded at.
++
++    ``"match"`` scales it down (never up), aspect kept, to the canvas's pixel area; ``"max"``
++    down to a 2048-pixel short edge. Both axes are then rounded to a multiple of 32 on their own.
++    """
++    if width <= 0 or height <= 0:
++        raise ValueError(f"A reference picture must have a positive size, got {width}x{height}.")
++    if width > 4 * height or height > 4 * width:
++        raise ValueError(f"A reference picture must be within 1:4 and 4:1, got {width}x{height}.")
++    if mode == "match":
++        scale = min(1.0, ((canvas_width * canvas_height) / (width * height)) ** 0.5)
++    elif mode == "max":
++        scale = min(1.0, REFERENCE_IMAGE_SHORT_EDGE / min(width, height))
++    else:
++        raise ValueError(f"reference picture size must be one of {REFERENCE_IMAGE_SIZES}, got {mode!r}")
++    m = CANVAS_MULTIPLE
++    return max(m, round(height * scale / m) * m), max(m, round(width * scale / m) * m)
++
++
++def _frame_grid(latent_height: int, latent_width: int, patch_size: tuple[int, int, int]):
++    """The ``(h, w)`` rotary coordinates of one latent frame, and the width axis they came from."""
++    _, ph, pw = patch_size
++    sqrt_area = np.sqrt(latent_height * latent_width)
++    height_grid = _spatial_position_grid(latent_height, ph, sqrt_area)
++    width_grid = _spatial_position_grid(latent_width, pw, sqrt_area)
++    hh, ww = np.meshgrid(height_grid, width_grid, indexing="ij")
++    return np.stack([hh.reshape(-1), ww.reshape(-1)], axis=-1), width_grid
++
++
++def _video_span(num_latent_frames: int) -> float:
++    """Rotary time a video block advances the clock by, summed sequentially (as the reference
++    does at this call site — not pairwise like :func:`_temporal_position_span`)."""
++    return sum(
++        _ROPE_FRAME_RESCALE * _ROPE_FRAMES_PER_LATENT[i % len(_ROPE_FRAMES_PER_LATENT)]
++        for i in range(num_latent_frames)
++    )
++
++
++def _audio_positions(num_audio_latents: int, time: float, width_grid: np.ndarray) -> np.ndarray:
++    """Channel-major stereo audio rows from ``time``: no height coordinate, width pinned to the
++    two extremes of ``width_grid``."""
++    rows = np.zeros((num_audio_latents * AUDIO_CHANNELS, 3), dtype=np.float64)
++    rows[:, 0] = np.tile(time + np.arange(num_audio_latents, dtype=np.float64), AUDIO_CHANNELS)
++    rows[:num_audio_latents, 2] = float(width_grid[0])
++    rows[num_audio_latents:, 2] = float(width_grid[-1])
++    return rows
++
++
++def _video_positions(num_latent_frames: int, frame_grid: np.ndarray, origin: float) -> np.ndarray:
++    rows = np.empty((num_latent_frames, frame_grid.shape[0], 3), dtype=np.float64)
++    rows[:, :, 0] = _temporal_position_grid(num_latent_frames, origin)[:, None]
++    rows[:, :, 1:] = frame_grid[None]
++    return rows.reshape(-1, 3)
++
++
++def build_ref2va_packed_sequence(
++    text_token_tags: np.ndarray | list[int],
++    references: list[ReferenceBlock],
++    num_latent_frames: int,
++    latent_height: int,
++    latent_width: int,
++    num_audio_latents: int,
++    patch_size: tuple[int, int, int],
++    timeline: tuple[TimelineCondition, ...] = (),
++) -> PackedSequence:
++    """Build ``[text | timeline conditions | references | target audio | target video]``.
++
++    ``video_indices`` lists every video-tagged row in sequence order (conditions first, the
++    target last) and ``audio_indices`` the same for audio, so condition rows are concatenated in
++    that order ahead of the generated rows.
++    """
++    text_tags = np.asarray(text_token_tags, dtype=np.int64)
++    num_text = int(text_tags.shape[0])
++    target_frame, target_width_grid = _frame_grid(latent_height, latent_width, patch_size)
++
++    positions = [np.zeros((num_text, 3), dtype=np.float64)]
++    positions[0][:, 0] = np.arange(num_text, dtype=np.float64)
++    video_rows: list[np.ndarray] = []
++    audio_rows: list[np.ndarray] = []
++    row = num_text
++
++    def put(block: np.ndarray, into: list[np.ndarray]) -> None:
++        nonlocal row
++        positions.append(block)
++        into.append(np.arange(row, row + block.shape[0]))
++        row += block.shape[0]
++
++    # The target origin sits after every reference's span; timeline conditions hang off it.
++    origin = float(num_text)
++    for reference in references:
++        if reference.kind == "image":
++            origin += 1.0
++        elif reference.kind == "audio":
++            origin += float(reference.num_audio_latents)
++        elif reference.kind == "video":
++            origin += max(float(reference.num_audio_latents), _video_span(reference.num_latent_frames))
++        else:
++            raise ValueError(f"A reference must be an 'image', a 'video' or an 'audio', got {reference.kind!r}.")
++
++    for condition in timeline:
++        time = origin + float(condition.start)
++        if condition.num_latent_frames:
++            put(_video_positions(condition.num_latent_frames, target_frame, time), video_rows)
++        if condition.num_audio_latents:
++            put(_audio_positions(condition.num_audio_latents, time, target_width_grid), audio_rows)
++
++    cursor = float(num_text)
++    for reference in references:
++        if reference.kind == "image":
++            frame, _ = _frame_grid(reference.latent_height, reference.latent_width, patch_size)
++            block = np.empty((frame.shape[0], 3), dtype=np.float64)
++            block[:, 0] = cursor
++            block[:, 1:] = frame
++            put(block, video_rows)
++            # a picture is one frame and takes one integer rotary slot, not a latent frame's 5/3
++            cursor += 1.0
++        elif reference.kind == "audio":
++            if reference.num_audio_latents:
++                put(_audio_positions(reference.num_audio_latents, cursor, target_width_grid), audio_rows)
++            cursor += float(reference.num_audio_latents)
++        else:
++            # a video's soundtrack is packed right before its frames and shares their origin
++            frame, width_grid = _frame_grid(reference.latent_height, reference.latent_width, patch_size)
++            if reference.num_audio_latents:
++                put(_audio_positions(reference.num_audio_latents, cursor, width_grid), audio_rows)
++            put(_video_positions(reference.num_latent_frames, frame, cursor), video_rows)
++            cursor += max(float(reference.num_audio_latents), _video_span(reference.num_latent_frames))
++
++    num_condition_video = sum(len(r) for r in video_rows)
++    num_condition_audio = sum(len(r) for r in audio_rows)
++    put(_audio_positions(num_audio_latents, cursor, target_width_grid), audio_rows)
++    put(_video_positions(num_latent_frames, target_frame, cursor), video_rows)
++
++    seq_len = row
++    position_ids = np.concatenate(positions)
++    video_idx = np.concatenate(video_rows)
++    audio_idx = np.concatenate(audio_rows)
++    text_idx = np.arange(num_text)
++    tags = np.empty(seq_len, dtype=np.int64)
++    tags[text_idx] = text_tags
++    tags[audio_idx] = TAG_AUDIO
++    tags[video_idx] = TAG_VIDEO
++
++    return PackedSequence(
++        sequence_length=seq_len,
++        position_ids=mx.array(position_ids.astype(np.float32)),
++        token_tags=mx.array(tags.astype(np.int32)),
++        video_indices=mx.array(video_idx.astype(np.int32)),
++        audio_indices=mx.array(audio_idx.astype(np.int32)),
++        text_indices=mx.array(text_idx.astype(np.int32)),
++        num_condition_video_rows=num_condition_video,
++        num_condition_audio_rows=num_condition_audio,
++    )
++
++
++def motion_context_conditions(context_frames: int, context_audio_latents: int) -> tuple[TimelineCondition, ...]:
++    """Timeline placement for continuing a clip from its tail.
++
++    The tail's last ``context_frames`` pixel frames (a ``17n + 5`` run) are pinned at the head of
++    the new clip, on the same rotary times as its first latent frames, and the tail's audio window
++    of ``context_audio_latents`` latents *ends* where those frames end, so the model continues the
++    sound that already played rather than starting a new take. The end is snapped to the integer
++    grid the generated audio rows sit on.
++    """
++    if context_frames % FRAMES_PER_CHUNK != LATENTS_PER_CHUNK:
++        raise ValueError(f"a pinned run must be 17 * n + 5 frames, got {context_frames}")
++    conditions = [TimelineCondition(start=0.0, num_latent_frames=video_latent_num_frames(context_frames))]
++    if context_audio_latents:
++        end = round(_ROPE_FRAME_RESCALE * context_frames)
++        conditions.append(
++            TimelineCondition(start=float(end - context_audio_latents), num_audio_latents=context_audio_latents)
++        )
++    return tuple(conditions)
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 1b06226..10ff498 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -40,6 +40,7 @@ from .packing import (
+     align_num_frames,
+     audio_latent_num_frames,
+     build_packed_sequence,
++    build_ref2va_packed_sequence,
+     build_row_timesteps,
+     patchify_video_latents,
+     resolve_canvas_size,
+@@ -456,6 +457,146 @@ class MiniMaxH3Pipeline:
+             rows.append(patchify_video_latents(normalized, self._dit_config.patch_size))
+         return mx.concatenate(rows)
+ 
++    # -- Ref2VA references and timeline conditions ---------------------------------------------
++
++    def _encode_visual(self, frames: np.ndarray) -> tuple[mx.array, tuple[int, int, int]]:
++        """Encode uint8 ``(F, H, W, 3)`` pixels the way the reference conditions on them.
++
++        One frame goes through the spatial encoder alone; a run of ``17n + 5`` frames through the
++        temporal chunking. The posterior is sampled under its own seed-42 draw (a fresh one per
++        block, as the reference does per reference) and rounded through float16 before
++        normalisation. Returns the patchified rows and ``(latent_frames, latent_h, latent_w)``.
++        """
++        from .packing import KEYFRAME_ENCODE_SEED
++
++        cfg = self._video_config
++        latents_mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
++        latents_std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
++        pixel_mean = np.array(PIXEL_MEAN, np.float32)
++        pixel_std = np.array(PIXEL_STD, np.float32)
++        pixels = (np.asarray(frames, dtype=np.float32) / 255.0 - pixel_mean) / pixel_std  # (F, H, W, 3)
++        x = mx.array(pixels)[None]  # channels-last (1, F, H, W, 3)
++        if x.shape[1] == 1:
++            moments = self.video_vae._encode_clip(x)
++        else:
++            moments = self.video_vae.encode(x.transpose(0, 4, 1, 2, 3)).transpose(0, 2, 3, 4, 1)
++        channels = cfg.latent_channels
++        mean, logvar = moments[..., :channels], moments[..., channels:]
++        std = mx.exp(0.5 * mx.clip(logvar, -30.0, 20.0))
++        mx.random.seed(KEYFRAME_ENCODE_SEED)
++        latent = mean + std * mx.random.normal(mean.shape)
++        latent = latent.transpose(0, 4, 1, 2, 3).astype(mx.float16).astype(mx.float32)
++        rows = patchify_video_latents((latent - latents_mean) / latents_std, self._dit_config.patch_size)
++        mx.eval(rows)
++        return rows, (latent.shape[2], latent.shape[3], latent.shape[4])
++
++    def _encode_audio_condition(self, waveform: np.ndarray) -> tuple[mx.array, int]:
++        """Encode a stereo ``(2, samples)`` waveform at the audio VAE's rate into channel-major
++        conditioning rows (posterior mean, normalised). Returns the rows and the latents per channel."""
++        cfg = self._audio_config
++        mean, _ = self.audio_vae.encode(mx.array(np.asarray(waveform, np.float32)[:, None, :]))
++        latents = mean.transpose(0, 2, 1)  # (2, T, C)
++        lat_mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, 1, -1)
++        lat_std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, 1, -1)
++        rows = ((latents - lat_mean) / lat_std).reshape(-1, latents.shape[-1]).astype(mx.float32)
++        mx.eval(rows)
++        return rows, int(latents.shape[1])
++
++    def _prepare_references(self, references, height, width, num_frames, ref_image_size):
++        """Resolve the request's references into packed order: pictures at their own size
++        (``ref_image_size``), audio as a stereo waveform at the audio VAE's rate cut to the clip."""
++        from PIL import Image
++
++        from .packing import (
++            MAX_REFERENCE_AUDIOS,
++            MAX_REFERENCE_IMAGES,
++            MAX_REFERENCES,
++            reference_image_size,
++        )
++
++        kinds = [ref.get("kind") for ref in references]
++        if len(kinds) > MAX_REFERENCES or kinds.count("image") > MAX_REFERENCE_IMAGES or (
++            kinds.count("audio") > MAX_REFERENCE_AUDIOS
++        ):
++            raise ValueError("Ref2VA takes at most 9 pictures and 3 audio clips, 12 references in total")
++        if kinds and set(kinds) == {"audio"}:
++            raise ValueError("an audio reference needs at least one picture reference next to it")
++        rate = self._audio_config.sampling_rate
++        max_samples = int(num_frames / FPS * rate)
++        prepared = []
++        for ref in references:
++            kind = ref.get("kind")
++            if kind == "image":
++                image = ref["image"].convert("RGB")
++                ref_h, ref_w = reference_image_size(image.size[0], image.size[1], width, height, ref_image_size)
++                if image.size != (ref_w, ref_h):
++                    image = image.resize((ref_w, ref_h), Image.Resampling.LANCZOS)
++                prepared.append({"kind": "image", "image": image, "waveform": None})
++            elif kind == "audio":
++                if int(ref.get("sample_rate", rate)) != rate:
++                    raise ValueError(f"reference audio must be at {rate} Hz, got {ref.get('sample_rate')}")
++                wave = np.asarray(ref["waveform"], np.float32)
++                if wave.ndim == 1:
++                    wave = wave[None]
++                if wave.shape[0] == 1:
++                    wave = np.repeat(wave, AUDIO_CHANNELS, axis=0)
++                if wave.shape[0] != AUDIO_CHANNELS or wave.shape[1] == 0:
++                    raise ValueError(f"reference audio must be a mono or stereo waveform, got {wave.shape}")
++                prepared.append({"kind": "audio", "image": None, "waveform": wave[:, :max_samples]})
++            else:
++                raise ValueError(f"unsupported reference kind {kind!r} (pictures and audio clips)")
++        return prepared
++
++    def _encode_conditions(self, prepared, motion_context, timeline):
++        """VAE-encode references and the motion-context tail into rows in packed order:
++        timeline video, timeline audio, then the references. Loads and drops each VAE when the
++        pipeline runs low-memory."""
++        from .load import load_audio_vae, load_video_vae
++        from .packing import ReferenceBlock
++
++        video_rows, audio_rows, blocks = [], [], []
++        needs_video = (motion_context is not None) or any(r["kind"] == "image" for r in prepared)
++        needs_audio = any(r["waveform"] is not None for r in prepared) or (
++            motion_context is not None and motion_context.get("waveform") is not None
++        )
++        if needs_video:
++            if self._low_memory:
++                self.video_vae = load_video_vae(self._checkpoint_root / "video_vae", encoder_only=True)
++            if motion_context is not None:
++                rows, _ = self._encode_visual(motion_context["frames"])
++                video_rows.append(rows)
++            encoded = {}
++            for index, ref in enumerate(prepared):
++                if ref["kind"] == "image":
++                    encoded[index] = self._encode_visual(np.asarray(ref["image"], dtype=np.uint8)[None])
++            if self._low_memory:
++                self._release_component("video_vae")
++        else:
++            encoded = {}
++        audio_encoded = {}
++        if needs_audio:
++            if self._low_memory:
++                self.audio_vae = load_audio_vae(self._checkpoint_root / "audio_vae")
++            if motion_context is not None and motion_context.get("waveform") is not None:
++                rows, _ = self._encode_audio_condition(motion_context["waveform"])
++                audio_rows.append(rows)
++            for index, ref in enumerate(prepared):
++                if ref["waveform"] is not None:
++                    audio_encoded[index] = self._encode_audio_condition(ref["waveform"])
++            if self._low_memory:
++                self._release_component("audio_vae")
++        for index, ref in enumerate(prepared):
++            if ref["kind"] == "image":
++                rows, (lf, lh, lw) = encoded[index]
++                video_rows.append(rows)
++                blocks.append(ReferenceBlock("image", lf, lh, lw))
++            else:
++                rows, n = audio_encoded[index]
++                audio_rows.append(rows)
++                blocks.append(ReferenceBlock("audio", num_audio_latents=n))
++        host = lambda rows: mx.array(np.array(mx.concatenate(rows)), dtype=mx.float32) if rows else None
++        return host(video_rows), host(audio_rows), blocks
++
+     # -- generation ---------------------------------------------------------------------------
+ 
+     def __call__(
+@@ -472,6 +613,9 @@ class MiniMaxH3Pipeline:
+         drop_adaln: bool = True,
+         block_cache_config: BlockCacheConfig | None = None,
+         cache_text_conditioning: bool = False,
++        references: list | None = None,
++        ref_image_size: str = "match",
++        motion_context: dict | None = None,
+         verbose: bool = True,
+     ) -> GenerationResult:
+         """Generate a clip.
+@@ -485,8 +629,40 @@ class MiniMaxH3Pipeline:
+                 off-distribution — useful for exercising the pipeline, not for quality.
+             cache_text_conditioning: disabled-by-default candidate that precomputes the refined
+                 text stream once and reuses it for every denoising DiT call.
++            references: Ref2VA references in packed order (needs the Ref2VA transformer), each
++                ``{"kind": "image", "image": PIL.Image}`` (EXIF-transposed) or
++                ``{"kind": "audio", "waveform": (channels, samples), "sample_rate": int}`` at the
++                audio VAE's rate. Pictures are labelled ``<Picture i>``, audio ``<Audio j>``.
++            ref_image_size: ``"match"`` (default, ComfyUI's) scales a picture down to the canvas
++                area; ``"max"`` keeps up to a 2048-pixel short edge (several times more rows).
++            motion_context: continue an earlier clip: ``{"frames": uint8 (n, H, W, 3)`` — its last
++                ``17k + 5`` frames at this canvas — ``"waveform": (2, samples) or None`` — its
++                audio ending at the same instant, at the audio VAE's rate}. The frames are pinned
++                at the head of this clip and the audio window ends where they end; the head is cut
++                off the result, so the returned clip is the continuation alone.
+         """
+         run_started = time.perf_counter()
++        conditioned = references is not None or motion_context is not None
++        if conditioned and images:
++            raise ValueError("keyframe `images` cannot be combined with Ref2VA references or a motion context")
++        prepared_refs, timeline, ref_presentation = [], (), None
++        if conditioned:
++            from .packing import motion_context_conditions
++
++            if height is None or width is None:
++                height, width = resolve_canvas_size(*aspect)
++            planned_frames = align_num_frames(int(round(duration_seconds * FPS)))
++            prepared_refs = self._prepare_references(references or [], height, width, planned_frames, ref_image_size)
++            ref_presentation = [(r["kind"], r["image"], r["waveform"] is not None) for r in prepared_refs]
++            if motion_context is not None:
++                context_frames = int(np.asarray(motion_context["frames"]).shape[0])
++                if np.asarray(motion_context["frames"]).shape[1:3] != (height, width):
++                    raise ValueError("motion-context frames must already be on the canvas")
++                if context_frames >= planned_frames:
++                    raise ValueError("the pinned head must be shorter than the clip")
++                wave = motion_context.get("waveform")
++                audio_latents = 0 if wave is None else int(np.asarray(wave).shape[-1]) // self._audio_config.hop_length
++                timeline = motion_context_conditions(context_frames, audio_latents)
+ 
+         if images:
+             # As in the reference (before_encoder: keyframes "already prepared onto the target canvas"): the first
+@@ -508,7 +684,7 @@ class MiniMaxH3Pipeline:
+                 "load_overhead",
+                 lambda: MiniMaxH3TextEncoder(
+                     self._text_encoder_path,
+-                    load_vision=bool(images),
++                    load_vision=bool(images) or any(r[0] == "image" for r in ref_presentation or ()),
+                     verbose=verbose,
+                     tokenizer_dir=self._checkpoint_root / "tokenizer",
+                     processor_dir=self._checkpoint_root / "processor",
+@@ -522,8 +698,10 @@ class MiniMaxH3Pipeline:
+         prompt_embeds, text_token_tags = profiled_call(
+             "pipeline.text_encoder_encode",
+             "text_conditioning",
+-            lambda: self.text_encoder.encode(prompt, images),
+-            metadata={"has_images": bool(images)},
++            (lambda: self.text_encoder.encode(prompt, references=ref_presentation))
++            if conditioned
++            else (lambda: self.text_encoder.encode(prompt, images)),
++            metadata={"has_images": bool(images), "references": len(prepared_refs)},
+         )
+         if self._low_memory:
+             prompt_embeds = detach_bfloat16(prompt_embeds)
+@@ -548,6 +726,15 @@ class MiniMaxH3Pipeline:
+                 )
+                 early_condition_rows = mx.array(np.array(early_condition_rows), dtype=mx.float32)
+                 self._release_component("video_vae")
++            if conditioned:
++                # references and the motion-context tail are encoded now, while nothing else is
++                # resident; the DiT is loaded after
++                early_conditions = profiled_call(
++                    "pipeline.encode_references",
++                    "conditioning_encode",
++                    lambda: self._encode_conditions(prepared_refs, motion_context, timeline),
++                    eval_output=False,
++                )
+ 
+             from .streaming import load_streaming_dit
+ 
+@@ -586,15 +773,33 @@ class MiniMaxH3Pipeline:
+         num_audio_latents = audio_latent_num_frames(num_frames)
+         patch_size = self._dit_config.patch_size
+ 
+-        layout = build_packed_sequence(
+-            text_token_tags,
+-            num_latent_frames,
+-            latent_height,
+-            latent_width,
+-            num_audio_latents,
+-            patch_size,
+-            keyframe_anchors,
+-        )
++        audio_condition_rows = None
++        if conditioned:
++            if not self._low_memory:
++                early_conditions = self._encode_conditions(prepared_refs, motion_context, timeline)
++            ref_condition_rows, audio_condition_rows, reference_blocks = early_conditions
++            layout = build_ref2va_packed_sequence(
++                text_token_tags,
++                reference_blocks,
++                num_latent_frames,
++                latent_height,
++                latent_width,
++                num_audio_latents,
++                patch_size,
++                timeline,
++            )
++            if layout.num_condition_audio_rows != (0 if audio_condition_rows is None else audio_condition_rows.shape[0]):
++                raise RuntimeError("audio condition rows do not match the packed layout")
++        else:
++            layout = build_packed_sequence(
++                text_token_tags,
++                num_latent_frames,
++                latent_height,
++                latent_width,
++                num_audio_latents,
++                patch_size,
++                keyframe_anchors,
++            )
+         if verbose:
+             print(f"canvas {width}x{height}, {num_frames} frames ({num_latent_frames} latent), "
+                   f"{num_audio_latents} audio latents")
+@@ -603,7 +808,11 @@ class MiniMaxH3Pipeline:
+ 
+         # 3. Keyframe conditioning rows, encoded before any request noise is drawn.
+         condition_rows = None
+-        if images and self._low_memory:
++        if conditioned:
++            condition_rows = ref_condition_rows
++            if layout.num_condition_video_rows != (0 if condition_rows is None else condition_rows.shape[0]):
++                raise RuntimeError("video condition rows do not match the packed layout")
++        elif images and self._low_memory:
+             condition_rows = early_condition_rows  # encoded above, before the DiT was loaded
+         elif images:
+             condition_rows = profiled_call(
+@@ -631,6 +840,9 @@ class MiniMaxH3Pipeline:
+         ).astype(mx.float32)
+         if condition_rows is not None:
+             video_rows = mx.concatenate([condition_rows, video_rows])
++        if audio_condition_rows is not None:
++            # reference / context audio rides along clean (t = 1.0) and is never written back
++            audio_rows = mx.concatenate([audio_condition_rows, audio_rows])
+ 
+         # 5. Two schedules over one shared forward.
+         video_sched, audio_sched = self._build_schedules(num_inference_steps)
+@@ -785,6 +997,14 @@ class MiniMaxH3Pipeline:
+                 lambda: self._decode_audio(audio_rows[n_cond_a:], num_audio_latents),
+                 eval_output=False,
+             )
++        if motion_context is not None:
++            # the pinned head is the earlier clip's tail, redrawn: cut it off picture and sound
++            # together, so the result starts on the first new frame and stays in sync
++            head = int(np.asarray(motion_context["frames"]).shape[0])
++            rate = self._audio_config.sampling_rate
++            video = video[head:]
++            audio = audio[:, int(round(head / FPS * rate)):]
++            audio = audio[:, : int(round(video.shape[0] / FPS * rate))]
+         total = time.perf_counter() - run_started
+         return GenerationResult(
+             video=video,
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index d5bfaa8..b8ca9ab 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -347,6 +347,57 @@ class MiniMaxH3TextEncoder:
+             vision_inputs,
+         )
+ 
++    def build_reference_request(self, prompt: str, references: list):
++        """H3's presentation of a Ref2VA request, in packed order.
++
++        ``references`` holds one ``(kind, image, has_audio)`` per reference. A picture is
++        ``"<Picture i>: "`` plus its vision block; an audio clip is ``"<Audio j>: "`` alone (a
++        waveform never reaches the conditioner). Labels are numbered per kind. The prompt follows
++        verbatim. Returns what :meth:`build_request` returns.
++        """
++        if not isinstance(prompt, str):
++            raise ValueError(f"`prompt` must be a single string, got {type(prompt).__name__}.")
++        images = [image for kind, image, _ in references if kind == "image"]
++        token_counts: list[int] = []
++        vision_inputs = None
++        if images:
++            vision = self.image_processor(images=images, return_tensors="np")
++            grid_thw = np.asarray(vision["image_grid_thw"])
++            merge = self.image_processor.merge_size**2
++            token_counts = [int(grid.prod()) // merge for grid in grid_thw]
++            vision_inputs = (np.asarray(vision["pixel_values"]), grid_thw)
++
++        start = self.tokenizer.convert_tokens_to_ids("<|vision_start|>")
++        pad = self.tokenizer.convert_tokens_to_ids("<|image_pad|>")
++        end = self.tokenizer.convert_tokens_to_ids("<|vision_end|>")
++        token_ids: list[int] = []
++        token_tags: list[int] = []
++
++        def text(value: str) -> None:
++            ids = self.tokenizer(value, add_special_tokens=False)["input_ids"]
++            token_ids.extend(ids)
++            token_tags.extend([TAG_TEXT] * len(ids))
++
++        counts = {"image": 0, "audio": 0}
++        for kind, _, has_audio in references:
++            if has_audio:
++                counts["audio"] += 1
++                text(f"<Audio {counts['audio']}>: ")
++            if kind == "image":
++                counts["image"] += 1
++                text(f"<Picture {counts['image']}>: ")
++                ids = [start] + [pad] * token_counts[counts["image"] - 1] + [end]
++                token_ids.extend(ids)
++                token_tags.extend([TAG_VIDEO] * len(ids))
++            elif kind != "audio":
++                raise ValueError(f"reference kind {kind!r} is not supported by this encoder")
++        text(prompt)
++        return (
++            mx.array(np.array([token_ids], dtype=np.int32)),
++            np.array(token_tags, dtype=np.int64),
++            vision_inputs,
++        )
++
+     # -- forward ---------------------------------------------------------------------------
+ 
+     def _load_stream_tensor(self, key: str) -> mx.array:
+@@ -509,11 +560,22 @@ class MiniMaxH3TextEncoder:
+         # No `model.norm(h)`: H3 conditions on the unnormalized state.
+         return h
+ 
+-    def encode(self, prompt: str, images: list | None = None) -> tuple[mx.array, np.ndarray]:
+-        """Encode a request into ``((1, num_text_tokens, 5120), (num_text_tokens,))``."""
++    def encode(
++        self, prompt: str, images: list | None = None, references: list | None = None
++    ) -> tuple[mx.array, np.ndarray]:
++        """Encode a request into ``((1, num_text_tokens, 5120), (num_text_tokens,))``.
++
++        ``images`` are FL2VA keyframes; ``references`` a Ref2VA request (see
++        :meth:`build_reference_request`). Not both.
++        """
+         from mlx_vlm.models.qwen3_vl.language import LanguageModel
+ 
+-        input_ids, token_tags, vision_inputs = self.build_request(prompt, images)
++        if references is not None:
++            if images:
++                raise ValueError("pass keyframe `images` or Ref2VA `references`, not both")
++            input_ids, token_tags, vision_inputs = self.build_reference_request(prompt, references)
++        else:
++            input_ids, token_tags, vision_inputs = self.build_request(prompt, images)
+ 
+         inputs_embeds = None
+         visual_pos_masks = None
+diff --git a/tests/test_ref2va_packing_parity.py b/tests/test_ref2va_packing_parity.py
+new file mode 100644
+index 0000000..0df5dc3
+--- /dev/null
++++ b/tests/test_ref2va_packing_parity.py
+@@ -0,0 +1,136 @@
++"""Ref2VA layout parity against the vendored diffusers reference, plus the timeline placement.
++
++The reference module imports diffusers helpers it does not use for the layout; they are stubbed so
++the test needs only torch and numpy next to MLX:
++
++    uv run --no-project --with torch --with numpy --with mlx==0.32.0 --with pillow --with requests \
++        python tests/test_ref2va_packing_parity.py
++"""
++
++from __future__ import annotations
++
++import importlib.util
++import sys
++import types
++from pathlib import Path
++
++import numpy as np
++import torch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx import packing as mine  # noqa: E402
++
++MODULAR = ROOT / "reference" / "diffusers" / "modular"
++PKG = "diffusers.modular_pipelines.minimax_h3"
++for name in ("diffusers", "diffusers.modular_pipelines", PKG):
++    sys.modules.setdefault(name, types.ModuleType(name)).__path__ = []
++utils = types.ModuleType("diffusers.utils")
++utils.is_av_available = lambda: False
++utils.load_image = lambda path: None
++utils.__path__ = []
++constants = types.ModuleType("diffusers.utils.constants")
++constants.DIFFUSERS_REQUEST_TIMEOUT = 60
++torch_utils = types.ModuleType("diffusers.utils.torch_utils")
++torch_utils.randn_tensor = None
++sys.modules["diffusers.utils"] = utils
++sys.modules["diffusers.utils.constants"] = constants
++sys.modules["diffusers.utils.torch_utils"] = torch_utils
++
++
++def load(name: str):
++    spec = importlib.util.spec_from_file_location(f"{PKG}.{name}", MODULAR / f"{name}.py")
++    module = importlib.util.module_from_spec(spec)
++    sys.modules[f"{PKG}.{name}"] = module
++    spec.loader.exec_module(module)
++    return module
++
++
++ref_packing = load("packing")
++ref = load("packing_ref2va")
++FAILURES: list[str] = []
++PATCH = (1, 2, 2)
++
++
++def check(name: str, ok: bool, detail: str = "") -> None:
++    print(f"{'ok  ' if ok else 'FAIL'}  {name}{(' — ' + detail) if detail else ''}")
++    if not ok:
++        FAILURES.append(name)
++
++
++def compare(name, blocks, text_tags, target):
++    """blocks: (kind, latent_frames, lh, lw, audio_latents) in packed order."""
++    ref_blocks = []
++    for kind, lf, lh, lw, na in blocks:
++        r = ref.MiniMaxH3PreparedReference(kind=kind, has_audio=na > 0)
++        r.num_latent_frames, r.latent_height, r.latent_width, r.num_audio_latents = lf, lh, lw, na
++        ref_blocks.append(r)
++    want = ref.build_ref2va_packed_sequence(torch.tensor(text_tags), ref_blocks, *target, PATCH)
++    got = mine.build_ref2va_packed_sequence(
++        np.array(text_tags), [mine.ReferenceBlock(k, lf, lh, lw, na) for k, lf, lh, lw, na in blocks], *target, PATCH)
++    pos_want = want.position_ids.numpy().astype(np.float32)
++    pos_got = np.array(got.position_ids)
++    check(f"{name}: sequence length", got.sequence_length == want.sequence_length,
++          f"{got.sequence_length} vs {want.sequence_length}")
++    check(f"{name}: rotary grid (float32, bit-exact)", np.array_equal(pos_got, pos_want),
++          f"max |d| {np.abs(pos_got - pos_want).max() if pos_got.shape == pos_want.shape else 'shape'}")
++    check(f"{name}: tags", np.array_equal(np.array(got.token_tags), want.token_tags.numpy()))
++    check(f"{name}: video rows", np.array_equal(np.array(got.video_indices), want.video_indices.numpy()))
++    check(f"{name}: audio rows", np.array_equal(np.array(got.audio_indices), want.audio_indices.numpy()))
++    check(f"{name}: condition counts",
++          (got.num_condition_video_rows, got.num_condition_audio_rows)
++          == (want.num_condition_video_rows, want.num_condition_audio_rows))
++
++
++def main() -> None:
++    text = [1] * 7 + [0] * 30 + [1] * 50   # label, vision block, prompt
++    target = (37, 30, 54, 207)            # 864x480, 124 frames
++    compare("one picture", [("image", 1, 46, 34, 0)], text, target)
++    compare("two pictures + audio", [("image", 1, 46, 34, 0), ("image", 1, 30, 54, 0), ("audio", 1, 0, 0, 207)],
++            text, target)
++    compare("audio between pictures", [("image", 1, 46, 34, 0), ("audio", 1, 0, 0, 90), ("image", 1, 24, 40, 0)],
++            text, target)
++    compare("video with soundtrack", [("image", 1, 46, 34, 0), ("video", 22, 30, 54, 160)], text, target)
++    compare("video, long soundtrack", [("video", 7, 30, 54, 300)], text, target)
++
++    for (w, h), (cw, ch), mode, want in [((3024, 4032), (864, 480), "match", (736, 544)),
++                                          ((4032, 3024), (864, 480), "match", (544, 736)),
++                                          ((500, 400), (864, 480), "match", (384, 512)),
++                                          ((3024, 4032), (864, 480), "max", (2720, 2048)),
++                                          ((1000, 800), (864, 480), "max", (800, 992))]:
++        got = mine.reference_image_size(w, h, cw, ch, mode)
++        check(f"reference size {w}x{h} {mode}", got == want, f"{got} vs {want}")
++
++    # timeline: a 22-frame pinned head sits on the target's own first latent frames; its audio
++    # window of 40 latents ends where frame 22 begins (5/3 * 22 = 36.67 -> 37)
++    head = mine.motion_context_conditions(22, 40)
++    check("motion context: 7 latent frames at offset 0", head[0].start == 0.0 and head[0].num_latent_frames == 7)
++    check("motion context: audio window [-3, 37)", head[1].start == -3.0 and head[1].num_audio_latents == 40)
++    blocks = [mine.ReferenceBlock("image", 1, 46, 34)]
++    seq = mine.build_ref2va_packed_sequence(np.array(text), blocks, *target, PATCH, head)
++    pos = np.array(seq.position_ids).astype(np.float64)
++    vid = np.array(seq.video_indices)
++    aud = np.array(seq.audio_indices)
++    rows_per_frame = 15 * 27
++    origin = len(text) + 1.0
++    pinned = pos[vid[: 7 * rows_per_frame]]
++    target_rows = pos[vid[-37 * rows_per_frame:]]
++    check("motion context: pinned rows share the target's first 7 latent frames",
++          np.array_equal(pinned, target_rows[: 7 * rows_per_frame]))
++    check("motion context: pinned head starts at the target origin", pinned[0, 0] == origin)
++    ctx_audio = pos[aud[:80]]
++    check("motion context: audio window times", np.array_equal(ctx_audio[:40, 0], origin - 3 + np.arange(40))
++          and np.array_equal(ctx_audio[40:, 0], origin - 3 + np.arange(40)))
++    check("motion context: condition counts",
++          (seq.num_condition_video_rows, seq.num_condition_audio_rows) == (7 * rows_per_frame + 17 * 23, 80))
++    tgt_audio = pos[aud[-414:]]
++    check("motion context: target audio from the origin", tgt_audio[0, 0] == origin and tgt_audio[206, 0] == origin + 206)
++
++    if FAILURES:
++        sys.exit(f"{len(FAILURES)} failed: {FAILURES}")
++    print("all Ref2VA layout checks passed")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_ref2va_request.py b/tests/test_ref2va_request.py
+new file mode 100644
+index 0000000..a68e4bb
+--- /dev/null
++++ b/tests/test_ref2va_request.py
+@@ -0,0 +1,111 @@
++"""Ref2VA requests without weights: the presentation H3 reads, and the references reaching the encoder.
++
++    ./.venv/bin/python tests/test_ref2va_request.py
++"""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from PIL import Image  # noqa: E402
++
++from minimax_h3_mlx.config import TAG_TEXT, TAG_VIDEO  # noqa: E402
++from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline  # noqa: E402
++from minimax_h3_mlx.text_encoder import MiniMaxH3TextEncoder  # noqa: E402
++
++SPECIAL = {"<|vision_start|>": 1, "<|image_pad|>": 2, "<|vision_end|>": 3}
++
++
++class Tokenizer:
++    """One id per character, so labels can be read back."""
++
++    def __call__(self, text, add_special_tokens=False):
++        return {"input_ids": [1000 + ord(c) for c in text]}
++
++    def convert_tokens_to_ids(self, token):
++        return SPECIAL[token]
++
++
++class ImageProcessor:
++    merge_size = 2
++
++    def __call__(self, images, return_tensors="np"):
++        grids = [[1, im.size[1] // 16, im.size[0] // 16] for im in images]
++        return {"pixel_values": np.zeros((1, 1)), "image_grid_thw": np.array(grids)}
++
++
++def decode(ids):
++    out = []
++    for i in ids:
++        out.append(chr(i - 1000) if i >= 1000 else {1: "[", 2: "#", 3: "]"}[i])
++    return "".join(out)
++
++
++def test_presentation() -> None:
++    enc = MiniMaxH3TextEncoder.__new__(MiniMaxH3TextEncoder)
++    enc._tokenizer, enc._image_processor = Tokenizer(), ImageProcessor()
++    a, b = Image.new("RGB", (64, 32)), Image.new("RGB", (32, 32))
++    ids, tags, vision = enc.build_reference_request(
++        "go", [("image", a, False), ("audio", None, True), ("image", b, False)])
++    text = decode(np.array(ids)[0].tolist())
++    # 64x32 -> grid 1x2x4 -> 2 merged tokens; 32x32 -> 1
++    assert text == "<Picture 1>: [##]<Audio 1>: <Picture 2>: [#]go", text
++    vision_rows = [i for i, c in enumerate(text) if c in "[#]"]
++    assert all(tags[i] == TAG_VIDEO for i in vision_rows)
++    assert all(tags[i] == TAG_TEXT for i in range(len(text)) if i not in vision_rows)
++    assert vision[1].tolist() == [[1, 2, 4], [1, 2, 2]]
++    print("Ref2VA presentation:", text)
++
++
++class Stop(Exception):
++    pass
++
++
++class RecordingEncoder:
++    def encode(self, prompt, images=None, references=None):
++        self.references = references
++        raise Stop
++
++
++def test_references_reach_the_encoder_at_their_own_size() -> None:
++    pipe = MiniMaxH3Pipeline(None, None, None, None)
++    pipe.text_encoder = RecordingEncoder()
++
++    class Audio:
++        sampling_rate, hop_length = 32000, 800
++
++    pipe._audio_config = Audio()
++    phone = Image.new("RGB", (4284, 5712))   # an upright portrait phone photo
++    small = Image.new("RGB", (300, 200))
++    wave = np.zeros((1, 32000 * 9), np.float32)  # mono, longer than the clip
++    try:
++        pipe("p", references=[{"kind": "image", "image": phone}, {"kind": "image", "image": small},
++                              {"kind": "audio", "waveform": wave, "sample_rate": 32000}],
++             height=864, width=480, duration_seconds=5)
++    except Stop:
++        pass
++    refs = pipe.text_encoder.references
++    assert [r[0] for r in refs] == ["image", "image", "audio"]
++    assert refs[0][1].size == (544, 736), refs[0][1].size   # scaled down to the canvas area ("match")
++    assert refs[1][1].size == (288, 192), refs[1][1].size   # never scaled up, only snapped to 32
++    assert refs[2][2] is True
++    print("references reach the encoder: 4284x5712 -> 544x736, 300x200 -> 288x192, audio labelled")
++    for bad, why in (([{"kind": "audio", "waveform": wave}], "needs a picture"),
++                     ([{"kind": "video", "frames": None}], "video")):
++        try:
++            pipe("p", references=bad, height=864, width=480)
++        except Stop:
++            raise AssertionError(f"{why}: accepted")
++        except ValueError:
++            pass
++
++
++if __name__ == "__main__":
++    test_presentation()
++    test_references_reach_the_encoder_at_their_own_size()
++    print("ok")

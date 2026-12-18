@@ -38,7 +38,7 @@ AI 會先跟你說明，你同意才安裝。接著問你兩件事（不回答�
 AI 開始時會問你要用 Colab 還是本地。完整說明：**[localguide.md](localguide.md)**。
 
 **Apple Silicon Mac**（M 系列、24 GB 以上統一記憶體）也能在本機跑：用 MLX 引擎，不用 ComfyUI、不用先裝任何東西（`sh scripts/h3mac.sh setup`），
-目前**只做純文字影片與頭尾格影片**（參考生成、延伸、鎖音、圖片、配音會標成 skipped）。說明在 localguide.md 的「Apple Silicon Mac 版」。
+做**參考生成（圖片＋聲音）、延伸、純文字與頭尾格影片**（參考影片、鎖音、圖片、配音會標成 skipped）。說明在 localguide.md 的「Apple Silicon Mac 版」。
 
 ## 需要什麼
 
@@ -83,7 +83,7 @@ h3-multimodal-colab/          ← 裝進 AI 的 skill
   SKILL.md                    流程與判準（影片模式、動作強度、TTS…）
   scripts/h3run.py            本機：檢查、開機、上傳、監看、下載、關機
   scripts/h3local.py          本地版：用 ComfyUI Desktop 生成（見 localguide.md）
-  scripts/h3mac.sh, h3mac.py  Apple Silicon Mac 版：用 MLX 生成純文字影片（見 localguide.md 的 Mac 一節）
+  scripts/h3mac.sh, h3mac.py  Apple Silicon Mac 版：用 MLX 生成影片（見 localguide.md 的 Mac 一節）
   mac/engine-patches/         Mac 版引擎（minimax-h3-mac）套用的補丁
   scripts/colab_login.py      兩段式登入（AI 給網址 → 你貼授權碼）
   remote/                     在 Colab 上跑：裝環境、下載模型、逐一生成

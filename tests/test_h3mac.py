@@ -58,8 +58,9 @@ class Plan(unittest.TestCase):
                 p = h3mac.plan_job(job, "preview")
                 self.assertIn("skip", p)
                 self.assertGreater(len(p["skip"]), 20)
-        self.assertIn("Ref2VA", h3mac.plan_job(cases["ref"], "preview")["skip"])
-        for name in ("ref", "image", "tts", "drive_audio"):  # every refusal names the way out
+        # without the Ref2VA weights a ref job says how to get them; text / frames are not affected
+        self.assertIn("setup", h3mac.plan_job(cases["ref"], "preview")["skip"])
+        for name in ("image", "tts", "drive_audio"):  # every refusal names the way out
             self.assertIn("Colab", h3mac.plan_job(cases[name], "preview")["skip"])
 
     def test_what_the_engine_cannot_honour_is_a_warning_not_silence(self):
@@ -90,6 +91,106 @@ class Plan(unittest.TestCase):
     def test_frame_and_token_math(self):
         self.assertEqual([h3mac.frames_for(s) for s in (1, 5, 10, 15)], [39, 124, 243, 362])
         self.assertEqual(h3mac.tokens_for(768, 448, 5), 37 * 14 * 24)
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class Reference(unittest.TestCase):
+    """mode ref (Ref2VA) and extend, with the weights check stubbed (no 68 GB on a test machine)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-ref-"))
+        ff = h3mac.ffmpeg_exe()
+        for name, size in (("lin.png", "540x960"), ("hall.png", "960x540")):
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:duration=1",
+                            "-frames:v", "1", str(self.dir / name)], check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(self.dir / "voice.wav")],
+                       check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:rate=24:duration=5", "-f", "lavfi",
+                        "-i", "sine=duration=5", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        str(self.dir / "prev.mp4")], check=True)
+        self._ready = h3mac.ref_ready
+        h3mac.ref_ready = lambda: True
+
+    def tearDown(self):
+        h3mac.ref_ready = self._ready
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def ref_job(self, **kw):
+        return dict({"id": "shot01", "type": "video", "mode": "ref", "seconds": 5, "aspect": "9:16",
+                     "resolution": "480P", "seed": 3, "inputs": ["hall.png", "lin.png", "voice.wav"],
+                     "prompt": "@圖片2 walks into the hall from @圖片1 and speaks with the voice of @音訊1."}, **kw)
+
+    def test_pictures_and_audio_go_to_the_ref2va_engine_in_mention_order(self):
+        p = h3mac.plan_job(self.ref_job(), "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual(p["task"], "Ref2VA")
+        self.assertEqual((p["width"], p["height"]), (480, 864))
+        self.assertIn("<Picture 1> walks into the hall from <Picture 2>", p["prompt"])
+        self.assertIn("<Audio 1>", p["prompt"])
+        self.assertEqual([h3mac.image_size(x) for x in p["ref_images"]], [(540, 960), (960, 540)])  # lin, then hall
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))
+        self.assertEqual(cmd[cmd.index("--turbo-lora") + 1], str(h3mac.REF_TURBO))
+        self.assertEqual(cmd[cmd.index("--ref-image-size") + 1], "match")
+        self.assertEqual([cmd[i + 1] for i, c in enumerate(cmd) if c == "--ref-image"],
+                         [str(Path(x).resolve()) for x in p["ref_images"]])
+        self.assertEqual(cmd[cmd.index("--ref-audio") + 1], str((self.dir / "voice.wav").resolve()))
+        self.assertIn("--vision-encoder", cmd)
+        self.assertNotIn("--image", cmd)
+        self.assertGreater(p["estimate_s"], h3mac.plan_job(text_job(aspect="9:16"), "preview")["estimate_s"])
+
+    def test_what_ref2va_cannot_take_is_a_skip_with_the_reason(self):
+        cases = {"no mention": "A man walks into a hall.", "audio only": "Someone speaks like @音訊1."}
+        for name, prompt in cases.items():
+            with self.subTest(name):
+                p = h3mac.plan_job(self.ref_job(prompt=prompt), "preview", base=self.dir)
+                self.assertIn("圖片", p["skip"])
+        p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4", "lin.png"], prompt="@圖片1 dances like @影片1."),
+                           "preview", base=self.dir)
+        self.assertEqual(p["skip"], h3mac.SKIP["ref_video"])
+        self.assertIn("找不到", h3mac.plan_job(self.ref_job(inputs=["nope.png"]), "preview", base=self.dir)["skip"])
+
+    def test_extend_pins_the_source_tail_and_adds_its_last_frame_as_the_last_picture(self):
+        # a prompt written with H3's labels (the web page's rewriter), naming the last frame itself
+        prompt = ("<Picture 1> keeps walking.\n<Picture 2> is the last frame of the previous clip; "
+                  "the video continues directly from it.")
+        p = h3mac.plan_job(self.ref_job(inputs=["lin.png"], extend="prev.mp4", prompt=prompt, aspect="auto"),
+                           "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual((p["width"], p["height"]), (480, 864))  # follows the source
+        self.assertEqual(len(p["ref_images"]), 2)
+        self.assertEqual(h3mac.image_size(p["ref_images"][1]), (480, 864))  # the source's last frame
+        self.assertEqual(p["prompt"].count("is the last frame of the previous clip"), 1)
+        self.assertIn("<Picture 2> is the last frame", p["prompt"])
+        self.assertEqual(p["extend_src"]["path"], str(self.dir / "prev.mp4"))
+        p["tail"] = str(self.dir / "tail.mp4")
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertEqual(cmd[cmd.index("--context-frames") + 1], "22")
+        self.assertEqual(cmd[cmd.index("--context-audio-frames") + 1], "24")
+        self.assertTrue(any("切掉" in w for w in p["warnings"]))
+
+    def test_extend_of_an_earlier_job_is_planned_when_it_runs(self):
+        p = h3mac.plan_job(self.ref_job(inputs=["lin.png"], extend="shot00", prompt="@圖片1 keeps walking."),
+                           "preview", base=self.dir, batch_ids=["shot00", "shot01"])
+        self.assertTrue(p.get("deferred"))
+        out = self.dir / "out"
+        out.mkdir()
+        shutil.copy(self.dir / "prev.mp4", out / "shot00.mp4")
+        p = h3mac.plan_job(self.ref_job(inputs=["lin.png"], extend="shot00", prompt="@圖片1 keeps walking."),
+                           "preview", base=self.dir, batch_ids=["shot00", "shot01"])
+        self.assertNotIn("deferred", p)
+        self.assertEqual(p["extend_src"]["path"], str(out / "shot00.mp4"))
+
+    def test_conform_and_join_make_one_longer_clip(self):
+        tail, full = self.dir / "tail.mp4", self.dir / "full.mp4"
+        h3mac.conform(self.dir / "prev.mp4", tail, 480, 864, True, tail=3.0)
+        info, err = h3mac.media_check(tail)
+        self.assertIsNone(err)
+        self.assertAlmostEqual(info["duration"], 3.0, delta=0.15)
+        h3mac.join_clips(self.dir / "prev.mp4", tail, full)
+        info, err = h3mac.media_check(full)
+        self.assertIsNone(err)
+        self.assertAlmostEqual(info["duration"], 8.0, delta=0.2)
 
 
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
