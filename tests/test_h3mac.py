@@ -163,6 +163,19 @@ class Reference(unittest.TestCase):
         self.assertGreater(p["estimate_s"], 1.7 * alone["estimate_s"] - h3mac.REF_FIXED_S)
         self.assertGreater(h3mac.ref_video_rows(480, 864, 5.0, True, 480, 864, 5), 15000)
         self.assertEqual(h3mac.ref_video_rows(480, 864, 0.1, True, 480, 864, 5), 0)
+        # about 29 min measured for this pair (5 s reference video next to a 480x864 5 s clip): the estimate is close
+        self.assertTrue(24 * 60 < p["estimate_s"] < 34 * 60, p["estimate_s"])
+        # two such videos would not fit this machine: skipped with the numbers
+        shutil.copy(self.dir / "prev.mp4", self.dir / "prev2.mp4")
+        two = h3mac.plan_job(self.ref_job(inputs=["prev.mp4", "prev2.mp4", "lin.png"],
+                                          prompt="@圖片1 dances like @影片1 and @影片2."), "preview", base=self.dir)
+        self.assertIn("列", two["skip"])
+        self.assertIn("分鐘", two["skip"])
+        # a prompt that names the video's own sound as <Audio 1> (no audio file in inputs): a reason that says how
+        named = h3mac.plan_job(self.ref_job(inputs=["lin.png", "prev.mp4"],
+                                            prompt="<Picture 1> dances like <Video 1> in the voice of <Audio 1>."),
+                               "preview", base=self.dir)
+        self.assertIn("不用點名", named["skip"])
         # a video alone is enough
         p = h3mac.plan_job(self.ref_job(inputs=["prev.mp4"], prompt="A dancer moves like @影片1."), "preview",
                            base=self.dir)

@@ -124,6 +124,13 @@ REF_IMAGE_SIZE = "match"  # ComfyUI's default: a reference picture is scaled dow
 # packed rows next to a 480P 5 s clip, several times the time). Here it is scaled down to the clip's area instead,
 # like a picture: about twice the rows of the clip alone.
 REF_VIDEO_SIZE = "match"
+# A reference video's float32 VAE encode: 327 s for 124 frames at 480x864 (encoder-only, 256-pixel tiles).
+REF_VIDEO_ENCODE_S = 327.0 / (124 * 480 * 864)  # seconds per pixel-frame
+# Measured with one picture and a 5 s 480x864 reference video next to a 480x864 5 s clip: 34,454 packed rows,
+# 316 s per DiT step, 29 min, 13.3 GB peak. Step time grows with rows^1.45 and memory ~0.35 GB per 1k rows, so a
+# reference-video job above this many rows (two such videos would be ~52k: ~50 min, ~19 GB, the MLX limit) is
+# skipped with the numbers.
+REF_VIDEO_MAX_ROWS = 40000
 # extend (H3 Motion Context, as the Colab / local modes): the source's last 3 s at the new clip's size; its last
 # 22 frames and 1 s of sound are pinned at the head of the new clip and cut off again; the result is joined on
 EXTEND_TAIL_S = float(G.EXTEND["tail_seconds"])
@@ -366,12 +373,18 @@ def ref_picture_rows(w, h, width, height):
     return 2 * (rw // 32) * (rh // 32)
 
 
+def ref_video_frames(video_seconds, seconds):
+    """Frames of a reference video the engine keeps: cut to the clip's length, down to 17n+5 (0 when too short)."""
+    frames = min(frames_for(seconds), int(video_seconds * 24))
+    frames -= (frames - 5) % 17 if frames >= 5 else frames
+    return frames if frames >= 5 else 0
+
+
 def ref_video_rows(w, h, video_seconds, has_audio, width, height, seconds):
     """Packed rows a reference video adds at REF_VIDEO_SIZE "match": its latent frames at about the clip's area,
     the vision tokens of its 2 fps frames (two frames a block) and its sound, all cut to the clip's length."""
-    frames = min(frames_for(seconds), int(video_seconds * 24))
-    frames -= (frames - 5) % 17 if frames >= 5 else frames
-    if frames < 5:
+    frames = ref_video_frames(video_seconds, seconds)
+    if not frames:
         return 0
     per_frame = ref_picture_rows(w, h, width, height) // 2  # DiT rows of one latent frame = vision tokens of a block
     latent_frames = (frames - 5) // 17 * 5 + 2
@@ -439,6 +452,10 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
     try:
         g = G.plan_video(job, inputs=items, extend=src, rng=rng)
     except ValueError as e:
+        if "音訊" in str(e) or "Audio" in str(e) or "audio" in str(e):
+            if any(i["kind"] == "video" and i.get("has_audio") for i in items):
+                return None, (f"{e}。@音訊N（<Audio N>）是 inputs 裡第 N 個聲音檔；參考影片自己的聲音不用點名，"
+                              "它會自動當成參考（H3 把它排在聲音檔前面，編號由這裡處理）")
         return None, str(e)
     chosen = g["chosen"]
     if last_label:
@@ -545,11 +562,19 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         if refs["extend_src"]:
             extra += 7 * (height // 32) * (width // 32) + 80
         base_tokens = tokens_for(width, height, seconds)
+        est = (REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
+               + (p["steps"] - 1) * MEASURED["s_per_nfe"] * ((base_tokens + extra) ** 1.45 - base_tokens ** 1.45)
+               / MEASURED["tokens"] ** 1.45
+               + sum(ref_video_frames(v[3], seconds) for v in refs["videos"]) * width * height * REF_VIDEO_ENCODE_S)
+        if refs["videos"]:
+            rows = base_tokens + 2 * round(frames / 24 * 40) + extra + 600  # + target audio and ~600 text tokens
+            if rows > REF_VIDEO_MAX_ROWS:
+                return {"skip": f"參考影片讓這一段變成約 {rows:,} 列（這台 Mac 量過 34,454 列：29 分鐘、峰值 13.3 GB），"
+                                f"估計約 {est / 60:.0f} 分鐘、記憶體約 {13.3 + (rows - 34454) * 0.35 / 1000:.0f} GB，"
+                                f"超過這台 24 GB Mac 的上限（{REF_VIDEO_MAX_ROWS:,} 列）。參考影片剪短一點或只放一支、"
+                                "這一段 480P、5 秒以內再試，或改用 Colab。"}
         plan.update(ref_images=refs["images"], ref_audios=refs["audios"], ref_videos=[v[0] for v in refs["videos"]],
-                    extend_src=refs["extend_src"],
-                    estimate_s=REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
-                    + (p["steps"] - 1) * MEASURED["s_per_nfe"] * ((base_tokens + extra) ** 1.45 - base_tokens ** 1.45)
-                    / MEASURED["tokens"] ** 1.45)
+                    extend_src=refs["extend_src"], estimate_s=est)
         if refs["extend_src"]:
             plan["warnings"].append(f"延伸：開頭 {EXTEND_FRAMES} 格（{EXTEND_FRAMES / 24:.2f} 秒）是原片結尾、會切掉，"
                                     f"新的部分約 {(frames - EXTEND_FRAMES) / 24:.1f} 秒，接回原片後放在 out/")
