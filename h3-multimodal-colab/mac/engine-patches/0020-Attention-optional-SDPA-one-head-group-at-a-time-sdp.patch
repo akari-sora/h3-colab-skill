@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:15:22 +0800
+Subject: [PATCH 20/46] Attention: optional SDPA one head group at a time
+ (--sdpa-serial-heads, off)
+
+One SDPA call over all 56 heads runs the heads side by side on Apple GPUs and
+their K/V compete for the cache. Issuing the heads in groups, each group's q
+depending on the previous group's output (mx.depends) so they do not overlap,
+is bit-identical and on an M6 cuts SDPA per block from 499 to 344 ms at
+13.7k rows and from 3768 to 2235 ms at 34.5k rows (one head per group).
+The same split issued without the chain is slower than one call, which is
+why the existing head-group candidate did not help.
+
+Off by default until the on-device A/B adopts it. Also: the fox example
+says swap did not grow (it was already in use).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ examples/m6-24gb-fox/README.md |  2 +-
+ minimax_h3_mlx/dit.py          | 64 ++++++++++++++++++++++++++++++++++
+ minimax_h3_mlx/generate_cli.py | 13 +++++++
+ tests/test_dit_smoke.py        | 43 +++++++++++++++++++++++
+ 4 files changed, 121 insertions(+), 1 deletion(-)
+
+diff --git a/examples/m6-24gb-fox/README.md b/examples/m6-24gb-fox/README.md
+index 100d1c2..d4dc755 100644
+--- a/examples/m6-24gb-fox/README.md
++++ b/examples/m6-24gb-fox/README.md
+@@ -3,7 +3,7 @@
+ Mac mini, Apple M6 (12-core GPU), 24 GB, branch `mac-m6`. Same route as the README's INT8 recipe:
+ Argus calibrated INT8 DiT, 4-bit streamed text encoder, native MLX Turbo v4, `--low-memory --stream-blocks
+ --memory-pressure-guard`, MLX 0.32.0, seed 42. Times are wall clock from `/usr/bin/time -l`, memory its
+-"peak memory footprint". No run used swap.
++"peak memory footprint". No run increased swap.
+ 
+ | clip | mode | NFE | VAE decode | packed rows | s / NFE | total | peak |
+ |---|---|---:|---|---:|---:|---:|---:|
+diff --git a/minimax_h3_mlx/dit.py b/minimax_h3_mlx/dit.py
+index 6fa7897..ca5df1c 100644
+--- a/minimax_h3_mlx/dit.py
++++ b/minimax_h3_mlx/dit.py
+@@ -1065,6 +1065,61 @@ def sdpa_headgroup_split_rank4(
+     return mx.concatenate(outputs, axis=1)
+ 
+ 
++# Heads per SDPA call for the default attention path (0 = one call over all heads). Apple GPUs run
++# the 56 heads of one call side by side, so every head's K/V competes for the same cache; one head at
++# a time keeps its K/V resident. Apple M6, bf16, per block: 13.7k rows 499 -> 344 ms, 16.4k rows
++# 761 -> 480 ms, 34.5k rows 3768 -> 2235 ms; bit-identical output. Set from --sdpa-serial-heads;
++# off (0) until the on-device A/B adopts it.
++SDPA_SERIAL_HEADS_DEFAULT = 0
++_sdpa_serial_heads = SDPA_SERIAL_HEADS_DEFAULT
++
++
++def set_sdpa_serial_heads(heads_per_group: int) -> None:
++    global _sdpa_serial_heads
++    heads_per_group = int(heads_per_group)
++    if heads_per_group < 0:
++        raise ValueError(f"heads per group must be >= 0, got {heads_per_group}")
++    _sdpa_serial_heads = heads_per_group
++
++
++def sdpa_serial_head_groups(
++    q: mx.array,
++    k: mx.array,
++    v: mx.array,
++    *,
++    scale: float,
++    mask: mx.array | None = None,
++    heads_per_group: int = 1,
++) -> mx.array:
++    """Rank-4 SDPA over contiguous head groups that run one after another.
++
++    Each group's q is made to depend on the previous group's output (``mx.depends``), so the GPU
++    does not overlap the groups; that ordering, not the split itself, is what keeps one group's
++    K/V in cache (the same split issued without the chain is slower than a single call). Heads are
++    independent and each group runs the same kernel, so the result equals one call over all heads.
++    """
++    total_heads = int(q.shape[1])
++    group = max(1, min(int(heads_per_group), total_heads))
++    outputs: list[mx.array] = []
++    previous = None
++    for head_start in range(0, total_heads, group):
++        head_stop = min(head_start + group, total_heads)
++        qg = mx.contiguous(q[:, head_start:head_stop])
++        kg = mx.contiguous(k[:, head_start:head_stop])
++        vg = mx.contiguous(v[:, head_start:head_stop])
++        if previous is not None:
++            qg = mx.depends(qg, previous)
++        previous = mx.fast.scaled_dot_product_attention(
++            qg,
++            kg,
++            vg,
++            scale=scale,
++            mask=_sdpa_headgroup_mask(mask, total_heads, head_start, head_stop),
++        )
++        outputs.append(previous)
++    return outputs[0] if len(outputs) == 1 else mx.concatenate(outputs, axis=1)
++
++
+ def materialize_sdpa_inputs_contiguous(
+     q: mx.array,
+     k: mx.array,
+@@ -1839,6 +1894,15 @@ class Attention(nn.Module):
+                 lambda: sdpa_head_batch_rank3(q, k, v, scale=self.scale, mask=None),
+                 metadata={"sequence_length": S, "heads": self.heads},
+             )
++        elif 0 < _sdpa_serial_heads < self.heads:
++            out = profiled_call(
++                "attention.sdpa_serial_heads",
++                "attention_sdpa",
++                lambda: sdpa_serial_head_groups(
++                    q, k, v, scale=self.scale, mask=mask, heads_per_group=_sdpa_serial_heads
++                ),
++                metadata={"sequence_length": S, "heads": self.heads, "heads_per_group": _sdpa_serial_heads},
++            )
+         else:
+             out = profiled_call(
+                 "attention.sdpa",
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 80232c3..793907b 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -388,6 +388,15 @@ def build_parser() -> argparse.ArgumentParser:
+         default=1024,
+         help="output rows per transient dense-dequant tile for mlp.fc2 when --dense-dequant-profile is enabled",
+     )
++    parser.add_argument(
++        "--sdpa-serial-heads",
++        type=int,
++        default=0,
++        help=(
++            "attention heads per SDPA call, run one group after another so each group's K/V stays in "
++            "the GPU cache (same output; 0 = one call over all heads, the default; 1 is fastest on M6)"
++        ),
++    )
+     parser.add_argument(
+         "--attention-out-tile-size",
+         type=int,
+@@ -485,6 +494,10 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 pass
+     args = parse_args(argv)
+ 
++    from minimax_h3_mlx.dit import set_sdpa_serial_heads
++
++    set_sdpa_serial_heads(args.sdpa_serial_heads)
++
+     from minimax_h3_mlx.block_cache import BlockCacheConfig
+     from minimax_h3_mlx.forward_profile import ForwardPassProfiler, active_profiler, profiled_block
+     from minimax_h3_mlx.media import save_frames, save_mp4, save_wav
+diff --git a/tests/test_dit_smoke.py b/tests/test_dit_smoke.py
+index cdcda47..237ff61 100644
+--- a/tests/test_dit_smoke.py
++++ b/tests/test_dit_smoke.py
+@@ -2527,3 +2527,46 @@ if __name__ == "__main__":
+     test_modulation_cache_matches_live_projection()
+     test_block_cache_disabled_is_exact_and_enabled_skips_tail()
+     print("\nall smoke tests passed")
++
++
++def test_sdpa_serial_head_groups_exact():
++    """One head (or a few) per SDPA call, run in order, equals one call over all heads."""
++    from minimax_h3_mlx import dit as dit_module
++
++    cfg = tiny_config()
++    mx.random.seed(19)
++    dit = MiniMaxH3DiT(cfg)
++    mx.eval(dit.parameters())
++    block = dit.blocks[0]
++    x = mx.random.normal((1, 13, cfg.hidden_size)).astype(mx.bfloat16)
++    temb = mx.random.normal((2, cfg.time_embed_dim))
++    modulation = block.adaln_proj(temb)
++    adaln_indices = mx.array([0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0], dtype=mx.int32)
++    position_ids = mx.stack(
++        [mx.arange(13) % 3, mx.arange(13) % 5, mx.arange(13) % 7], axis=-1
++    ).astype(mx.int32)
++    rotary = dit.rope(position_ids)
++    h = block.norm1(x) * (1.0 + modulation[1][adaln_indices]) + modulation[0][adaln_indices]
++
++    q, k, v = block.attn._qkv_sdpa_tensors(h)
++    q = apply_rotary(q, *rotary)
++    k = apply_rotary(k, *rotary)
++    baseline = mx.fast.scaled_dot_product_attention(q, k, v, scale=block.attn.scale, mask=None)
++    for group in (1, 2, 3):
++        serial = dit_module.sdpa_serial_head_groups(q, k, v, scale=block.attn.scale, heads_per_group=group)
++        mx.eval(baseline, serial)
++        assert serial.shape == baseline.shape
++        assert mx.array_equal(serial, baseline).item()
++
++    previous = dit_module._sdpa_serial_heads
++    try:
++        dit_module.set_sdpa_serial_heads(0)
++        one_call = block(x, modulation, adaln_indices, rotary)
++        mx.eval(one_call)
++        for group in (1, 2):
++            dit_module.set_sdpa_serial_heads(group)
++            grouped = block(x, modulation, adaln_indices, rotary)
++            mx.eval(grouped)
++            assert mx.array_equal(grouped, one_call).item()
++    finally:
++        dit_module.set_sdpa_serial_heads(previous)

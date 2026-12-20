@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:26:50 +0800
+Subject: [PATCH 40/46] docs: MODIFICATIONS.md stays stable once committed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ scripts/make_modifications.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/scripts/make_modifications.py b/scripts/make_modifications.py
+index 7f0cdb8..7570ad5 100644
+--- a/scripts/make_modifications.py
++++ b/scripts/make_modifications.py
+@@ -36,7 +36,7 @@ def render(upstream: str) -> str:
+         if code == "R" or code == "C":
+             rows.append((parts[2], STATUS[code], f"from `{parts[1]}`"))
+         else:
+-            rows.append((parts[1], STATUS.get(code, code), ""))
++            rows.append((parts[1], STATUS.get(code, code), "this file" if parts[1] == OUT.name else ""))
+     if not any(r[0] == OUT.name for r in rows):
+         rows.append((OUT.name, "added", "this file"))
+     rows.sort()

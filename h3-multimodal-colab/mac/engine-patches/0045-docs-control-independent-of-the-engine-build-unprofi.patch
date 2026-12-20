@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 13:22:25 +0800
+Subject: [PATCH 45/46] docs: control independent of the engine build,
+ unprofiled check, faster preset
+
+The control re-run on the released engine took 441.70 s with md5-identical
+output, so that limit is closed. Unprofiled check (n=1, fox): stock 429.17 s,
+fast path 114.36 s, 3.75x; the headline stays the profiled n=3 claim and says so.
+Switch table gains --dit-cache-mb 6144 (-4.1 s, md5-identical, about 9.8 GB peak)
+and --video-vae-w8a8 fused (-3.1 s, PSNR 51.9 dB, WAV identical); a faster
+preset line gives about 104 s (n=1, outside the claim).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                   |  3 ++-
+ README.zh-CN.md             |  2 +-
+ README.zh-TW.md             |  2 +-
+ docs/data/m6-fast-path.json | 51 ++++++++++++++++++++++++++++++++++++-
+ docs/performance.en.md      | 23 ++++++++++++-----
+ docs/performance.zh-CN.md   | 18 ++++++++++---
+ docs/performance.zh-TW.md   | 18 ++++++++++---
+ 7 files changed, 99 insertions(+), 18 deletions(-)
+
+diff --git a/README.md b/README.md
+index b836627..4b6f65a 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,8 @@ machine, not at the same time. Each timer replays that run's measured wall clock
+ On a Mac mini with an Apple M6 and 24 GB, an 864x480, 5-second clip with stereo audio takes **113.2 s
+ instead of 443.1 s** for the fox prompt and **113.0 s instead of
+ 443.9 s** for a speech prompt. Each figure is the median of 3 interleaved runs per
+-prompt with warm caches; the first run with the preset builds them and takes about 118 s. Peak memory falls from 7.9-8.5 GB to 6.1 GB.
++prompt with warm caches and the profiler on, as the production tooling runs (an unprofiled check gives 3.75x); the
++first run with the preset builds the caches and takes about 118 s. Peak memory falls from 7.9-8.5 GB to 6.1 GB.
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](docs/img/perf-walltime.svg)
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 8c7d375..58a61b6 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -16,7 +16,7 @@
+ 
+ 在一台 Apple M6、24GB 内存的 Mac mini 上，生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+ **113.2 s，而不是 443.1 s**；语音提示词用时 **113.0 s，而不是
+-443.9 s**。每个数字都是每个提示词 3 次交替运行的中位数（缓存命中；同一预设的第一次运行要构建缓存，约 118 秒）。峰值内存从 7.9-8.5 GB 降到 6.1 GB。
++443.9 s**。每个数字都是每个提示词 3 次交替运行的中位数（缓存命中，且与生产工具一样开着剖析器；不开剖析的检查为 3.75x；同一预设的第一次运行要构建缓存，约 118 秒）。峰值内存从 7.9-8.5 GB 降到 6.1 GB。
+ 
+ ![耗时：原版、早期快速路径与快速路径](docs/img/perf-walltime.svg)
+ 
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 6c86453..464e49a 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -16,7 +16,7 @@
+ 
+ 在搭載 Apple M6、24GB 記憶體的 Mac mini 上，一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+ **只要 113.2 s，原本需 443.1 s**；語音提示詞 **只要 113.0 s，原本需
+-443.9 s**。每個數字是每個提示詞 3 次交錯執行的中位數（快取已暖；同一預設組合的第一次執行要建立快取，約 118 秒）。峰值記憶體從 7.9-8.5 GB 降到
++443.9 s**。每個數字是每個提示詞 3 次交錯執行的中位數（快取已暖，且與正式使用的工具一樣開著剖析器；不開剖析的檢查為 3.75x；同一預設組合的第一次執行要建立快取，約 118 秒）。峰值記憶體從 7.9-8.5 GB 降到
+ 6.1 GB。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](docs/img/perf-walltime.svg)
+diff --git a/docs/data/m6-fast-path.json b/docs/data/m6-fast-path.json
+index dbac0ba..8db503a 100644
+--- a/docs/data/m6-fast-path.json
++++ b/docs/data/m6-fast-path.json
+@@ -224,7 +224,22 @@
+         "check": "new audio: see audio quality"
+       }
+     ],
+-    "note": "n=1 per row. The five single switches were measured in one session against base; the two later rows in a second session."
++    "note": "n=1 per row. The five single switches were measured in one session against base; the two later rows in a second session.",
++    "third_session": [
++      {
++        "label": "DiT buffer cache",
++        "flag": "--dit-cache-mb 6144",
++        "delta_s": -4.1,
++        "check": "md5-identical",
++        "peak_gb": 9.8
++      },
++      {
++        "label": "Video VAE W8A8 fused instead of all",
++        "flag": "--video-vae-w8a8 fused",
++        "delta_s": -3.1,
++        "check": "raw-frame PSNR 51.9 dB vs bf16; WAV identical"
++      }
++    ]
+   },
+   "audio_quality": {
+     "prompt": "speech",
+@@ -336,5 +351,39 @@
+       "speech": 3.75
+     },
+     "note": "Caches (AdaLN table, VAE parameters) are built once per preset; the key does not depend on the prompt."
++  },
++  "control_on_released_engine": {
++    "wall_s": 441.7,
++    "prompt": "fox",
++    "note": "production code without the new switches; output md5-identical to the claim control"
++  },
++  "unprofiled_check": {
++    "n": 1,
++    "prompt": "fox",
++    "stock_s": 429.17,
++    "fast_path_s": 114.36,
++    "speedup": 3.75,
++    "profiled_medians_s": {
++      "stock": 443.1,
++      "fast_path": 113.24
++    }
++  },
++  "faster_preset": {
++    "flags_added": [
++      "--dit-cache-mb 6144",
++      "--video-vae-w8a8 fused (instead of all)"
++    ],
++    "prompt": "fox",
++    "profiled_s": [
++      104.14
++    ],
++    "unprofiled_s": [
++      104.84,
++      106.49
++    ],
++    "speedup_profiled": 4.25,
++    "speedup_unprofiled": 4.06,
++    "peak_gb": 9.8,
++    "note": "n=1, not part of the n=3 claim"
+   }
+ }
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 158fcca..0419d5e 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -2,7 +2,8 @@
+ 
+ On an Apple M6 Mac mini with 24 GB, the fast path makes a 864x480, 5-second clip with stereo audio in
+ **113.2 s instead of 443.1 s (3.91x)** for the fox prompt and in
+-**113.0 s instead of 443.9 s (3.93x)** for a speech prompt.
++**113.0 s instead of 443.9 s (3.93x)** for a speech prompt. These are the n = 3 claim, timed with the profiler on, as
++the production tooling runs; an unprofiled check (n = 1, fox) gives 3.75x.
+ Peak memory drops from 7.9-8.5 GB to 6.1 GB. Every switch is a command-line flag and is off by default, so the stock
+ path is unchanged.
+ 
+@@ -31,6 +32,8 @@ The fast path has three layers:
+ | Earlier fast path: pDMD 2 NFE + W8A8 + 448x256 draft + tight VAE tiles | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | Fast path: the row above + all switches + audio-only step (warm caches) | 113.30, 113.24, 113.22 s | 112.82, 113.02, 113.12 s | 6.1 GB |
+ | Fast path, cold first run (builds the AdaLN and VAE parameter caches once) | about 118.3 s (3.74x) | about 118.3 s (3.75x) | 6.1 GB |
++| Stock, unprofiled check, n=1 | 429.17 s | | |
++| Fast path, unprofiled check, n=1 | 114.36 s (3.75x) | | |
+ | Stock runs interleaved with the fast path (claim control) | 445.65, 443.10, 442.94 s | 448.13, 443.13, 443.90 s | 7.9-8.5 GB |
+ 
+ The claim compares the fast path with stock runs interleaved with it in the same session: n = 3 per
+@@ -109,13 +112,18 @@ cache key depends on the preset, not on the prompt, so every later run with the
+ timings above.
+ `--forward-profile-json FILE` writes the stage profile used for the charts.
+ 
++**Faster preset.** Adding `--dit-cache-mb 6144` and replacing `--video-vae-w8a8 all` with `--video-vae-w8a8 fused` gives
++about 104 s on the fox prompt (104.14 s profiled, about 4.25x; 104.84 s and 106.49 s unprofiled, about 4.06x), with
++peak memory about 10 GB instead of 6.1 GB. This is n = 1 and not part of the n = 3 claim.
++
+ ## The switches
+ 
+ ![Per-switch A/B on the fox prompt](img/perf-switches.svg)
+ 
+ Each of the first five rows is one switch alone against the earlier fast path (144.67 s, fox, one run each). All
+ five together reach 110.64 s, 5.5 s more than the sum of their single effects. The decoder-only row is measured
+-against all five together, and the two audio rows against the run before them, in a second session.
++against all five together, and the two audio rows against the run before them, in a second session. The last two
++rows are measured against the fast path, one run each, in a third session.
+ 
+ | Flag | What it does | Fox wall clock | Output |
+ |---|---|---:|---|
+@@ -127,6 +135,8 @@ against all five together, and the two audio rows against the run before them, i
+ | `--video-vae-decoder-only --video-vae-param-cache DIR` | loads the video VAE without its encoder (never used by decode) and stores/reloads the decoder's loaded parameters (cast, channels-last) verbatim | -2.8 s | md5-identical |
+ | `--audio-extra-steps 1 --audio-extra-context none` | one extra audio-only denoising forward with no video rows | +5.0 s | new audio (see below) |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | the same forward, with the draft video rows as context | about +15 s | new audio (see below) |
++| `--dit-cache-mb 6144` (faster preset) | keeps an MLX buffer cache of up to 6,144 MB during the DiT forwards, so intermediates are recycled instead of freshly allocated | -4.1 s; peak about 9.8 GB | md5-identical |
++| `--video-vae-w8a8 fused` instead of `all` (faster preset) | as `all`, plus the norms, bias, residual and Q/K norm + rotary fused around the int8 matrix multiplies | -3.1 s | raw-frame PSNR 51.9 dB vs bf16; WAV identical |
+ 
+ "md5-identical" means the MP4 and WAV files have the same md5 as without the switch, at the same seed.
+ 
+@@ -207,13 +217,14 @@ the speech prompt only.
+ - **Warm caches.** The AdaLN and VAE parameter caches are warm in the fast-path timings. The first run with a preset
+   builds them once: about 5.1 s more, about 118.3 s in all, which is 3.74x (fox) and 3.75x (speech). The cache key
+   does not depend on the prompt.
+-- **Profiled timing.** Both sides ran with the profiler on. Unprofiled runs may be slightly faster or slower in
+-  absolute terms.
++- **Profiled timing.** Both sides of the claim ran with the profiler on, as the production tooling does. In an
++  unprofiled check (n = 1, fox), the stock control took 429.17 s (about 14 s less than profiled) and the fast path
++  114.36 s (about 1 s more), which gives 3.75x.
+ - **Model scores at n = 1 per seed.** The audio scores come from one speech clip at each of two seeds. The fox audio changes
+   character with the audio step. pDMD is a different distillation from Turbo-v4, so clips differ in composition, not
+   only in detail.
+-- **Same engine build for the control.** The control ran on this branch's engine with the new switches off, not on
+-  the released upstream engine.
++- **The control does not depend on the engine build.** Re-run on the released engine (the production code, without
++  any of the new switches), the control took 441.70 s with output md5-identical to the claim control's.
+ - **Video quality has no single number.** It is judged by eye and by measured comparisons: the fast path is a
+   different sampler, so its frames differ from the stock frames, and a fidelity score against them would measure
+   that difference rather than quality.
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index 446efd3..40f457d 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -2,7 +2,8 @@
+ 
+ 在一台 24GB 内存的 Apple M6 Mac mini 上，快速路径生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+ **113.2 s，而不是 443.1 s（3.91x）**；语音提示词用时
+-**113.0 s，而不是 443.9 s（3.93x）**。
++**113.0 s，而不是 443.9 s（3.93x）**。这是 n = 3 的结论，计时时开着剖析器，与生产工具一致；不开剖析的检查
++（n = 1，狐狸）为 3.75x。
+ 峰值内存从 7.9-8.5 GB 降到 6.1 GB。每个开关都是命令行参数，默认关闭，所以原版路径保持不变。
+ 
+ ![耗时：原版、早期快速路径与快速路径](img/perf-walltime.svg)
+@@ -27,6 +28,8 @@
+ | 早期快速路径：pDMD 2 NFE + W8A8 + 448x256 草稿 + 紧凑 VAE 分块 | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | 快速路径：上一行 + 全部开关 + 仅音频的一步（缓存命中） | 113.30, 113.24, 113.22 s | 112.82, 113.02, 113.12 s | 6.1 GB |
+ | 快速路径，冷启动的第一次运行（一次性构建 AdaLN 与 VAE 参数缓存） | 约 118.3 s（3.74x） | 约 118.3 s（3.75x） | 6.1 GB |
++| 原版，不开剖析的检查，n=1 | 429.17 s | | |
++| 快速路径，不开剖析的检查，n=1 | 114.36 s（3.75x） | | |
+ | 与快速路径交替运行的原版（对照组） | 445.65, 443.10, 442.94 s | 448.13, 443.13, 443.90 s | 7.9-8.5 GB |
+ 
+ 结论比较的是快速路径与同一会话中与之交替运行的原版：每个提示词 n = 3，开头摘要给出的是中位数。
+@@ -102,12 +105,16 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 所以同一预设之后的每次运行都会命中缓存，就像上面的耗时。
+ `--forward-profile-json FILE` 会写出图表所用的阶段剖析数据。
+ 
++**更快的预设。** 再加上 `--dit-cache-mb 6144`，并把 `--video-vae-w8a8 all` 换成 `--video-vae-w8a8 fused`，狐狸提示词约
++104 秒（开剖析 104.14 s，约 4.25x；不开剖析 104.84 s 和 106.49 s，约 4.06x），峰值内存约 10 GB，而不是 6.1 GB。
++这是 n = 1，不属于 n = 3 的结论。
++
+ ## 各个开关
+ 
+ ![狐狸提示词上逐个开关的 A/B](img/perf-switches.svg)
+ 
+ 前五行各自是单独打开一个开关、与早期快速路径（144.67 秒，狐狸，每项一次运行）的对比。五个一起打开时为
+-110.64 秒，比各自单独效果之和多省 5.5 秒。仅加载解码器那一行是相对五个一起打开的结果，两行音频则相对它前一次运行，都在第二个会话中测得。
++110.64 秒，比各自单独效果之和多省 5.5 秒。仅加载解码器那一行是相对五个一起打开的结果，两行音频则相对它前一次运行，都在第二个会话中测得。最后两行相对快速路径，各运行一次，在第三个会话中测得。
+ 
+ | 参数 | 作用 | 狐狸耗时 | 输出 |
+ |---|---|---:|---|
+@@ -119,6 +126,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--video-vae-decoder-only --video-vae-param-cache DIR` | 加载视频 VAE 时不带编码器（解码从不使用），并原样存储、读回解码器加载后的参数（已转换类型、channels-last） | -2.8 s | md5 相同 |
+ | `--audio-extra-steps 1 --audio-extra-context none` | 额外一次仅音频的去噪前向，不带视频行 | +5.0 s | 新的音频（见下文） |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同样的前向，以草稿视频行作为上下文 | 约 +15 s | 新的音频（见下文） |
++| `--dit-cache-mb 6144`（更快的预设） | 在 DiT 前向期间保留最多 6,144 MB 的 MLX 缓冲缓存，中间结果复用而不重新分配 | -4.1 s；峰值约 9.8 GB | md5 相同 |
++| 用 `--video-vae-w8a8 fused` 代替 `all`（更快的预设） | 同 `all`，再把 norm、bias、残差和 Q/K norm + rotary 融合在 int8 矩阵乘法前后 | -3.1 s | 原始帧 PSNR 51.9 dB（相对 bf16）；WAV 相同 |
+ 
+ “md5 相同”指在同一个种子下，MP4 和 WAV 文件的 md5 与不开该开关时相同。
+ 
+@@ -182,10 +191,11 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+ - **一台设备、计时只用一个种子、两个提示词。** 开关 A/B 每个开关只运行一次。结论为每个提示词
+   n = 3。质量也在第二个种子上检查过。其他 Mac、分辨率和时长的结果会不同。
+ - **缓存命中。** 快速路径的计时中，AdaLN 缓存和 VAE 参数缓存都已命中。同一预设的第一次运行会一次性构建缓存：约多 5.1 秒，总计约 118.3 秒，即 3.74x（狐狸）和 3.75x（语音）。缓存键与提示词无关。
+-- **带剖析的计时。** 两边都开启了剖析器。不开剖析时，绝对时间可能略快或略慢。
++- **带剖析的计时。** 结论的两边都开启了剖析器，与生产工具一致。不开剖析的检查（n = 1，狐狸）中，原版对照 429.17 s
++  （比开剖析少约 14 s），快速路径 114.36 s（多约 1 s），即 3.75x。
+ - **每个种子 n = 1 的模型评分。** 音频评分来自两个种子下各一段语音。加入音频步后，狐狸的音频特征会改变。pDMD 与 Turbo-v4
+   是不同的蒸馏，所以视频不仅细节不同，构图也不同。
+-- **对照使用同一个引擎版本。** 对照在本分支的引擎上运行、新开关关闭，而不是在已发布的上游引擎上。
++- **对照不受引擎版本影响。** 在已发布的引擎（生产代码，不含任何新开关）上重跑，对照耗时 441.70 s，输出与结论对照的 md5 相同。
+ - **视频质量没有单一数字。** 通过肉眼和测量对比来评判：快速路径是不同的采样器，帧本来就与原版不同，对它们计算保真度分数，测到的是这种差异而不是质量。
+ - **不是默认值。** 每个开关都需要手动开启。原版路径及其输出保持不变。
+ 
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 163b0f3..454fc1e 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -2,7 +2,8 @@
+ 
+ 在 24GB 記憶體的 Apple M6 Mac mini 上，快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+ **只要 113.2 s，原本需 443.1 s（3.91x）**；語音提示詞
+-**只要 113.0 s，原本需 443.9 s（3.93x）**。
++**只要 113.0 s，原本需 443.9 s（3.93x）**。這是 n = 3 的加速倍數，計時時開著剖析器，與正式使用的工具一致；不開剖析的
++檢查（n = 1，狐狸）為 3.75x。
+ 峰值記憶體從 7.9-8.5 GB 降到 6.1 GB。每個開關都是命令列參數，預設關閉，所以原本的路徑完全不變。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](img/perf-walltime.svg)
+@@ -27,6 +28,8 @@
+ | 先前的快速路徑：pDMD 2 NFE + W8A8 + 448x256 草稿 + 緊湊 VAE 分塊 | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | 快速路徑：上一列 + 全部開關 + 純音訊去噪步（快取已暖） | 113.30, 113.24, 113.22 s | 112.82, 113.02, 113.12 s | 6.1 GB |
+ | 快速路徑，冷啟動的第一次執行（一次性建立 AdaLN 與 VAE 參數快取） | 約 118.3 s（3.74x） | 約 118.3 s（3.75x） | 6.1 GB |
++| 原始設定，不開剖析的檢查，n=1 | 429.17 s | | |
++| 快速路徑，不開剖析的檢查，n=1 | 114.36 s（3.75x） | | |
+ | 與快速路徑交錯執行的原始設定（對照組） | 445.65, 443.10, 442.94 s | 448.13, 443.13, 443.90 s | 7.9-8.5 GB |
+ 
+ 加速倍數比較的是快速路徑與在同一工作階段中交錯執行的原始設定：每個提示詞 n = 3，摘要中列出中位數。
+@@ -102,12 +105,16 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 所以同一預設組合之後的每次執行都是快取已暖的狀態，就像上面的耗時。
+ `--forward-profile-json FILE` 會寫出圖表所用的階段剖析資料。
+ 
++**更快的預設組合。** 再加上 `--dit-cache-mb 6144`，並把 `--video-vae-w8a8 all` 換成 `--video-vae-w8a8 fused`，狐狸提示詞約
++104 秒（開剖析 104.14 s，約 4.25x；不開剖析 104.84 s 與 106.49 s，約 4.06x），峰值記憶體約 10 GB，而非 6.1 GB。
++這是 n = 1，不屬於 n = 3 的加速倍數。
++
+ ## 開關
+ 
+ ![狐狸提示詞上逐一開關的 A/B](img/perf-switches.svg)
+ 
+ 前五列各自是單一開關對比先前的快速路徑（144.67 s，狐狸，各執行一次）。五個一起開啟時降到 110.64 s，比各自效果
+-的總和再多省 5.5 s。只載入解碼器那一列是對比五個一起開啟的結果，兩列音訊則對比它前一次執行，都在第二個工作階段量測。
++的總和再多省 5.5 s。只載入解碼器那一列是對比五個一起開啟的結果，兩列音訊則對比它前一次執行，都在第二個工作階段量測。最後兩列對比快速路徑，各執行一次，在第三個工作階段量測。
+ 
+ | 參數 | 作用 | 狐狸總耗時 | 輸出 |
+ |---|---|---:|---|
+@@ -119,6 +126,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--video-vae-decoder-only --video-vae-param-cache DIR` | 載入影片 VAE 時不載入編碼器（解碼用不到），並原樣儲存／重新載入解碼器已載入的參數（已轉型、channels-last） | -2.8 s | md5 相同 |
+ | `--audio-extra-steps 1 --audio-extra-context none` | 額外一次純音訊去噪前向，不含影片列 | +5.0 s | 新的音訊（見下方） |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同一次前向，但以草稿影片列作為上下文 | 約 +15 s | 新的音訊（見下方） |
++| `--dit-cache-mb 6144`（更快的預設組合） | 在 DiT 前向期間保留最多 6,144 MB 的 MLX 緩衝快取，中間結果重複利用而不重新配置 | -4.1 s；峰值約 9.8 GB | md5 相同 |
++| 以 `--video-vae-w8a8 fused` 取代 `all`（更快的預設組合） | 同 `all`，再把 norm、bias、殘差與 Q/K norm + rotary 融合在 int8 矩陣乘法前後 | -3.1 s | 原始影格 PSNR 51.9 dB（相對 bf16）；WAV 相同 |
+ 
+ 「md5 相同」指在相同 seed 下，MP4 與 WAV 檔案的 md5 與不開該開關時相同。
+ 
+@@ -183,10 +192,11 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+ - **一台裝置、計時只用一個 seed、兩個提示詞。** 逐一開關的 A/B 每個開關只執行一次。加速倍數為每個提示詞
+   n = 3。品質也在第二個 seed 上檢查過。其他 Mac、解析度與長度的結果會不同。
+ - **快取已暖。** 快速路徑的耗時中，AdaLN 與 VAE 參數快取都已暖。同一預設組合的第一次執行會一次性建立快取：約多 5.1 秒，總計約 118.3 秒，即 3.74x（狐狸）與 3.75x（語音）。快取鍵與提示詞無關。
+-- **開啟剖析的計時。** 兩邊都開著剖析器執行。不開剖析時，絕對時間可能略快或略慢。
++- **開啟剖析的計時。** 加速倍數的兩邊都開著剖析器執行，與正式使用的工具一致。不開剖析的檢查（n = 1，狐狸）中，原始設定
++  對照組 429.17 s（比開剖析少約 14 s），快速路徑 114.36 s（多約 1 s），即 3.75x。
+ - **模型評分每個 seed 只有 n = 1。** 音訊評分來自兩個 seed 各一段語音影片。狐狸的音訊會因純音訊去噪步而改變特性。pDMD 是
+   與 Turbo-v4 不同的蒸餾模型，所以影片的差異在構圖，而不只是細節。
+-- **對照組用同一個引擎版本。** 對照組在本分支的引擎上執行、新開關關閉，而不是在已發布的上游引擎上。
++- **對照組不受引擎版本影響。** 在已發布的引擎（正式程式碼，沒有任何新開關）上重跑，對照組耗時 441.70 s，輸出與加速倍數的對照組 md5 相同。
+ - **影片品質沒有單一數字。** 以肉眼與量測比較來評判：快速路徑是不同的取樣器，影格本來就與原始設定不同，對它們算保真度分數，量到的是這個差異而不是品質。
+ - **不是預設值。** 每個開關都需要主動開啟。原始路徑及其輸出不變。
+ 

@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:26:43 +0800
+Subject: [PATCH 38/46] docs: MODIFICATIONS.md generator; NOTICE and READMEs
+ point to it
+
+scripts/make_modifications.py lists every file changed relative to the
+upstream merge-base (git diff --name-status -M), as the Apache-2.0 4(b)
+notice for the whole fork; --check reports drift.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ NOTICE                        |  3 +-
+ README.md                     |  4 +-
+ README.zh-CN.md               |  4 +-
+ README.zh-TW.md               |  4 +-
+ scripts/make_modifications.py | 85 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 93 insertions(+), 7 deletions(-)
+ create mode 100644 scripts/make_modifications.py
+
+diff --git a/NOTICE b/NOTICE
+index 5bb9d48..f4e6138 100644
+--- a/NOTICE
++++ b/NOTICE
+@@ -6,7 +6,8 @@ minimax-h3-mac (fork)
+ This repository is a fork of https://github.com/Argus-AiTeam/minimax-h3-mac, an MLX runtime for running MiniMax-H3
+ on Apple Silicon Macs. The upstream code is by Argus-AiTeam and its contributors and builds on the MiniMax-H3 MLX
+ port by PipeNetwork (https://github.com/PipeNetwork/minimax-h3-mlx). This fork adds changes for Apple M6 Macs
+-with 24 GB of memory; the git history records which files were modified and how.
++with 24 GB of memory. MODIFICATIONS.md lists every file this fork added, modified or deleted relative to
++upstream; the git history records each change in detail.
+ 
+ Code
+ ----
+diff --git a/README.md b/README.md
+index 32ec0c9..b46558c 100644
+--- a/README.md
++++ b/README.md
+@@ -510,8 +510,8 @@ Powered by MiniMax H3.
+ 
+ # License
+ 
+-- **Code:** Apache-2.0, see [LICENSE](LICENSE). The upstream code is by Argus-AiTeam and its contributors; files
+-  changed in this fork carry that in their git history.
++- **Code:** Apache-2.0, see [LICENSE](LICENSE). The upstream code is by Argus-AiTeam and its contributors; every file
++  this fork added, modified or deleted is listed in [MODIFICATIONS.md](MODIFICATIONS.md).
+ - **Model weights:** this repository contains no weights; every link points to the official source. MiniMax-H3 is under the
+   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and so are its
+   "Model Derivatives" as that licence defines them (such as the INT8 DiT, the Turbo and pDMD LoRAs and the W8A8 store
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 0dab89e..6068d35 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -510,8 +510,8 @@ Powered by MiniMax H3.
+ 
+ # 许可证
+ 
+-- **代码：** Apache-2.0，见 [LICENSE](LICENSE)。上游代码由 Argus-AiTeam 及其贡献者编写；本 fork 改动过的文件，
+-  其改动记录在 git 历史中。
++- **代码：** Apache-2.0，见 [LICENSE](LICENSE)。上游代码由 Argus-AiTeam 及其贡献者编写；本 fork 新增、修改或删除的
++  每个文件都列在 [MODIFICATIONS.md](MODIFICATIONS.md) 中。
+ - **模型权重：** 本仓库不包含任何权重，所有链接都指向官方来源。MiniMax-H3 受 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)
+   约束；该许可证所定义的“Model Derivatives”（例如 INT8 DiT、Turbo 与 pDMD LoRA、你自己构建的 W8A8 权重目录）同样
+   受其约束，并另受各自的许可证约束（例如 pDMD LoRA 标注为 Apache-2.0）。该许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index b9ca5ab..9c467f5 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -511,8 +511,8 @@ Powered by MiniMax H3.
+ 
+ # 授權
+ 
+-- **程式碼：** Apache-2.0，見 [LICENSE](LICENSE)。上游程式碼由 Argus-AiTeam 及其貢獻者撰寫；這個 fork 修改過的檔案，
+-  修改紀錄都在 git 歷史中。
++- **程式碼：** Apache-2.0，見 [LICENSE](LICENSE)。上游程式碼由 Argus-AiTeam 及其貢獻者撰寫；這個 fork 新增、修改或刪除的
++  每個檔案都列在 [MODIFICATIONS.md](MODIFICATIONS.md)。
+ - **模型權重：** 本儲存庫不包含任何權重；每個連結都指向官方來源。MiniMax-H3 適用
+   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)；該授權所定義的
+   「Model Derivatives」（例如 INT8 DiT、Turbo 與 pDMD LoRA、你自行建構的 W8A8 權重檔）也同樣適用，並另受其自身授權
+diff --git a/scripts/make_modifications.py b/scripts/make_modifications.py
+new file mode 100644
+index 0000000..7f0cdb8
+--- /dev/null
++++ b/scripts/make_modifications.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++"""Write MODIFICATIONS.md: every file this fork added, changed, renamed or deleted relative to upstream.
++
++    python scripts/make_modifications.py                    # against the merge-base with upstream/main
++    python scripts/make_modifications.py --upstream REF     # another upstream ref
++    python scripts/make_modifications.py --check            # exit 1 if MODIFICATIONS.md is out of date
++
++The list is `git diff --name-status -M <merge-base> HEAD`, so commit your changes before running it. Apache-2.0
++section 4(b) asks that modified files carry a notice that they were changed; this file is that notice for the
++whole fork, and NOTICE points to it.
++"""
++
++from __future__ import annotations
++
++import argparse
++import subprocess
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++OUT = ROOT / "MODIFICATIONS.md"
++UPSTREAM_URL = "https://github.com/Argus-AiTeam/minimax-h3-mac"
++STATUS = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed", "C": "copied", "T": "type changed"}
++
++
++def git(*args: str) -> str:
++    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout
++
++
++def render(upstream: str) -> str:
++    base = git("merge-base", "HEAD", upstream).strip()
++    rows = []
++    for line in git("diff", "--name-status", "-M", base, "HEAD").splitlines():
++        parts = line.split("\t")
++        code = parts[0][0]
++        if code == "R" or code == "C":
++            rows.append((parts[2], STATUS[code], f"from `{parts[1]}`"))
++        else:
++            rows.append((parts[1], STATUS.get(code, code), ""))
++    if not any(r[0] == OUT.name for r in rows):
++        rows.append((OUT.name, "added", "this file"))
++    rows.sort()
++    counts = {}
++    for _, s, _ in rows:
++        counts[s] = counts.get(s, 0) + 1
++    summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
++    lines = [
++        "# Modifications",
++        "",
++        f"This repository is a fork of [Argus-AiTeam/minimax-h3-mac]({UPSTREAM_URL}) (Apache-2.0). The table lists every",
++        f"file this fork added, modified, renamed or deleted relative to upstream commit `{base[:12]}`, the point where",
++        f"this branch and upstream last met ({summary}). The git history records each change in detail.",
++        "",
++        "Generated by `python scripts/make_modifications.py`; regenerate it after every merge.",
++        "",
++        "| File | Change | Note |",
++        "|---|---|---|",
++    ]
++    lines += [f"| `{p}` | {s} | {n} |" for p, s, n in rows]
++    return "\n".join(lines) + "\n"
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--upstream", default="upstream/main", help="upstream ref (default: upstream/main)")
++    ap.add_argument("--check", action="store_true", help="exit 1 if MODIFICATIONS.md is out of date")
++    args = ap.parse_args()
++    text = render(args.upstream)
++    old = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
++    if args.check:
++        if old != text:
++            print("MODIFICATIONS.md is out of date", file=sys.stderr)
++            return 1
++        print("MODIFICATIONS.md up to date")
++        return 0
++    if old != text:
++        OUT.write_text(text, encoding="utf-8")
++        print(f"wrote {OUT.name}")
++    else:
++        print(f"{OUT.name} already up to date")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())

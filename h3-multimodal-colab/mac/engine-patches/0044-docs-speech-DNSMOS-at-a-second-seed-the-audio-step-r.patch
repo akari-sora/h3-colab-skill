@@ -1,0 +1,554 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:58:42 +0800
+Subject: [PATCH 44/46] docs: speech DNSMOS at a second seed; the audio step
+ reaches the stock level
+
+Seed 44 (SIG / BAK / OVRL at -23 LUFS): fast path 3.55 / 3.26 / 2.84, stock
+3.38 / 3.49 / 2.85, two steps without the audio step 2.76 / 3.47 / 2.36; fast
+path WER 0, SyncNet offset -1. The audio claim now reads: brings two-step speech
+up to the stock level (on par at seed 44, above at seed 43). Audio tables show
+both seeds; the audio chart gets one row per seed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                    |   7 ++-
+ README.zh-CN.md              |   5 +-
+ README.zh-TW.md              |   5 +-
+ docs/data/m6-fast-path.json  |  48 ++++++++++++---
+ docs/img/perf-audio.svg      | 113 ++++++++++++++++++++---------------
+ docs/performance.en.md       |  34 +++++++----
+ docs/performance.zh-CN.md    |  28 +++++----
+ docs/performance.zh-TW.md    |  28 +++++----
+ scripts/make_perf_figures.py |  52 +++++++++++-----
+ 9 files changed, 204 insertions(+), 116 deletions(-)
+
+diff --git a/README.md b/README.md
+index 3b3e038..b836627 100644
+--- a/README.md
++++ b/README.md
+@@ -25,9 +25,10 @@ What makes it fast. Every item is a command-line switch and off by default:
+ 
+ - **Two-step pDMD sampling** instead of the 4-step Turbo-v4 LoRA. The first forward runs on a 448x256 draft canvas
+   and is upsampled. The DiT uses W8A8 weights (int8 weights and activations, Hadamard-rotated).
+-- **One extra audio-only step** (`--audio-extra-steps 1 --audio-extra-context none`, about 5 s). It closes the
+-  audio gap of two-step sampling: speech DNSMOS SIG goes from 2.58 to 3.55, against 3.30 for the stock 4-step
+-  output, and lip sync by SyncNet is unchanged.
++- **One extra audio-only step** (`--audio-extra-steps 1 --audio-extra-context none`, about 5 s). It brings
++  two-step speech up to the stock level (on par at seed 44, above at seed 43): speech DNSMOS OVRL 2.84 against 2.85
++  for stock at seed 44 and 3.10 against 2.62 at seed 43, up from 2.36 / 2.33 without the step. Lip sync by SyncNet is
++  unchanged.
+ - **Bit-identical speedups**, whose output is md5-identical: a faster text-encoder stream, an AdaLN disk cache, five
+   LoRA-aware fused Metal kernels, W8A8 next-block prefetch, and a decoder-only VAE load with a parameter cache.
+ - **An int8 video VAE decoder** (`--video-vae-w8a8 all`): -8.1 s, PSNR 41.3 dB against bf16.
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 725f9e0..8c7d375 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -24,8 +24,9 @@
+ 
+ - **两步 pDMD 采样**，取代 4 步的 Turbo-v4 LoRA。第一次前向在 448x256 的草稿画布上运行，再上采样。
+   DiT 使用 W8A8 权重（int8 权重与激活，经 Hadamard 旋转）。
+-- **额外一步仅音频的去噪前向**（`--audio-extra-steps 1 --audio-extra-context none`，约 5 秒）。它补上两步采样的
+-  音频差距：语音的 DNSMOS SIG 从 2.58 提高到 3.55，原版 4 步输出为 3.30；SyncNet 测得的口型同步不变。
++- **额外一步仅音频的去噪前向**（`--audio-extra-steps 1 --audio-extra-context none`，约 5 秒）。它让两步采样的
++  语音达到原版水平（种子 44 时持平，种子 43 时更高）：语音 DNSMOS OVRL 在种子 44 为 2.84，原版 2.85；在种子 43 为
++  3.10，原版 2.62；不加这一步时是 2.36 / 2.33。SyncNet 测得的口型同步不变。
+ - **逐位一致的加速**，输出 md5 相同：更快的文本编码器流式加载、AdaLN 磁盘缓存、五个感知 LoRA 的融合 Metal 内核、
+   W8A8 下一个 block 预取，以及只加载 VAE 解码器并配合参数缓存。
+ - **int8 视频 VAE 解码器**（`--video-vae-w8a8 all`）：-8.1 秒，相对 bf16 的 PSNR 为 41.3 dB。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index b0ec25a..6c86453 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -25,8 +25,9 @@
+ 
+ - **兩步 pDMD 取樣**，取代 4 步的 Turbo-v4 LoRA。第一次前向在 448x256 的草稿畫布上執行，再上取樣。DiT 使用
+   W8A8 權重（int8 權重與 int8 激活，經 Hadamard 旋轉）。
+-- **額外一步純音訊去噪**（`--audio-extra-steps 1 --audio-extra-context none`，約 5 秒）。它補回兩步取樣的音訊落差：
+-  語音 DNSMOS SIG 從 2.58 升到 3.55，原始 4 步輸出為 3.30；SyncNet 量測的唇形同步不變。
++- **額外一步純音訊去噪**（`--audio-extra-steps 1 --audio-extra-context none`，約 5 秒）。它讓兩步取樣的語音達到原始設定的水準
++  （seed 44 時持平，seed 43 時更高）：語音 DNSMOS OVRL 在 seed 44 為 2.84，原始設定 2.85；在 seed 43 為 3.10，原始設定
++  2.62；不加這一步時是 2.36 / 2.33。SyncNet 量測的唇形同步不變。
+ - **位元完全相同的加速**，輸出 md5 相同：更快的文字編碼器串流、AdaLN 磁碟快取、五個支援 LoRA 的融合 Metal 核心、
+   W8A8 下一個 block 預取，以及只載入解碼器並使用參數快取的 VAE。
+ - **int8 影片 VAE 解碼器**（`--video-vae-w8a8 all`）：-8.1 s，相對 bf16 的 PSNR 為 41.3 dB。
+diff --git a/docs/data/m6-fast-path.json b/docs/data/m6-fast-path.json
+index 4e02194..dbac0ba 100644
+--- a/docs/data/m6-fast-path.json
++++ b/docs/data/m6-fast-path.json
+@@ -228,8 +228,7 @@
+   },
+   "audio_quality": {
+     "prompt": "speech",
+-    "seed": 43,
+-    "n": 1,
++    "n": "1 per configuration and seed",
+     "method": "DNSMOS P.835 (SIG speech, BAK background, OVRL overall; 1-5, a model score, not a human MOS) at -23 LUFS; Whisper WER against the intended line; SyncNet LSE-D (lower is better) and LSE-C (higher is better).",
+     "rows": [
+       {
+@@ -239,7 +238,8 @@
+         "ovrl": 2.62,
+         "lse_d": 9.3,
+         "lse_c": 3.87,
+-        "offset": -1
++        "offset": -1,
++        "seed": 43
+       },
+       {
+         "id": "earlier",
+@@ -248,7 +248,8 @@
+         "ovrl": 2.33,
+         "lse_d": 9.76,
+         "lse_c": 3.83,
+-        "offset": -1
++        "offset": -1,
++        "seed": 43
+       },
+       {
+         "id": "final",
+@@ -258,7 +259,8 @@
+         "lse_d": 8.97,
+         "lse_c": 4.64,
+         "offset": -1,
+-        "wer": 0.0
++        "wer": 0.0,
++        "seed": 43
+       },
+       {
+         "id": "alt",
+@@ -269,9 +271,41 @@
+         "lse_c": 4.46,
+         "offset": -1,
+         "wer": 0.0,
+-        "extra_cost_s": 15
++        "extra_cost_s": 15,
++        "seed": 43
++      },
++      {
++        "id": "stock",
++        "seed": 44,
++        "label": "Stock (4 steps)",
++        "sig": 3.38,
++        "bak": 3.49,
++        "ovrl": 2.85
++      },
++      {
++        "id": "earlier",
++        "seed": 44,
++        "label": "Earlier fast path (2 steps)",
++        "sig": 2.76,
++        "bak": 3.47,
++        "ovrl": 2.36
++      },
++      {
++        "id": "final",
++        "seed": 44,
++        "label": "Fast path + audio step, no video rows",
++        "sig": 3.55,
++        "bak": 3.26,
++        "ovrl": 2.84,
++        "wer": 0.0,
++        "offset": -1
+       }
+-    ]
++    ],
++    "seeds": [
++      43,
++      44
++    ],
++    "claim": "The extra audio step brings two-step speech up to the stock level (on par at seed 44, above at seed 43)."
+   },
+   "video_quality": {
+     "vae_w8a8_psnr_db": 41.3,
+diff --git a/docs/img/perf-audio.svg b/docs/img/perf-audio.svg
+index 9755d0b..a3dc195 100644
+--- a/docs/img/perf-audio.svg
++++ b/docs/img/perf-audio.svg
+@@ -1,56 +1,71 @@
+-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="356" viewBox="0 0 900 356" role="img" aria-labelledby="t d">
+-<title id="t">DNSMOS speech quality: stock vs fast path, speech prompt</title>
+-<desc id="d">Stock (4 steps): SIG 3.30, OVRL 2.62; Earlier fast path (2 steps): SIG 2.58, OVRL 2.33; Fast path + audio step, no video rows: SIG 3.55, OVRL 3.10; Audio step with draft video rows: SIG 3.38, OVRL 2.89</desc>
++<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440" role="img" aria-labelledby="t d">
++<title id="t">DNSMOS speech quality: stock vs fast path, speech prompt, two seeds</title>
++<desc id="d">Stock (4 steps), seed 43: SIG 3.30, OVRL 2.62; Earlier fast path (2 steps), seed 43: SIG 2.58, OVRL 2.33; Fast path + audio step, no video rows, seed 43: SIG 3.55, OVRL 3.10; Audio step with draft video rows, seed 43: SIG 3.38, OVRL 2.89; Stock (4 steps), seed 44: SIG 3.38, OVRL 2.85; Earlier fast path (2 steps), seed 44: SIG 2.76, OVRL 2.36; Fast path + audio step, no video rows, seed 44: SIG 3.55, OVRL 2.84</desc>
+ <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#191919}.s{fill:#666666;font-size:12px}.l{font-size:13px}.v{font-size:12px}.h{font-size:13px;font-weight:600}.in{font-size:12px;fill:#ffffff}.t{font-size:18px;font-weight:600}.g{font-size:12px;font-weight:600;fill:#666666}</style>
+-<rect width="900" height="356" rx="10" fill="#ffffff"/>
+-<text x="24.0" y="34.0" class="t">Speech quality: the audio step closes the gap</text>
+-<text x="24.0" y="56.0" class="s">Speech prompt, seed 43, one run each. DNSMOS P.835 at -23 LUFS: a model score on a 1-5 scale, not a human MOS.</text>
++<rect width="900" height="440" rx="10" fill="#ffffff"/>
++<text x="400.0" y="400.0" class="s" text-anchor="middle">1.0</text>
++<line x1="448.8" y1="124.0" x2="448.8" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="448.8" y="400.0" class="s" text-anchor="middle">1.5</text>
++<line x1="497.5" y1="124.0" x2="497.5" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="497.5" y="400.0" class="s" text-anchor="middle">2.0</text>
++<line x1="546.2" y1="124.0" x2="546.2" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="546.2" y="400.0" class="s" text-anchor="middle">2.5</text>
++<line x1="595.0" y1="124.0" x2="595.0" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="595.0" y="400.0" class="s" text-anchor="middle">3.0</text>
++<line x1="643.8" y1="124.0" x2="643.8" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="643.8" y="400.0" class="s" text-anchor="middle">3.5</text>
++<line x1="692.5" y1="124.0" x2="692.5" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="692.5" y="400.0" class="s" text-anchor="middle">4.0</text>
++<line x1="741.2" y1="124.0" x2="741.2" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="741.2" y="400.0" class="s" text-anchor="middle">4.5</text>
++<line x1="790.0" y1="124.0" x2="790.0" y2="384.0" stroke="#e7e7e7" stroke-width="1"/>
++<text x="790.0" y="400.0" class="s" text-anchor="middle">5.0</text>
++<line x1="400.0" y1="124.0" x2="400.0" y2="384.0" stroke="#c2c2c2" stroke-width="1"/>
++<text x="24.0" y="34.0" class="t">Speech quality: the audio step brings two-step speech up to stock</text>
++<text x="24.0" y="56.0" class="s">Speech prompt, seeds 43 and 44, one run each. DNSMOS P.835 at -23 LUFS: a model score on a 1-5 scale, not a human MOS.</text>
+ <circle cx="30.0" cy="96.0" r="6" fill="#257de0"/>
+ <text x="42.0" y="100.0" class="s">SIG (speech signal)</text>
+ <circle cx="184.7" cy="96.0" r="6" fill="#f47230"/>
+ <text x="196.7" y="100.0" class="s">OVRL (overall)</text>
+-<text x="330.0" y="300.0" class="s" text-anchor="middle">1.0</text>
+-<line x1="383.8" y1="124.0" x2="383.8" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="383.8" y="300.0" class="s" text-anchor="middle">1.5</text>
+-<line x1="437.5" y1="124.0" x2="437.5" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="437.5" y="300.0" class="s" text-anchor="middle">2.0</text>
+-<line x1="491.2" y1="124.0" x2="491.2" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="491.2" y="300.0" class="s" text-anchor="middle">2.5</text>
+-<line x1="545.0" y1="124.0" x2="545.0" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="545.0" y="300.0" class="s" text-anchor="middle">3.0</text>
+-<line x1="598.8" y1="124.0" x2="598.8" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="598.8" y="300.0" class="s" text-anchor="middle">3.5</text>
+-<line x1="652.5" y1="124.0" x2="652.5" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="652.5" y="300.0" class="s" text-anchor="middle">4.0</text>
+-<line x1="706.2" y1="124.0" x2="706.2" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="706.2" y="300.0" class="s" text-anchor="middle">4.5</text>
+-<line x1="760.0" y1="124.0" x2="760.0" y2="284.0" stroke="#e7e7e7" stroke-width="1"/>
+-<text x="760.0" y="300.0" class="s" text-anchor="middle">5.0</text>
+-<line x1="330.0" y1="124.0" x2="330.0" y2="284.0" stroke="#c2c2c2" stroke-width="1"/>
++<text x="24.0" y="157.0" class="l">Stock (4 steps)</text>
++<text x="388.0" y="157.0" class="s" text-anchor="end">seed 43</text>
++<text x="388.0" y="185.0" class="s" text-anchor="end">seed 44</text>
++<text x="24.0" y="227.0" class="l">Earlier fast path (2 steps)</text>
++<text x="388.0" y="227.0" class="s" text-anchor="end">seed 43</text>
++<text x="388.0" y="255.0" class="s" text-anchor="end">seed 44</text>
++<text x="24.0" y="297.0" class="l">Fast path + audio step, no video rows</text>
++<text x="388.0" y="297.0" class="s" text-anchor="end">seed 43</text>
++<text x="388.0" y="325.0" class="s" text-anchor="end">seed 44</text>
++<text x="24.0" y="367.0" class="l">Audio step with draft video rows</text>
++<text x="388.0" y="367.0" class="s" text-anchor="end">seed 43</text>
+ <text x="876.0" y="116.0" class="h" text-anchor="end">SIG / OVRL</text>
+-<text x="24.0" y="152.0" class="l">Stock (4 steps)</text>
+-<line x1="330.0" y1="148.0" x2="760.0" y2="148.0" stroke="#e7e7e7" stroke-width="1"/>
+-<line x1="504.1" y1="148.0" x2="577.2" y2="148.0" stroke="#c2c2c2" stroke-width="2"/>
+-<circle cx="504.1" cy="148.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+-<circle cx="577.2" cy="148.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+-<text x="876.0" y="152.0" class="v" text-anchor="end">3.30 / 2.62</text>
+-<text x="24.0" y="192.0" class="l">Earlier fast path (2 steps)</text>
+-<line x1="330.0" y1="188.0" x2="760.0" y2="188.0" stroke="#e7e7e7" stroke-width="1"/>
+-<line x1="473.0" y1="188.0" x2="499.9" y2="188.0" stroke="#c2c2c2" stroke-width="2"/>
+-<circle cx="473.0" cy="188.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+-<circle cx="499.9" cy="188.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+-<text x="876.0" y="192.0" class="v" text-anchor="end">2.58 / 2.33</text>
+-<text x="24.0" y="232.0" class="l">Fast path + audio step, no video rows</text>
+-<line x1="330.0" y1="228.0" x2="760.0" y2="228.0" stroke="#e7e7e7" stroke-width="1"/>
+-<line x1="555.8" y1="228.0" x2="604.1" y2="228.0" stroke="#c2c2c2" stroke-width="2"/>
+-<circle cx="555.8" cy="228.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+-<circle cx="604.1" cy="228.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+-<text x="876.0" y="232.0" class="v" text-anchor="end">3.55 / 3.10</text>
+-<text x="24.0" y="272.0" class="l">Audio step with draft video rows</text>
+-<line x1="330.0" y1="268.0" x2="760.0" y2="268.0" stroke="#e7e7e7" stroke-width="1"/>
+-<line x1="533.2" y1="268.0" x2="585.9" y2="268.0" stroke="#c2c2c2" stroke-width="2"/>
+-<circle cx="533.2" cy="268.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+-<circle cx="585.9" cy="268.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+-<text x="876.0" y="272.0" class="v" text-anchor="end">3.38 / 2.89</text>
+-<text x="24.0" y="342.0" class="s">Lip sync (SyncNet LSE-D / LSE-C) and Whisper WER: docs/performance.en.md. Data: docs/data/m6-fast-path.json.</text>
++<line x1="558.0" y1="153.0" x2="624.2" y2="153.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="558.0" cy="153.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="624.2" cy="153.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="157.0" class="v" text-anchor="end">3.30 / 2.62</text>
++<line x1="580.4" y1="181.0" x2="632.0" y2="181.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="580.4" cy="181.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="632.0" cy="181.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="185.0" class="v" text-anchor="end">3.38 / 2.85</text>
++<line x1="529.7" y1="223.0" x2="554.0" y2="223.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="529.7" cy="223.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="554.0" cy="223.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="227.0" class="v" text-anchor="end">2.58 / 2.33</text>
++<line x1="532.6" y1="251.0" x2="571.6" y2="251.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="532.6" cy="251.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="571.6" cy="251.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="255.0" class="v" text-anchor="end">2.76 / 2.36</text>
++<line x1="604.8" y1="293.0" x2="648.6" y2="293.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="604.8" cy="293.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="648.6" cy="293.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="297.0" class="v" text-anchor="end">3.55 / 3.10</text>
++<line x1="579.4" y1="321.0" x2="648.6" y2="321.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="579.4" cy="321.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="648.6" cy="321.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="325.0" class="v" text-anchor="end">3.55 / 2.84</text>
++<line x1="584.3" y1="363.0" x2="632.0" y2="363.0" stroke="#c2c2c2" stroke-width="2"/>
++<circle cx="584.3" cy="363.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
++<circle cx="632.0" cy="363.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
++<text x="876.0" y="367.0" class="v" text-anchor="end">3.38 / 2.89</text>
++<text x="24.0" y="426.0" class="s">BAK, lip sync (SyncNet) and Whisper WER: docs/performance.en.md. Data: docs/data/m6-fast-path.json.</text>
+ </svg>
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 316c17c..158fcca 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -20,7 +20,8 @@ The fast path has three layers:
+ 1. **Two-step pDMD sampling.** The pDMD 2-NFE LoRA replaces the Turbo-v4 LoRA. It needs two DiT forwards instead of
+    four. The first forward runs on a small 448x256 canvas, which is then upsampled to full size. The DiT uses W8A8
+    weights (int8 weights and activations, Hadamard-rotated).
+-2. **An extra audio-only step.** It closes the audio-quality gap of two-step sampling for about 5 s.
++2. **An extra audio-only step.** For about 5 s, it brings two-step speech up to the stock level (on par at seed 44,
++   above at seed 43).
+ 3. **Bit-identical speedups and an int8 VAE decoder.** The speedups produce md5-identical output. The int8 decoder
+    has a PSNR of 41.3 dB against the bf16 decoder.
+ 
+@@ -131,24 +132,31 @@ against all five together, and the two audio rows against the run before them, i
+ 
+ ## Audio quality: why the audio-only step
+ 
+-With two steps, speech lost clarity: DNSMOS SIG fell from 3.30 (stock) to 2.58. A third full forward restores it but
++With two steps, speech lost clarity: DNSMOS SIG fell from 3.30 (stock) to 2.58 at seed 43, and from 3.38 to 2.76 at
++seed 44. A third full forward restores it but
+ streaks the video. Instead, `--audio-extra-steps 1` runs one more denoising forward on the audio rows only (491
+ rows instead of 15,476), between the draft and the full-canvas forward. With `--audio-extra-context none`, no video
+ rows go in, so it costs about 5 s.
+ 
+-![DNSMOS SIG and OVRL, speech prompt](img/perf-audio.svg)
++![DNSMOS SIG and OVRL, speech prompt, seeds 43 and 44](img/perf-audio.svg)
+ 
+-Speech prompt, seed 43, one run each; audio normalised to -23 LUFS for scoring:
++Speech prompt, one run per configuration and seed; audio normalised to -23 LUFS for scoring (BAK was not recorded
++for the seed-43 runs):
+ 
+-| Configuration | DNSMOS SIG | DNSMOS OVRL | Whisper WER | SyncNet LSE-D (lower is better) | SyncNet LSE-C (higher is better) |
+-|---|---:|---:|---:|---:|---:|
+-| Stock (4 steps) | 3.30 | 2.62 | | 9.30 | 3.87 |
+-| Earlier fast path (2 steps) | 2.58 | 2.33 | | 9.76 | 3.83 |
+-| Fast path, audio step without video rows | **3.55** | **3.10** | 0 | 8.97 | 4.64 |
+-| Audio step with draft video rows (about 15 s) | 3.38 | 2.89 | 0 | 9.30 | 4.46 |
++| Seed | Configuration | DNSMOS SIG | DNSMOS BAK | DNSMOS OVRL | Whisper WER | SyncNet LSE-D (lower is better) | SyncNet LSE-C (higher is better) | SyncNet offset |
++|---:|---|---:|---:|---:|---:|---:|---:|---:|
++| 43 | Stock (4 steps) | 3.30 | | 2.62 | | 9.30 | 3.87 | -1 |
++| 43 | Earlier fast path (2 steps, no audio step) | 2.58 | | 2.33 | | 9.76 | 3.83 | -1 |
++| 43 | Fast path, audio step without video rows | **3.55** | | **3.10** | 0 | 8.97 | 4.64 | -1 |
++| 43 | Audio step with draft video rows (about 15 s) | 3.38 | | 2.89 | 0 | 9.30 | 4.46 | -1 |
++| 44 | Stock (4 steps) | 3.38 | 3.49 | 2.85 | | | | |
++| 44 | Earlier fast path (2 steps, no audio step) | 2.76 | 3.47 | 2.36 | | | | |
++| 44 | Fast path, audio step without video rows | **3.55** | 3.26 | **2.84** | 0 | | | -1 |
+ 
+-All four have the same SyncNet offset (-1 frame). SyncNet's own shifted-audio control moves the offset by about 8
+-frames, so lip sync is not worse. WER 0 means Whisper's transcript matches the intended line.
++The extra audio step brings two-step speech up to the stock level: on par at seed 44 (OVRL 2.84 against 2.85, with a
++higher speech signal and a lower background score) and above it at seed 43 (OVRL 3.10 against 2.62). Every clip with a
++SyncNet offset is at -1 frame. SyncNet's own shifted-audio control moves the offset by about 8 frames, so lip sync is
++not worse. WER 0 means Whisper's transcript matches the intended line.
+ 
+ On the fox prompt, which asks for no sound, the audio step changes the ambience to a more tonal, low-frequency
+ sound. It also nudges the joint video latent: against the same run without the step, the video has a PSNR of
+@@ -201,7 +209,7 @@ the speech prompt only.
+   does not depend on the prompt.
+ - **Profiled timing.** Both sides ran with the profiler on. Unprofiled runs may be slightly faster or slower in
+   absolute terms.
+-- **Model scores at n = 1.** The audio scores come from one speech clip at one seed. The fox audio changes
++- **Model scores at n = 1 per seed.** The audio scores come from one speech clip at each of two seeds. The fox audio changes
+   character with the audio step. pDMD is a different distillation from Turbo-v4, so clips differ in composition, not
+   only in detail.
+ - **Same engine build for the control.** The control ran on this branch's engine with the new switches off, not on
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index b047c8d..446efd3 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -18,7 +18,7 @@
+ 
+ 1. **两步 pDMD 采样。** 用 pDMD 2-NFE LoRA 替换 Turbo-v4 LoRA，DiT 前向从四次减到两次。第一次前向在 448x256 的小画布上运行，
+    再上采样到全尺寸。DiT 使用 W8A8 权重（int8 权重与激活，经 Hadamard 旋转）。
+-2. **额外一步仅音频的去噪前向。** 约 5 秒，补上两步采样的音频质量差距。
++2. **额外一步仅音频的去噪前向。** 约 5 秒，让两步采样的语音达到原版水平（种子 44 时持平，种子 43 时更高）。
+ 3. **逐位一致的加速与 int8 VAE 解码器。** 这些加速的输出 md5 相同。int8 解码器相对 bf16 解码器的 PSNR 为 41.3 dB。
+ 
+ | 配置 | 狐狸 | 语音 | 峰值内存 |
+@@ -124,23 +124,27 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 
+ ## 音频质量：为什么要加仅音频的一步
+ 
+-只用两步时，语音变得不清楚：DNSMOS SIG 从 3.30（原版）掉到 2.58。再做一次完整前向能恢复音质，但视频会出现条纹。
++只用两步时，语音变得不清楚：DNSMOS SIG 在种子 43 从 3.30（原版）掉到 2.58，在种子 44 从 3.38 掉到 2.76。再做一次完整前向能恢复音质，但视频会出现条纹。
+ 因此 `--audio-extra-steps 1` 在草稿前向与全画布前向之间，只对音频行（491 行，而不是 15,476 行）多做一次去噪前向。
+ 配合 `--audio-extra-context none` 时不放入任何视频行，所以只多花约 5 秒。
+ 
+ ![DNSMOS SIG 与 OVRL，语音提示词](img/perf-audio.svg)
+ 
+-语音提示词，种子 43，每项一次运行；评分前音频统一归一化到 -23 LUFS：
++语音提示词，每个配置在每个种子下各运行一次；评分前音频统一归一化到 -23 LUFS（种子 43 的运行没有记录 BAK）：
+ 
+-| 配置 | DNSMOS SIG | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） |
+-|---|---:|---:|---:|---:|---:|
+-| 原版（4 步） | 3.30 | 2.62 | | 9.30 | 3.87 |
+-| 早期快速路径（2 步） | 2.58 | 2.33 | | 9.76 | 3.83 |
+-| 快速路径，不带视频行的音频步 | **3.55** | **3.10** | 0 | 8.97 | 4.64 |
+-| 带草稿视频行的音频步（约 15 秒） | 3.38 | 2.89 | 0 | 9.30 | 4.46 |
++| 种子 | 配置 | DNSMOS SIG | DNSMOS BAK | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） | SyncNet 偏移 |
++|---:|---|---:|---:|---:|---:|---:|---:|---:|
++| 43 | 原版（4 步） | 3.30 | | 2.62 | | 9.30 | 3.87 | -1 |
++| 43 | 早期快速路径（2 步，无音频步） | 2.58 | | 2.33 | | 9.76 | 3.83 | -1 |
++| 43 | 快速路径，不带视频行的音频步 | **3.55** | | **3.10** | 0 | 8.97 | 4.64 | -1 |
++| 43 | 带草稿视频行的音频步（约 15 秒） | 3.38 | | 2.89 | 0 | 9.30 | 4.46 | -1 |
++| 44 | 原版（4 步） | 3.38 | 3.49 | 2.85 | | | | |
++| 44 | 早期快速路径（2 步，无音频步） | 2.76 | 3.47 | 2.36 | | | | |
++| 44 | 快速路径，不带视频行的音频步 | **3.55** | 3.26 | **2.84** | 0 | | | -1 |
+ 
+-四者的 SyncNet 偏移相同（-1 帧）。SyncNet 自带的音频错位对照会让偏移移动约 8 帧，所以口型同步没有变差。
+-WER 0 表示 Whisper 的转写与预定台词一致。
++额外的音频步让两步采样的语音达到原版水平：种子 44 时持平（OVRL 2.84 对 2.85，语音信号分更高、背景分更低），
++种子 43 时更高（OVRL 3.10 对 2.62）。有 SyncNet 偏移数据的片段都是 -1 帧。SyncNet 自带的音频错位对照会让偏移
++移动约 8 帧，所以口型同步没有变差。WER 0 表示 Whisper 的转写与预定台词一致。
+ 
+ 狐狸提示词没有要求声音，加入音频步后，环境音变得更有音调、更偏低频。它也会轻微改变联合的视频潜变量：与不加这一步的
+ 同一次运行相比，视频 PSNR 为 28.8 dB，肉眼看构图相同。
+@@ -179,7 +183,7 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+   n = 3。质量也在第二个种子上检查过。其他 Mac、分辨率和时长的结果会不同。
+ - **缓存命中。** 快速路径的计时中，AdaLN 缓存和 VAE 参数缓存都已命中。同一预设的第一次运行会一次性构建缓存：约多 5.1 秒，总计约 118.3 秒，即 3.74x（狐狸）和 3.75x（语音）。缓存键与提示词无关。
+ - **带剖析的计时。** 两边都开启了剖析器。不开剖析时，绝对时间可能略快或略慢。
+-- **n = 1 的模型评分。** 音频评分来自一个种子下的一段语音。加入音频步后，狐狸的音频特征会改变。pDMD 与 Turbo-v4
++- **每个种子 n = 1 的模型评分。** 音频评分来自两个种子下各一段语音。加入音频步后，狐狸的音频特征会改变。pDMD 与 Turbo-v4
+   是不同的蒸馏，所以视频不仅细节不同，构图也不同。
+ - **对照使用同一个引擎版本。** 对照在本分支的引擎上运行、新开关关闭，而不是在已发布的上游引擎上。
+ - **视频质量没有单一数字。** 通过肉眼和测量对比来评判：快速路径是不同的采样器，帧本来就与原版不同，对它们计算保真度分数，测到的是这种差异而不是质量。
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 349db28..163b0f3 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -17,7 +17,7 @@
+ 
+ 1. **兩步 pDMD 取樣。** 以 pDMD 2-NFE LoRA 取代 Turbo-v4 LoRA，DiT 前向從四次減為兩次。第一次前向在
+    448x256 的小畫布上執行，再上取樣到完整尺寸。DiT 使用 W8A8 權重（int8 權重與 int8 激活，經 Hadamard 旋轉）。
+-2. **額外一步純音訊去噪。** 約 5 秒的代價，補回兩步取樣在音訊品質上的落差。
++2. **額外一步純音訊去噪。** 約 5 秒的代價，讓兩步取樣的語音達到原始設定的水準（seed 44 時持平，seed 43 時更高）。
+ 3. **位元完全相同的加速，以及 int8 VAE 解碼器。** 這些加速的輸出 md5 相同。int8 解碼器相對 bf16 解碼器的
+    PSNR 為 41.3 dB。
+ 
+@@ -124,23 +124,27 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 
+ ## 音訊品質：為什麼要純音訊去噪步
+ 
+-只用兩步時，語音變得不清楚：DNSMOS SIG 從 3.30（原始設定）降到 2.58。第三次完整前向可以補回來，但會讓影片出現
++只用兩步時，語音變得不清楚：DNSMOS SIG 在 seed 43 從 3.30（原始設定）降到 2.58，在 seed 44 從 3.38 降到 2.76。第三次完整前向可以補回來，但會讓影片出現
+ 條紋。因此改用 `--audio-extra-steps 1`：在草稿前向與全畫布前向之間，只對音訊列多做一次去噪前向（491 列，而非
+ 15,476 列）。搭配 `--audio-extra-context none` 時不放入任何影片列，所以代價約 5 秒。
+ 
+ ![語音提示詞的 DNSMOS SIG 與 OVRL](img/perf-audio.svg)
+ 
+-語音提示詞、seed 43、各執行一次；評分前將音訊正規化到 -23 LUFS：
++語音提示詞，每個設定在每個 seed 各執行一次；評分前將音訊正規化到 -23 LUFS（seed 43 的執行沒有記錄 BAK）：
+ 
+-| 設定 | DNSMOS SIG | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） |
+-|---|---:|---:|---:|---:|---:|
+-| 原始設定（4 步） | 3.30 | 2.62 | | 9.30 | 3.87 |
+-| 先前的快速路徑（2 步） | 2.58 | 2.33 | | 9.76 | 3.83 |
+-| 快速路徑，純音訊去噪步不含影片列 | **3.55** | **3.10** | 0 | 8.97 | 4.64 |
+-| 純音訊去噪步含草稿影片列（約 15 s） | 3.38 | 2.89 | 0 | 9.30 | 4.46 |
++| Seed | 設定 | DNSMOS SIG | DNSMOS BAK | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） | SyncNet 偏移 |
++|---:|---|---:|---:|---:|---:|---:|---:|---:|
++| 43 | 原始設定（4 步） | 3.30 | | 2.62 | | 9.30 | 3.87 | -1 |
++| 43 | 先前的快速路徑（2 步，無純音訊去噪步） | 2.58 | | 2.33 | | 9.76 | 3.83 | -1 |
++| 43 | 快速路徑，純音訊去噪步不含影片列 | **3.55** | | **3.10** | 0 | 8.97 | 4.64 | -1 |
++| 43 | 純音訊去噪步含草稿影片列（約 15 s） | 3.38 | | 2.89 | 0 | 9.30 | 4.46 | -1 |
++| 44 | 原始設定（4 步） | 3.38 | 3.49 | 2.85 | | | | |
++| 44 | 先前的快速路徑（2 步，無純音訊去噪步） | 2.76 | 3.47 | 2.36 | | | | |
++| 44 | 快速路徑，純音訊去噪步不含影片列 | **3.55** | 3.26 | **2.84** | 0 | | | -1 |
+ 
+-四者的 SyncNet 偏移相同（-1 影格）。SyncNet 自身的音訊位移對照會讓偏移移動約 8 影格，所以唇形同步沒有變差。
+-WER 0 表示 Whisper 的轉寫結果與預定台詞一致。
++額外的純音訊去噪步讓兩步取樣的語音達到原始設定的水準：seed 44 時持平（OVRL 2.84 對 2.85，語音訊號分數較高、
++背景分數較低），seed 43 時更高（OVRL 3.10 對 2.62）。有 SyncNet 偏移數據的影片都是 -1 影格。SyncNet 自身的
++音訊位移對照會讓偏移移動約 8 影格，所以唇形同步沒有變差。WER 0 表示 Whisper 的轉寫結果與預定台詞一致。
+ 
+ 狐狸提示詞沒有要求任何聲音；在這個提示詞上，純音訊去噪步會把環境音變成更有音調、偏低頻的聲音。它也會輕微
+ 影響影音聯合的影片 latent：與同一設定但不加這一步的執行相比，影片 PSNR 為 28.8 dB，肉眼看構圖相同。
+@@ -180,7 +184,7 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+   n = 3。品質也在第二個 seed 上檢查過。其他 Mac、解析度與長度的結果會不同。
+ - **快取已暖。** 快速路徑的耗時中，AdaLN 與 VAE 參數快取都已暖。同一預設組合的第一次執行會一次性建立快取：約多 5.1 秒，總計約 118.3 秒，即 3.74x（狐狸）與 3.75x（語音）。快取鍵與提示詞無關。
+ - **開啟剖析的計時。** 兩邊都開著剖析器執行。不開剖析時，絕對時間可能略快或略慢。
+-- **模型評分只有 n = 1。** 音訊評分來自一個 seed 的一段語音影片。狐狸的音訊會因純音訊去噪步而改變特性。pDMD 是
++- **模型評分每個 seed 只有 n = 1。** 音訊評分來自兩個 seed 各一段語音影片。狐狸的音訊會因純音訊去噪步而改變特性。pDMD 是
+   與 Turbo-v4 不同的蒸餾模型，所以影片的差異在構圖，而不只是細節。
+ - **對照組用同一個引擎版本。** 對照組在本分支的引擎上執行、新開關關閉，而不是在已發布的上游引擎上。
+ - **影片品質沒有單一數字。** 以肉眼與量測比較來評判：快速路徑是不同的取樣器，影格本來就與原始設定不同，對它們算保真度分數，量到的是這個差異而不是品質。
+diff --git a/scripts/make_perf_figures.py b/scripts/make_perf_figures.py
+index 0384554..fa4102f 100644
+--- a/scripts/make_perf_figures.py
++++ b/scripts/make_perf_figures.py
+@@ -392,31 +392,51 @@ def chart_switches(data: dict) -> str:
+ 
+ def chart_audio(data: dict) -> str:
+     aq = data["audio_quality"]
+-    rows = aq["rows"]
+-    row_h = 40
+-    x0, x1 = 330.0, 760.0
++    groups = []  # one group per configuration, one row per seed, in first-seen order
++    for r in aq["rows"]:
++        g = next((g for g in groups if g[0] == r["id"]), None)
++        if g is None:
++            g = (r["id"], r["label"], [])
++            groups.append(g)
++        g[2].append(r)
++    row_h, group_gap = 28, 14
++    x0, x1 = 400.0, 790.0
+     vmin, vmax = 1.0, 5.0
+     top = 132.0
+-    height = int(top + row_h * len(rows) + 64)
+-    desc = "; ".join(f"{r['label']}: SIG {r['sig']:.2f}, OVRL {r['ovrl']:.2f}" for r in rows)
+-    svg = Svg("DNSMOS speech quality: stock vs fast path, speech prompt", desc, height)
++    n_rows = sum(len(g[2]) for g in groups)
++    height = int(top + row_h * n_rows + group_gap * len(groups) + 56)
++    desc = "; ".join(f"{r['label']}, seed {r['seed']}: SIG {r['sig']:.2f}, OVRL {r['ovrl']:.2f}" for r in aq["rows"])
++    svg = Svg("DNSMOS speech quality: stock vs fast path, speech prompt, two seeds", desc, height)
+     header(
+         svg,
+-        "Speech quality: the audio step closes the gap",
++        "Speech quality: the audio step brings two-step speech up to stock",
+         [
+-            "Speech prompt, seed 43, one run each. DNSMOS P.835 at -23 LUFS: a model score on a 1-5 scale, not a human MOS.",
++            "Speech prompt, seeds 43 and 44, one run each. DNSMOS P.835 at -23 LUFS: a model score on a 1-5 scale, not a human MOS.",
+         ],
+     )
+     xs = svg.swatch(24, 100, SLOT[0], "SIG (speech signal)", "circle")
+     svg.swatch(xs, 100, SLOT[1], "OVRL (overall)", "circle")
+-    plot_bottom = top + row_h * len(rows) - 8
+-    svg.axis(x0, x1, top - 8, plot_bottom, vmin, vmax, 0.5, lambda v: f"{v:.1f}")
+-    svg.text(W - 24, top - 16, "SIG / OVRL", "h", "end")
+     sx = lambda v: x0 + (x1 - x0) * (v - vmin) / (vmax - vmin)
+-    for i, r in enumerate(rows):
+-        yc = top + row_h * i + row_h / 2 - 4
+-        svg.text(24, yc + 4, r["label"])
+-        svg.hline(x0, x1, yc, GRID)
++    y = top
++    plot_top = top - 8
++    rows_out = []
++    for gid, glabel, rows in groups:
++        y += group_gap / 2
++        for j, r in enumerate(rows):
++            yc = y + row_h / 2
++            if j == 0:
++                svg.text(24, yc + 4, glabel)
++            svg.text(x0 - 12, yc + 4, f"seed {r['seed']}", "s", "end")
++            rows_out.append((yc, r))
++            y += row_h
++        y += group_gap / 2
++    plot_bottom = y
++    grid = Svg("", "", 10)
++    grid.parts = []
++    grid.axis(x0, x1, plot_top, plot_bottom, vmin, vmax, 0.5, lambda v: f"{v:.1f}")
++    svg.parts[5:5] = grid.parts
++    svg.text(W - 24, top - 16, "SIG / OVRL", "h", "end")
++    for yc, r in rows_out:
+         a, b = sorted([sx(r["sig"]), sx(r["ovrl"])])
+         svg.add(f'<line x1="{a:.1f}" y1="{yc:.1f}" x2="{b:.1f}" y2="{yc:.1f}" stroke="{AXIS}" stroke-width="2"/>')
+         svg.dot(sx(r["ovrl"]), yc, SLOT[1])
+@@ -425,7 +445,7 @@ def chart_audio(data: dict) -> str:
+     svg.text(
+         24,
+         height - 14,
+-        "Lip sync (SyncNet LSE-D / LSE-C) and Whisper WER: docs/performance.en.md. Data: docs/data/m6-fast-path.json.",
++        "BAK, lip sync (SyncNet) and Whisper WER: docs/performance.en.md. Data: docs/data/m6-fast-path.json.",
+         "s",
+     )
+     return svg.done()

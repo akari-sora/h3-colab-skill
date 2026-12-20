@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:33:41 +0800
+Subject: [PATCH 24/46] Add opt-in video decoder stage diagnostics
+
+---
+ minimax_h3_mlx/forward_profile.py             |  2 +-
+ minimax_h3_mlx/generate_cli.py                |  8 ++
+ minimax_h3_mlx/video_vae.py                   | 25 +++++-
+ tests/test_video_vae_stage_profile_offline.py | 79 +++++++++++++++++++
+ 4 files changed, 110 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_video_vae_stage_profile_offline.py
+
+diff --git a/minimax_h3_mlx/forward_profile.py b/minimax_h3_mlx/forward_profile.py
+index 31af16b..a8a17a5 100644
+--- a/minimax_h3_mlx/forward_profile.py
++++ b/minimax_h3_mlx/forward_profile.py
+@@ -25,7 +25,7 @@ _ACTIVE_PROFILER: ContextVar["ForwardPassProfiler | None"] = ContextVar(
+ 
+ # These totals intentionally overlap detailed leaf timings and are excluded from
+ # share denominators while still being reported for denoise/forward timing.
+-OVERLAPPING_CATEGORIES = {"denoise_step_total", "dit_forward_total"}
++OVERLAPPING_CATEGORIES = {"denoise_step_total", "dit_forward_total", "video_vae_stage_diagnostic"}
+ 
+ 
+ def _now_monotonic() -> float:
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 7524da0..62f6f6e 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -439,6 +439,10 @@ def build_parser() -> argparse.ArgumentParser:
+             "load/DiT component/VAE/media timings as JSON"
+         ),
+     )
++    parser.add_argument(
++        "--video-vae-stage-profile", action="store_true",
++        help="diagnostic decoder stage timings; requires --forward-profile-json; synchronizes and is not headline timing",
++    )
+     parser.add_argument(
+         "--dense-dequant-profile",
+         choices=DENSE_DEQUANT_PROFILE_CHOICES,
+@@ -517,6 +521,8 @@ def build_parser() -> argparse.ArgumentParser:
+ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None) -> argparse.Namespace:
+     parser = build_parser()
+     args = parser.parse_args(argv)
++    if args.video_vae_stage_profile and not args.forward_profile_json:
++        parser.error("--video-vae-stage-profile requires --forward-profile-json")
+     env_map = os.environ if env is None else env
+ 
+     if args.checkpoint is None:
+@@ -660,6 +666,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+                       for p in args.ref_image or ()]
+ 
+     profiler = ForwardPassProfiler() if args.forward_profile_json else None
++    if profiler is not None:
++        profiler.video_vae_stage_profile = args.video_vae_stage_profile
+     profile_write_error: str | None = None
+     with active_profiler(profiler):
+         pipe = MiniMaxH3Pipeline.from_pretrained(
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 7ae009f..116f069 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -465,9 +465,28 @@ class ViTDecoder3d(nn.Module):
+         position_ids = mx.concatenate([position_ids, suffix], axis=1)
+         rotary = self.rope(position_ids)
+ 
+-        for block in self.transformer_blocks:
+-            tokens = block(tokens, rotary)
+-            mx.eval(tokens)
++        # Profiling forces extra evaluation boundaries; these numbers are diagnostic only.
++        from .forward_profile import current_profiler
++        profiler = current_profiler()
++        if profiler is None or not getattr(profiler, "video_vae_stage_profile", False):
++            for block in self.transformer_blocks:
++                tokens = block(tokens, rotary)
++                mx.eval(tokens)
++        else:
++            category = "video_vae_stage_diagnostic"
++            metadata = {"diagnostic_only": True, "not_headline_timing": True}
++            profiler.call("video_vae.embed_rotary_setup", category,
++                          lambda: mx.eval(tokens, *rotary), eval_output=False, metadata=metadata)
++            for block in self.transformer_blocks:
++                h = profiler.call("video_vae.norm1", category,
++                                  lambda: block.norm1(tokens.astype(mx.float32)).astype(tokens.dtype), metadata=metadata)
++                h = profiler.call("video_vae.attention", category, lambda: block.attn(h, rotary), metadata=metadata)
++                tokens = profiler.call("video_vae.residual1", category, lambda: tokens + h * block.scale1, metadata=metadata)
++                h = profiler.call("video_vae.norm2", category,
++                                  lambda: block.norm2(tokens.astype(mx.float32)).astype(tokens.dtype), metadata=metadata)
++                h = profiler.call("video_vae.feed_forward", category, lambda: block.ff(h), metadata=metadata)
++                tokens = profiler.call("video_vae.residual2", category, lambda: tokens + h * block.scale2, metadata=metadata)
++                mx.eval(tokens)
+ 
+         tokens = self.proj_out(self.norm_out(tokens))[:, :num_patches, :]
+ 
+diff --git a/tests/test_video_vae_stage_profile_offline.py b/tests/test_video_vae_stage_profile_offline.py
+new file mode 100644
+index 0000000..5ffcdb9
+--- /dev/null
++++ b/tests/test_video_vae_stage_profile_offline.py
+@@ -0,0 +1,79 @@
++"""Exercise the decoder profiling branch without importing MLX or running a model."""
++import ast
++import importlib.util
++import subprocess
++import sys
++import types
++from pathlib import Path
++from types import SimpleNamespace
++
++
++def test_decoder_stage_opt_in_preserves_block_result():
++    tree = ast.parse(Path("minimax_h3_mlx/video_vae.py").read_text())
++    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ViTDecoder3d")
++    method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__call__")
++    branch = next(n for n in method.body if isinstance(n, ast.If) and isinstance(n.test, ast.BoolOp))
++    fn = ast.FunctionDef(name="run", args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=x) for x in ("self", "tokens", "rotary", "profiler", "mx")], kwonlyargs=[], kw_defaults=[], defaults=[]), body=[branch, ast.Return(value=ast.Name(id="tokens", ctx=ast.Load()))], decorator_list=[])
++    module = ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[]))
++    scope = {}; exec(compile(module, "<decoder branch>", "exec"), scope)
++
++    class Value:
++        dtype = "fake"
++        def __init__(self, x): self.x = x
++        def astype(self, dtype): return self
++        def __add__(self, other): return Value(self.x + other.x)
++        def __mul__(self, other): return Value(self.x * other)
++    class Block:
++        scale1, scale2 = 2, 3
++        norm1 = norm2 = staticmethod(lambda x: x)
++        attn = staticmethod(lambda x, rotary: Value(x.x + 1))
++        ff = staticmethod(lambda x: Value(x.x + 2))
++        def __call__(self, x, rotary):
++            x = x + self.attn(self.norm1(x), rotary) * self.scale1
++            return x + self.ff(self.norm2(x)) * self.scale2
++    evals = []; syncs = []
++    mx = types.ModuleType("mlx.core")
++    mx.array = Value; mx.float32 = "float32"
++    mx.eval = lambda *xs: evals.append(tuple(x.x for x in xs))
++    mx.synchronize = lambda: syncs.append(True)
++    package = types.ModuleType("mlx"); package.core = mx
++    old = {name: sys.modules.get(name) for name in ("mlx", "mlx.core")}
++    try:
++        sys.modules.update({"mlx": package, "mlx.core": mx})
++        spec = importlib.util.spec_from_file_location("_fake_vae_profiler", "minimax_h3_mlx/forward_profile.py")
++        module = importlib.util.module_from_spec(spec)
++        sys.modules[spec.name] = module
++        spec.loader.exec_module(module)
++        decoder = SimpleNamespace(transformer_blocks=[Block(), Block()])
++        rotary = (Value(7), Value(8))
++        off = scope["run"](decoder, Value(1), rotary, None, mx)
++        assert len(evals) == 2 and not syncs
++        evals.clear(); profiler = module.ForwardPassProfiler(); profiler.video_vae_stage_profile = True
++        on = scope["run"](decoder, Value(1), rotary, profiler, mx)
++        assert on.x == off.x
++        assert evals[0] == (1, 7, 8)
++        assert len(profiler.events) == 13 and len(syncs) == 26
++        assert [e["label"] for e in profiler.events[:3]] == ["video_vae.embed_rotary_setup", "video_vae.norm1", "video_vae.attention"]
++        assert all(e["metadata"]["not_headline_timing"] for e in profiler.events)
++        assert "video_vae_stage_diagnostic" in module.OVERLAPPING_CATEGORIES
++    finally:
++        sys.modules.pop("_fake_vae_profiler", None)
++        for name, value in old.items():
++            if value is None: sys.modules.pop(name, None)
++            else: sys.modules[name] = value
++
++def test_cli_rejects_dependency_before_runtime_import():
++    script = """import builtins
++original = builtins.__import__
++def guarded(name, *args, **kwargs):
++    if name.startswith(('mlx', 'minimax_h3_mlx.dit', 'minimax_h3_mlx.pipeline')):
++        raise AssertionError('runtime import before argument rejection: ' + name)
++    return original(name, *args, **kwargs)
++builtins.__import__ = guarded
++from minimax_h3_mlx.generate_cli import main
++main(['test prompt', '--video-vae-stage-profile'])
++"""
++    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
++    assert result.returncode == 2, result.stderr
++    assert "--video-vae-stage-profile requires --forward-profile-json" in result.stderr
++    assert "runtime import before argument rejection" not in result.stderr

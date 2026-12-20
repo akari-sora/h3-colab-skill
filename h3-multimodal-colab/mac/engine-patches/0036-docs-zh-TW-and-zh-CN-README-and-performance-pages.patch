@@ -1,0 +1,1060 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:19:59 +0800
+Subject: [PATCH 36/46] docs: zh-TW and zh-CN README and performance pages
+
+README.zh-TW.md is new (full Taiwan-vocabulary translation of the guide);
+both Chinese READMEs get the fork note, the fast-path section and the licence
+section; docs/performance.zh-{TW,CN}.md translate the performance page.
+Data ids no longer use internal round labels.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.zh-CN.md              |  52 +++-
+ README.zh-TW.md              | 522 +++++++++++++++++++++++++++++++++++
+ docs/data/m6-fast-path.json  |   6 +-
+ docs/performance.zh-CN.md    | 189 +++++++++++++
+ docs/performance.zh-TW.md    | 190 +++++++++++++
+ scripts/make_perf_figures.py |   4 +-
+ 6 files changed, 953 insertions(+), 10 deletions(-)
+ create mode 100644 README.zh-TW.md
+ create mode 100644 docs/performance.zh-CN.md
+ create mode 100644 docs/performance.zh-TW.md
+
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 7c1bb4f..33b14cc 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -1,12 +1,40 @@
+-# 在 MacBook 上本地运行「满血」MiniMax-H3
++# 在 Mac 上运行 MiniMax-H3：24GB MacBook 跑满精度，24GB Apple M6 跑两步快速路径
+ 
+-[中文](README.md) | [English](README_EN.md)
++[English](README.md) | [繁體中文](README.zh-TW.md) | 简体中文
+ 
+-> **本仓库的代码适配、实验执行、性能验证与文档主要由 [Argus](https://github.com/lbx154/Argus) 自主完成，参考并受益于社区贡献，整个过程仅包含极少量的 Human-in-the-Loop。**
++> 本仓库是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork。
++> 上游项目主要由 [Argus](https://github.com/lbx154/Argus) Agent 完成，通过 MLX 权重流式加载在 Apple Silicon 上运行
++> MiniMax-H3。这个 fork 让所有模式都能在 24GB 的 Apple M6 Mac mini 上运行，并加入一条需手动开启的两步快速路径
++> （`mac-m6` 分支）。快速路径一节之后的内容是上游指南，并保持更新。
+ 
+-> **强烈推荐大家使用 [Argus](https://github.com/lbx154/Argus)：让 Agent 直接阅读代码、修改工程、运行长时间实验、分析结果并持续迭代。欢迎 Star、试用和参与贡献。**
++## 新增：24GB Apple M6 上快 {{CLAIM_FOX_SPEEDUP}}x（快速路径，需手动开启）
+ 
+-> **本仓库由 Argus Agent / Argus-AiTeam 持续维护，并将继续优化 MiniMax-H3 在 Apple Silicon Mac 芯片上的推理性能、内存占用、稳定性与生成质量。**
++![狐狸：原版与快速路径，先后运行](docs/img/m6-fox-stock-vs-fast.webp)
++
++<sub>由 MiniMax H3 AI 生成。提示词和种子相同。两次运行在同一台机器上先后进行，并非同时运行。
++每个计时器以 40 倍速回放该次运行实测的耗时。</sub>
++
++在一台 Apple M6、24GB 内存的 Mac mini 上，生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
++**{{CLAIM_FOX_MEDIAN}} s，而不是 {{CTRL_FOX_MEDIAN}} s**；语音提示词用时 **{{CLAIM_SPEECH_MEDIAN}} s，而不是
++{{CTRL_SPEECH_MEDIAN}} s**。每个数字都是每个提示词 {{CLAIM_FOX_N}} 次交替运行的中位数。峰值内存从 8.5 GB 降到 6.1 GB。
++
++![耗时：原版、早期快速路径与快速路径](docs/img/perf-walltime.svg)
++
++快的原因如下。每一项都是命令行开关，默认关闭：
++
++- **两步 pDMD 采样**，取代 4 步的 Turbo-v4 LoRA。第一次前向在 448x256 的草稿画布上运行，再上采样。
++  DiT 使用 W8A8 权重（int8 权重与激活，经 Hadamard 旋转）。
++- **额外一步仅音频的去噪前向**（`--audio-extra-steps 1 --audio-extra-context none`，约 5 秒）。它补上两步采样的
++  音频差距：语音的 DNSMOS SIG 从 2.58 提高到 3.55，原版 4 步输出为 3.30；SyncNet 测得的口型同步不变。
++- **逐位一致的加速**，输出 md5 相同：更快的文本编码器流式加载、AdaLN 磁盘缓存、五个感知 LoRA 的融合 Metal 内核、
++  W8A8 下一个 block 预取，以及只加载 VAE 解码器并配合参数缓存。
++- **int8 视频 VAE 解码器**（`--video-vae-w8a8 all`）：-8.1 秒，相对 bf16 的 PSNR 为 41.3 dB。
++
++![音频质量：DNSMOS SIG 与 OVRL](docs/img/perf-audio.svg)
++
++完整的预设命令、权重（只给官方链接）、逐个开关的 A/B、阶段耗时拆分、质量评判方法和局限，见
++**[docs/performance.zh-CN.md](docs/performance.zh-CN.md)**。全部结果都在一台设备上测得，计时只用一个种子；
++原版路径保持不变。
+ 
+ > **不用云端 GPU，不用 80GB 显存。** 这个项目让一台 **24GB 内存的 Apple M4 Pro MacBook Pro**，通过 MLX 流式加载，直接运行 MiniMax-H3 原始 BF16 DiT、原始 BF16 Text Encoder，并生成带立体声音频的 1344×768 视频。
+ 
+@@ -476,3 +504,17 @@ Powered by MiniMax H3.
+ - “满血 BF16”指推理使用上游原始 BF16 DiT/Text Encoder 权重和完整 H3 计算路径，不代表改变或绕过上游模型本身的架构定义。
+ 
+ **现在，一台 24GB 的 MacBook Pro，也可以在本地完整跑起 MiniMax-H3。**
++
++---
++
++# 许可证
++
++- **代码：** Apache-2.0，见 [LICENSE](LICENSE)。上游代码由 Argus-AiTeam 及其贡献者编写；本 fork 改动过的文件，
++  其改动记录在 git 历史中。
++- **模型权重：** 本仓库不包含任何权重，所有链接都指向官方来源。MiniMax-H3 以及由它派生的一切（INT8 DiT、Turbo 与
++  pDMD LoRA、你自己构建的 W8A8 权重目录）都受 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)
++  约束。该许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
++  许可证中包含可接受使用政策（Acceptable Use Policy）。下载前请先阅读。
++- **生成内容：** 可接受使用政策要求，在公开场合发布机器生成的内容时，必须清楚、显著地标明。本仓库中的每段视频和每一帧
++  都是由 MiniMax H3 AI 生成的。
++- 必需的声明与署名见 [NOTICE](NOTICE)。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+new file mode 100644
+index 0000000..27713a3
+--- /dev/null
++++ b/README.zh-TW.md
+@@ -0,0 +1,522 @@
++# 在 Mac 上執行 MiniMax-H3：24GB MacBook 跑滿精度，24GB Apple M6 跑兩步快速路徑
++
++[English](README.md) | [简体中文](README.zh-CN.md) | 繁體中文
++
++> 本儲存庫是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的分支。
++> 上游專案主要由 [Argus](https://github.com/lbx154/Argus) agent 打造，透過 MLX 權重串流在 Apple Silicon 上執行
++> MiniMax-H3。本分支新增：在 24GB Apple M6 Mac mini 上跑通所有模式，以及一條需主動開啟的兩步快速路徑（`mac-m6`
++> 分支）。快速路徑一節以下是上游的指南，並持續更新。
++
++## 新增：在 24GB Apple M6 上快 {{CLAIM_FOX_SPEEDUP}}x（快速路徑，需主動開啟）
++
++![狐狸：原始設定與快速路徑，先後執行](docs/img/m6-fox-stock-vs-fast.webp)
++
++<sub>由 MiniMax H3 以 AI 生成。相同提示詞與 seed。兩次執行是在同一台機器上先後進行的，不是同時執行。每個計時器以
++40 倍速重播該次執行實測的總耗時。</sub>
++
++在搭載 Apple M6、24GB 記憶體的 Mac mini 上，一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
++**只要 {{CLAIM_FOX_MEDIAN}} s，原本需 {{CTRL_FOX_MEDIAN}} s**；語音提示詞 **只要 {{CLAIM_SPEECH_MEDIAN}} s，原本需
++{{CTRL_SPEECH_MEDIAN}} s**。每個數字是每個提示詞 {{CLAIM_FOX_N}} 次交錯執行的中位數。峰值記憶體從 8.5 GB 降到
++6.1 GB。
++
++![總耗時：原始設定、先前的快速路徑與快速路徑](docs/img/perf-walltime.svg)
++
++快在哪裡。每一項都是命令列開關，預設關閉：
++
++- **兩步 pDMD 取樣**，取代 4 步的 Turbo-v4 LoRA。第一次前向在 448x256 的草稿畫布上執行，再上取樣。DiT 使用
++  W8A8 權重（int8 權重與 int8 激活，經 Hadamard 旋轉）。
++- **額外一步純音訊去噪**（`--audio-extra-steps 1 --audio-extra-context none`，約 5 秒）。它補回兩步取樣的音訊落差：
++  語音 DNSMOS SIG 從 2.58 升到 3.55，原始 4 步輸出為 3.30；SyncNet 量測的唇形同步不變。
++- **位元完全相同的加速**，輸出 md5 相同：更快的文字編碼器串流、AdaLN 磁碟快取、五個支援 LoRA 的融合 Metal 核心、
++  W8A8 下一個 block 預取，以及只載入解碼器並使用參數快取的 VAE。
++- **int8 影片 VAE 解碼器**（`--video-vae-w8a8 all`）：-8.1 s，相對 bf16 的 PSNR 為 41.3 dB。
++
++![音訊品質：DNSMOS SIG 與 OVRL](docs/img/perf-audio.svg)
++
++完整的預設組合指令、權重（只附官方連結）、逐一開關的 A/B、各階段耗時、品質評判方法與限制，請見
++**[docs/performance.zh-TW.md](docs/performance.zh-TW.md)**。全部數據都在一台裝置上量測，計時只用一個 seed；
++原始路徑不變。
++
++> **不用雲端 GPU，不用 80GB 顯示記憶體。** 這個專案讓一台 **24GB 記憶體的 Apple M4 Pro MacBook Pro**，透過 MLX 串流載入，直接執行 MiniMax-H3 原始 BF16 DiT、原始 BF16 Text Encoder，並生成帶立體聲音訊的 1344×768 影片。
++
++## 在 24GB Apple M6 Mac mini 上跑通所有模式（`mac-m6` 分支）
++
++| 文字生成影片 + 音訊 | 首影格 → 影片 + 音訊（I2VA） | 首尾影格 → 影片 + 音訊（FL2VA） |
++|:---:|:---:|:---:|
++| ![文字生成影片](docs/img/m6-24gb-fox-t2va.webp) | ![I2VA](docs/img/m6-24gb-fox-i2va.webp) | ![FL2VA](docs/img/m6-24gb-fox-fl2va.webp) |
++| 8 NFE，650 秒，峰值 13.2GB | 4 NFE，392 秒，峰值 12.9GB | 4 NFE，415 秒，峰值 12.9GB |
++
++768×448、24 FPS、5.17 秒立體聲，INT8 DiT + 原生 MLX Turbo，裝置是 Apple M6、24GB 記憶體的 Mac mini
++（預覽為裁切後的無聲循環；[帶聲音的 MP4、提示詞與指令](examples/m6-24gb-fox/)為原尺寸）。
++兩段關鍵影格影片用的首影格和尾影格，就是文字生成影片那段的第一個影格和最後一個影格：
++
++![關鍵影格與生成影格](docs/img/m6-24gb-fox-fl2va-keyframes.jpg)
++<sub>從左到右：作為首影格輸入的關鍵影格、生成的第 0 個影格（PSNR 30.0 dB）、生成的第 123 個影格（PSNR 31.3 dB）、作為尾影格輸入的關鍵影格。</sub>
++
++這個分支讓關鍵影格（I2VA / FL2VA）能在 24GB 記憶體裡執行（原本跑不動），並新增參考圖、參考聲音、參考影片與影片續寫（Ref2VA），
++同一個 INT8 配方比下面的 M4 Pro 快 2.1 倍（650 秒對 1,378 秒）：
++
++![M6 上各模式的耗時與峰值記憶體](docs/img/m6-24gb-modes.svg)
++
++實測資料、參數與每項修正：[docs/apple-m6-24gb.md](docs/apple-m6-24gb.md)（英文）。
++
++## 已經實際跑通
++
++我們在以下裝置上完成了端到端實測：
++
++- **裝置**：MacBook Pro（Mac16,8）
++- **晶片**：Apple M4 Pro，14 核心 CPU
++- **統一記憶體**：24GB
++- **DiT**：MiniMax-H3 上游原始 BF16，約 62GiB
++- **Text Encoder**：上游原始 BF16 全精度權重
++- **Turbo**：LightX2V MiniMax-H3-Turbo v1.0 4-step 768p，BF16
++- **輸出**：1344×768、124 影格、24 FPS、5.17 秒立體聲音訊
++- **總耗時**：**47 分 58.7 秒**
++- **實測峰值記憶體 footprint**：約 **15.8GB**
++
++### 實際生成效果
++
++**提示詞：**
++
++```text
++A cinematic red panda running through a misty bamboo forest, detailed fur, natural lighting, smooth coherent motion, cinematic camera movement
++```
++
++- **[點擊觀看或下載 1344×768 生成影片](examples/bf16-turbo-768p/output-bf16-turbo-1344x768-5s.mp4)**
++- [提示詞檔案](examples/bf16-turbo-768p/prompt.txt)
++- 影片 SHA256：`b52a18e32f58fdfa387798e7cc1425bcb14f795797ec7168323b479e7bd49c85`
++
++MP4 內已經包含 H.264 影片和 AAC 立體聲音訊，不需要另外下載 WAV。
++
++---
++
++## 這裡的「滿血」是什麼意思？
++
++本專案支援兩條執行路線：
++
++### 1. 原始 BF16 全精度路線
++
++這是本 README 重點展示的路線：
++
++- DiT 使用 MiniMax 官方發布的**原始 BF16 權重**；
++- Text Encoder 使用上游**原始 BF16 權重**；
++- Turbo LoRA 維持 BF16，不合併、不重新量化；
++- VAE 使用上游原始權重；
++- Attention 使用精確的 dense attention，沒有稀疏近似；
++- 不跳過 DiT Block，不做低位元重建，不改變計算順序。
++
++MiniMax-H3 的條件特徵讀取 `hidden_states[50]`，因此 Text Encoder 會嚴格執行模型實際需要的前 50 層，並回傳 final norm 之前的狀態。後 14 層本來就不屬於 H3 的條件計算路徑，繼續執行反而會改變模型輸入的語意。
++
++### 2. 校準 INT8 路線
++
++如果更在意磁碟用量和線性層速度，可以使用 Argus 校準 INT8 DiT：
++
++- Text Encoder 預設仍可使用原始 BF16；
++- DiT 切換為校準 INT8；
++- Turbo 維持 BF16；
++- 同樣支援低記憶體串流執行。
++
++---
++
++## 24GB Mac 為什麼裝得下 62GiB 的 BF16 模型？
++
++關鍵不是把整個模型塞進記憶體，而是**只讓目前正在計算的權重常駐**。
++
++### Text Encoder 串流載入
++
++1. 暫時載入 BF16 Embedding，產生初始 hidden states；
++2. 立即釋放 Embedding；
++3. 使用一個可重複使用的 Decoder Layer 槽位；
++4. 逐層載入並執行 H3 需要的 50 層；
++5. 每層先以 `mx.eval()` 完成計算，再釋放權重；
++6. 得到文字條件後，釋放整個 Text Encoder，再進入 DiT 階段。
++
++### DiT 串流載入
++
++原始 BF16 DiT 的 50 個主 Block 每個約 1.29GB。預設每次常駐兩個：
++
++```text
++1.72GB 靜態 DiT 權重
+++ 2 × 1.29GB 目前的 BF16 Block
+++ 目前的激活值、Attention workspace 與 Metal 緩衝區
++```
++
++Block 仍然嚴格依序執行。目前這一組計算並實體化（materialize）完成後，立即釋放，再載入下一組。模型總大小主要影響磁碟用量和讀取量，不再直接決定峰值統一記憶體。
++
++---
++
++# 完整部署教學：BF16 DiT + BF16 Encoder + 768p Turbo
++
++## 1. 安裝環境
++
++```bash
++git clone https://github.com/Argus-AiTeam/minimax-h3-mac.git
++cd minimax-h3-mac
++
++python3.12 -m venv .venv
++source .venv/bin/activate
++pip install -r requirements.txt
++brew install ffmpeg
++```
++
++安裝並登入 Hugging Face CLI：
++
++```bash
++pip install -U huggingface_hub
++hf auth login
++```
++
++執行前需要閱讀並接受 [MiniMax-H3 License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。
++
++## 2. 下載官方基礎資產與 BF16 Text Encoder
++
++```bash
++mkdir -p models
++
++hf download MiniMaxAI/MiniMax-H3 \
++  --include "FL2VA/model_index.json" \
++            "FL2VA/tokenizer/**" \
++            "FL2VA/processor/**" \
++            "FL2VA/text_encoder/**" \
++            "FL2VA/video_vae/**" \
++            "FL2VA/audio_vae/**" \
++  --local-dir models/MiniMax-H3
++```
++
++這裡會下載 tokenizer、processor、原始 BF16 Text Encoder、Video VAE 和 Audio VAE。
++
++## 3. 下載官方原始 BF16 DiT
++
++```bash
++hf download MiniMaxAI/MiniMax-H3 \
++  --include "FL2VA/transformer/**" \
++  --local-dir models/MiniMax-H3
++```
++
++BF16 Transformer 大約佔用 62GiB 磁碟空間，但執行時不需要整個常駐記憶體。
++
++## 4. 下載 LightX2V 768p BF16 Turbo
++
++```bash
++hf download lightx2v/Minimax-h3-Turbo \
++  minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors \
++  --revision e6346777701aa2b64d42ed058cdd71ae00e7cd52 \
++  --local-dir models/Minimax-h3-Turbo-v1.0-4step-768p-bf16
++```
++
++固定的檔案資訊：
++
++- 大小：`1,383,677,808` bytes
++- SHA256：`1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c`
++- Rank：128
++- Alpha：128（程式會自動從 safetensors metadata 讀取）
++- 建議 NFE：4
++- Video sigma shift：6
++- Audio sigma shift：3
++
++## 5. 先做最小冒煙測試
++
++第一次執行建議先確認模型路徑、記憶體和 MP4 封裝全部正常：
++
++```bash
++mkdir -p out profiles
++
++caffeinate -dimsu .venv/bin/python scripts/generate.py \
++  "A red panda waves from a tiny stage" \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3/FL2VA/transformer \
++  --turbo-lora models/Minimax-h3-Turbo-v1.0-4step-768p-bf16/minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors \
++  --turbo-lora-scale 1.0 \
++  --sigma-shift-video 6 \
++  --sigma-shift-audio 3 \
++  --steps 5 \
++  --low-memory \
++  --stream-blocks \
++  --stream-block-group-size 2 \
++  --no-block-cache \
++  --resolution 64x64 \
++  --duration 1 \
++  --memory-limit-gb 24 \
++  --require-muxed-mp4 \
++  --output out/bf16-smoke.mp4
++```
++
++## 6. 正式生成 1344×768、5 秒影片
++
++```bash
++mkdir -p out profiles
++
++caffeinate -dimsu .venv/bin/python scripts/generate.py \
++  "A cinematic red panda running through a misty bamboo forest, detailed fur, natural lighting, smooth coherent motion, cinematic camera movement" \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3/FL2VA/transformer \
++  --turbo-lora models/Minimax-h3-Turbo-v1.0-4step-768p-bf16/minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors \
++  --turbo-lora-scale 1.0 \
++  --sigma-shift-video 6 \
++  --sigma-shift-audio 3 \
++  --steps 5 \
++  --low-memory \
++  --stream-blocks \
++  --stream-block-group-size 2 \
++  --no-block-cache \
++  --resolution 1344x768 \
++  --duration 5 \
++  --memory-limit-gb 24 \
++  --require-muxed-mp4 \
++  --forward-profile-json profiles/bf16-turbo-1344x768-5s.json \
++  --output out/bf16-turbo-1344x768-5s.mp4
++```
++
++### 參數重點
++
++- `--steps 5`：5 個 sigma grid points，對應 **4 次 DiT forward / 4 NFE**；
++- `--sigma-shift-video 6 --sigma-shift-audio 3`：LightX2V 768p Turbo 的發布設定；
++- `--stream-block-group-size 2`：每次常駐兩個 BF16 DiT Block，約 2.58GB；
++- `--no-block-cache`：關閉近似殘差快取，保留完整計算；
++- `--memory-limit-gb 24`：針對這次 24GB M4 Pro 實測的設定；
++- 不需要手動傳入 `--turbo-lora-alpha 128`，程式會讀取檔案 metadata；明確傳入也等效。
++
++## 7. 背景執行與查看進度
++
++背景執行：
++
++```bash
++nohup caffeinate -dimsu .venv/bin/python scripts/generate.py \
++  "你的提示詞" \
++  ...其餘參數... \
++  > generate.log 2>&1 &
++
++echo $! > generate.pid
++```
++
++查看日誌：
++
++```bash
++tail -f generate.log
++```
++
++典型進度：
++
++```text
++text encoder: full-precision weights, streaming 50 layers
++loaded 34 static tensors (1.72 GB, BF16/full-precision)
++main blocks stream lazily in groups of 2
++step 1/4 ...
++step 2/4 ...
++step 3/4 ...
++step 4/4 ...
++wrote ...mp4
++```
++
++驗證生成的檔案：
++
++```bash
++ffmpeg -v error -i out/bf16-turbo-1344x768-5s.mp4 -f null -
++```
++
++沒有輸出錯誤，即表示影片和音訊可以完整解碼。
++
++---
++
++# 24GB M4 Pro 實測效能
++
++本次實測生成 1344×768、124 影格、24 FPS、5.17 秒立體聲音訊：
++
++| 階段 | 實測耗時 |
++|---|---:|
++| BF16 Text Encoder | 30.5 秒 |
++| DiT Step 1 | 610.7 秒 |
++| DiT Step 2 | 599.9 秒 |
++| DiT Step 3 | 593.0 秒 |
++| DiT Step 4 | 600.9 秒 |
++| 四次 DiT 合計 | 2,404.5 秒（40 分 4.5 秒） |
++| Video VAE 解碼 | 427.4 秒（7 分 7.4 秒） |
++| Audio VAE 解碼 | 1.8 秒 |
++| MP4 封裝 | 2.1 秒 |
++| **端到端總耗時** | **2,878.7 秒（47 分 58.7 秒）** |
++
++其他資料：
++
++- 平均每次 DiT forward：**601.1 秒**；
++- 峰值記憶體 footprint：約 **15.8GB**；
++- 最大 RSS：約 **6.9GB**，Metal/IOSurface 使用不同的系統記帳方式；
++- Attention：約佔非重疊 profiling 時間的 **50.1%**；
++- 線性投影：約佔 **29.6%**；
++- 模型載入：僅約佔 **0.6%**；
++- 輸出 MP4：1344×768 H.264 + 32kHz stereo AAC，已通過完整解碼驗證。
++
++這表示 768p 下的主要瓶頸是 dense attention 和 BF16 線性計算，而不是磁碟載入。加大 Block group size 只能減少少量切換開銷，不會讓多個 Transformer Block 平行執行。
++
++實際耗時會隨提示詞長度、晶片型號、溫度、SSD 和背景負載而變化。
++
++---
++
++# 更省空間、更快：Argus 校準 INT8 + 原生 MLX Turbo
++
++除了上面的原始 BF16 路線，本儲存庫還完整支援並實測了以下組合：
++
++- **DiT**：[`water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8`](https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8)；
++- **Turbo**：[`water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX`](https://huggingface.co/water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX)；
++- **Text Encoder**：截斷到 H3 實際使用的前 50 層，並以 MLX 4-bit 逐層串流載入；
++- **VAE、tokenizer 與 processor**：來自 MiniMax-H3 官方 FL2VA 資產。
++
++這裡的 Turbo 是我們已經轉換、校驗並發布的 **BF16 原生 MLX 串流目錄**，不是執行時臨時轉換，也不會合併或重新量化進 INT8 DiT。它保留原始 Larry v4-step600 EMA 適配器的全部 518 個 BF16 tensor 和 259 對 LoRA，記錄 `alpha=rank`，並拆分為 53 個依元件載入的 shard。
++
++## 1. 下載 Argus INT8 DiT 與原生 MLX Turbo
++
++```bash
++hf download water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8 \
++  --revision 70505b09c80e298e684d798d8e0f946937dcfad4 \
++  --local-dir models/MiniMax-H3-MLX-Argus-Calibrated-INT8
++
++hf download water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
++  --revision 9771f9c606a50671bb94ee57191461602f02d1fc \
++  --local-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX
++```
++
++需要 Hugging Face 中繼站時，在指令前設定：
++
++```bash
++export HF_ENDPOINT=https://hf-mirror.com
++```
++
++INT8 DiT 使用 group-size 32 的 MLX affine INT8，共 254 個量化 Linear，另外 4 個敏感投影保留 BF16。模型有效檔案約 37.8GB（十進位），不含 Text Encoder 和 VAE。
++
++## 2. 建構低記憶體 MLX 4-bit Text Encoder
++
++如果還沒轉換 Text Encoder：
++
++```bash
++python scripts/quantize_text_encoder.py \
++  --source models/MiniMax-H3/FL2VA/text_encoder \
++  --output models/MiniMax-H3-MLX-TextEncoder-4bit \
++  --bits 4 \
++  --group-size 64 \
++  --num-layers 50
++```
++
++串流路徑只對目前提示詞實際用到的 embedding 列做反量化，然後逐層載入 50 個 Decoder Layer，不會展開整個量化詞表，也不會讓完整的 Text Encoder 常駐記憶體。
++
++## 3. INT8 + 原生 MLX Turbo 正式生成指令
++
++```bash
++mkdir -p out profiles
++
++caffeinate -dimsu .venv/bin/python scripts/generate.py \
++  "A luminous silver-white fox runs gracefully through an ancient enchanted autumn forest at blue hour, glowing fireflies spiral between moss-covered trees, golden leaves drift slowly through soft volumetric moonlight, cinematic low-angle tracking shot, shallow depth of field, exquisite detailed fur, magical realism, rich teal and amber color grading, smooth coherent natural motion, atmospheric and elegant, no text, no watermark" \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 \
++  --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit \
++  --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
++  --turbo-lora-scale 1.0 \
++  --profile quality \
++  --low-memory \
++  --stream-blocks \
++  --resolution 768x448 \
++  --duration 5 \
++  --steps 9 \
++  --seed 42 \
++  --memory-pressure-guard \
++  --no-block-cache \
++  --dense-dequant-profile off \
++  --require-muxed-mp4 \
++  --forward-profile-json profiles/int8-turbo-768x448-5s.json \
++  --output out/int8-turbo-768x448-5s.mp4
++```
++
++`--steps 9` 對應 8 次 DiT forward。原生 MLX Turbo 已記錄每個元件的 rank/alpha，因此**不要傳入** `--turbo-lora-alpha`；執行時 BF16 LoRA 更新會與 INT8 基座保持分離。
++
++## 4. 24GB M4 Pro 實測結果
++
++上述指令已在同一台 24GB M4 Pro MacBook Pro 上端到端跑通：
++
++| 項目 | 實測結果 |
++|---|---:|
++| 解析度與影格數 | 768×448，124 影格，24 FPS |
++| 影音長度 | 影片 5.1667 秒；立體聲音訊 5.152 秒 |
++| Text Encoder | 23.4 秒 |
++| AdaLN cache | 3.4 秒 |
++| DiT | 8 NFE，平均 154.3 秒/NFE |
++| **端到端總耗時** | **1,378.0 秒（約 23 分鐘）** |
++| 最大 RSS | **約 12.0GB** |
++| 輸出格式 | H.264 + 32kHz stereo AAC |
++
++- **[點擊觀看或下載 INT8 + MLX Turbo 生成影片](examples/int8-turbo-768x448/output-int8-turbo-768x448-5s.mp4)**
++- [查看六格預覽圖](examples/int8-turbo-768x448/contact-sheet.jpg)
++- [提示詞檔案](examples/int8-turbo-768x448/prompt.txt)
++- 影片 SHA256：`9912a4f1ed3e8b909cb63ad216a38dfd96a5230ab73c21273a0579f450043037`
++
++輸出已通過 ffmpeg 完整影音解碼檢查；AAC 為 32kHz 雙聲道，且確實有聲音、非靜音。這個 INT8 是經過激活校準的品質候選，但量化本身並非數學上無損。
++
++### 更多 INT8 + MLX Turbo 實測影片
++
++- **[奶龍大戰貝利亞：點擊觀看或下載 480×864 直式影片](examples/nailong-vs-belial-480x864/nailong-vs-belial-int8-mlx-turbo-480x864-6s.mp4)**
++- [六格預覽圖](examples/nailong-vs-belial-480x864/contact-sheet.jpg) · [完整提示詞](examples/nailong-vs-belial-480x864/prompt.txt)
++- 設定：完整 BF16 Text Encoder、Argus INT8 DiT、原生 MLX BF16 Turbo、4 NFE、480×864、6.575 秒 H.264 + AAC
++- SHA256：`9c17fdb2e85f37a4f7b836f17c950165378245fc01fca8051837d367fed5b4d8`
++
++## 5. 可重現的 Turbo 轉換工具
++
++通常直接下載上面的 `water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX` 即可。如果需要從 Larry 的原始發布重新驗證和打包：
++
++```bash
++python scripts/convert_turbo_lora_to_mlx.py \
++  --source /path/to/minimax_h3_turbo_v4_step600_ema.safetensors \
++  --config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json \
++  --output-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
++  --source-repo larryvrh/MiniMax-H3-Turbo-Lora \
++  --source-revision 43a74557ac3f6539db8e0f2a959d03feb7a81480
++```
++
++轉換只改變 MLX 的打包和索引配置，不改變 BF16 tensor 的數值。
++
++---
++
++# 模型與專案連結
++
++- Argus Agent：<https://github.com/lbx154/Argus>
++- 本專案：<https://github.com/Argus-AiTeam/minimax-h3-mac>
++- MiniMax-H3 官方權重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
++- Argus 校準 MLX INT8 DiT：<https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8>
++- Argus 原生 MLX BF16 Turbo：<https://huggingface.co/water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX>
++- LightX2V Turbo v1.0 768p：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
++- Larry Turbo LoRA 原始發布：<https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
++
++---
++
++# 致謝
++
++本專案的發展離不開以下專案與團隊的成果：
++
++- **Argus**：自主完成本儲存庫大部分的程式碼適配、實驗、驗證與文件工作：<https://github.com/lbx154/Argus>
++- **Argus-AiTeam**：本儲存庫的維護與 Apple Silicon 持續最佳化：<https://github.com/Argus-AiTeam/minimax-h3-mac>
++- **MiniMaxAI**：MiniMax-H3 模型、架構及官方基礎權重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
++- **PipeNetwork**：MiniMax-H3 的早期 MLX 移植與社群基礎實作，為本儲存庫的 Mac 在地化工作提供了重要基礎：<https://github.com/PipeNetwork/minimax-h3-mlx>
++
++Powered by MiniMax H3.
++
++---
++
++## 重要說明
++
++- MiniMax-H3 權重受其原始 License 約束；
++- 1344×768、5 秒的生成在 24GB M4 Pro 上實測接近 48 分鐘，不是即時推論；
++- 目前的開源路徑使用 dense attention，MiniMax 官方的稀疏 Attention 實作並未隨權重公開；
++- 「滿血 BF16」指推論使用上游原始 BF16 DiT/Text Encoder 權重與完整的 H3 計算路徑，不代表改變或繞過上游模型本身的架構定義。
++
++**現在，一台 24GB 的 MacBook Pro，也能在本機完整跑起 MiniMax-H3。**
++
++---
++
++# 授權
++
++- **程式碼：** Apache-2.0，見 [LICENSE](LICENSE)。上游程式碼由 Argus-AiTeam 及其貢獻者撰寫；本分支修改過的檔案，
++  修改紀錄都在 git 歷史中。
++- **模型權重：** 本儲存庫不包含任何權重；每個連結都指向官方來源。MiniMax-H3 及所有由它衍生的成果（INT8 DiT、
++  Turbo 與 pDMD LoRA、你自行建構的 W8A8 權重檔）都適用
++  [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。該授權只在其
++  「Applicable Territory（適用地區）」內有效，不包含歐盟、英國、大韓民國與美國，並附有可接受使用政策（Acceptable
++  Use Policy）。下載前請先閱讀。
++- **輸出：** 可接受使用政策要求，在公開環境分享機器生成的內容時，必須清楚且顯著地揭露。本儲存庫中的每段影片與
++  每張影格都由 MiniMax H3 以 AI 生成。
++- 必要的聲明與出處標示見 [NOTICE](NOTICE)。
+diff --git a/docs/data/m6-fast-path.json b/docs/data/m6-fast-path.json
+index 971d371..4bf09ad 100644
+--- a/docs/data/m6-fast-path.json
++++ b/docs/data/m6-fast-path.json
+@@ -51,12 +51,12 @@
+         "audio_dec": 2.38,
+         "wall": 445.65
+       },
+-      "note": "Two runs per prompt, about 1 h apart, same engine and flags; the second run is the claim control.",
++      "note": "Two runs per prompt from two sessions, same flags; the second run is the first claim control.",
+       "short": "Stock",
+       "sub": "Turbo-v4 LoRA, 4 steps"
+     },
+     {
+-      "id": "v1",
++      "id": "earlier",
+       "label": "Earlier fast path: pDMD 2 steps, W8A8, draft",
+       "status": "final",
+       "nfe": 2,
+@@ -202,7 +202,7 @@
+         "offset": -1
+       },
+       {
+-        "id": "v1",
++        "id": "earlier",
+         "label": "Earlier fast path (2 steps)",
+         "sig": 2.58,
+         "ovrl": 2.33,
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+new file mode 100644
+index 0000000..3a1e199
+--- /dev/null
++++ b/docs/performance.zh-CN.md
+@@ -0,0 +1,189 @@
++# 24GB Apple M6 Mac mini 上的两步快速路径
++
++在一台 24GB 内存的 Apple M6 Mac mini 上，快速路径生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
++**{{CLAIM_FOX_MEDIAN}} s，而不是 {{CTRL_FOX_MEDIAN}} s（{{CLAIM_FOX_SPEEDUP}}x）**；语音提示词用时
++**{{CLAIM_SPEECH_MEDIAN}} s，而不是 {{CTRL_SPEECH_MEDIAN}} s（{{CLAIM_SPEECH_SPEEDUP}}x）**。
++峰值内存从 8.5 GB 降到 6.1 GB。每个开关都是命令行参数，默认关闭，所以原版路径保持不变。
++
++![耗时：原版、早期快速路径与快速路径](img/perf-walltime.svg)
++
++![狐狸：原版与快速路径，先后运行](img/m6-fox-stock-vs-fast.webp)
++
++<sub>由 MiniMax H3 AI 生成。两次运行在同一台机器上先后进行，并非同时运行。每个计时器以 40 倍速回放该次运行实测的耗时。
++只展示狐狸提示词。</sub>
++
++## 快速路径是什么
++
++快速路径分三层：
++
++1. **两步 pDMD 采样。** 用 pDMD 2-NFE LoRA 替换 Turbo-v4 LoRA，DiT 前向从四次减到两次。第一次前向在 448x256 的小画布上运行，
++   再上采样到全尺寸。DiT 使用 W8A8 权重（int8 权重与激活，经 Hadamard 旋转）。
++2. **额外一步仅音频的去噪前向。** 约 5 秒，补上两步采样的音频质量差距。
++3. **逐位一致的加速与 int8 VAE 解码器。** 这些加速的输出 md5 相同。int8 解码器相对 bf16 解码器的 PSNR 为 41.3 dB。
++
++| 配置 | 狐狸 | 语音 | 峰值内存 |
++|---|---:|---:|---:|
++| 原版：Turbo-v4 LoRA，4 NFE，INT8 DiT | 442.5 / 445.7 s | 443.2 / 448.1 s | 8.3-8.5 GB |
++| 早期快速路径：pDMD 2 NFE + W8A8 + 448x256 草稿 + 紧凑 VAE 分块 | 144.3 s | 144.8 s | 8.2-8.4 GB |
++| 快速路径：上一行 + 全部开关 + 仅音频的一步 | {{CLAIM_FOX_RUNS}} s | {{CLAIM_SPEECH_RUNS}} s | 6.1 GB |
++| 与快速路径交替运行的原版（对照组） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 8.0-8.5 GB |
++
++结论比较的是快速路径与同一会话中与之交替运行的原版：每个提示词 n = {{CLAIM_FOX_N}}，开头摘要给出的是中位数。
++其他各行是同一台机器上较早会话的单次运行，引擎参数相同。
++
++## 时间花在哪里
++
++![各阶段耗时：早期快速路径与快速路径](img/perf-breakdown.svg)
++
++两步路径的大头是一次全画布 DiT 前向（57 秒）和视频 VAE 解码（28 秒）。在快速路径里，逐位一致的开关去掉了大部分
++文本编码器时间（8.4 秒降到 2.1 秒）和 AdaLN 缓存构建（缓存命中时从 3.0 秒降到 0）。融合内核与预取让两次 DiT
++前向少了 16 秒，int8 解码器让 VAE 解码少了 9 秒。仅音频的一步增加 4.9 秒。
++
++## 预设
++
++权重全部来自官方来源（本仓库不镜像任何权重）：
++
++| 资源 | 来源 |
++|---|---|
++| MiniMax-H3 FL2VA 检查点（VAE、文本编码器、分词器） | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) |
++| INT8 DiT | [water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8](https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8) |
++| 4-bit 流式文本编码器 | 用 `scripts/quantize_text_encoder.py` 在本地构建（[README](../README.zh-CN.md)） |
++| pDMD 2-NFE LoRA | [pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)，revision `3bc1bf125da7`，`lora_model_0.safetensors`，sha256 `3179e630c3fbd96b9ad7aec3a54fe23fa0ddc63e4afb64607f10cdb3d05c862a` |
++| W8A8 DiT 权重目录 | 用 `scripts/convert_int8_w8a8.py` 从 INT8 DiT 在本地构建（见下） |
++
++```bash
++hf download pdmd2026/pdmd_2NFE_lora lora_model_0.safetensors \
++  --revision 3bc1bf125da77483a5d7819dae6b745b0404dadf --local-dir models/pdmd_2NFE_lora
++
++# 每个 block 的四个大投影转成 int8 权重，并用分块 Hadamard 矩阵旋转；
++# 一次只处理一个 block（峰值约 3 GB），并写出记录每个 sha256 的清单
++python scripts/convert_int8_w8a8.py \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 --out models/H3-W8A8-hadamard
++```
++
++完整命令，按层分组。参数与实测运行完全一致，只缩短了路径：
++
++```bash
++PROMPT="$(cat examples/int8-turbo-768x448/prompt.txt)"
++
++BASE=(--checkpoint models/MiniMax-H3/FL2VA
++      --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8
++      --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit
++      --profile quality --low-memory --stream-blocks --stream-block-group-size 1 --no-block-cache
++      --memory-limit-gb 16 --memory-pressure-guard --dense-dequant-profile off
++      --video-vae-dtype bfloat16 --require-muxed-mp4
++      --resolution 864x480 --duration 5 --seed 43)
++
++# 1. 两步 pDMD：448x256 草稿、W8A8 DiT、响度、VAE 解码设置
++PDMD=(--turbo-lora models/pdmd_2NFE_lora/lora_model_0.safetensors --turbo-lora-scale 1.0 --turbo-lora-alpha 128
++      --steps 3 --sigma-shift-video 12 --sigma-shift-audio 6
++      --draft-resolution 448x256 --draft-upsample bilinear
++      --w8a8-weights models/H3-W8A8-hadamard --fc2-split-k 4 --audio-loudness-lufs -16
++      --video-vae-cache-mb 256 --video-vae-fast-qk-norm --video-vae-rope-cache
++      --video-vae-decode-overlap 32 --video-vae-tight-tiles)
++
++# 2. 额外一次仅音频的去噪前向，不带视频行
++AUDIO=(--audio-extra-steps 1 --audio-extra-context none)
++
++# 3. 逐位一致的加速，然后是 int8 VAE 解码器
++SAME=(--text-encoder-fast-stream --adaln-disk-cache cache/adaln
++      --lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal
++      --w8a8-prefetch --video-vae-decoder-only --video-vae-param-cache cache/vae-params)
++VAE8=(--video-vae-w8a8 all)
++
++python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${SAME[@]}" "${VAE8[@]}" \
++  --output out/fox-fast.mp4
++```
++
++两个缓存目录在第一次运行时写入，这次运行约慢 3 秒；上面的耗时都是缓存命中后的结果。
++`--forward-profile-json FILE` 会写出图表所用的阶段剖析数据。
++
++## 各个开关
++
++![狐狸提示词上逐个开关的 A/B](img/perf-switches.svg)
++
++前五行各自是单独打开一个开关、与早期快速路径（144.67 秒，狐狸，每项一次运行）的对比。五个一起打开时为
++110.64 秒，比各自单独效果之和多省 5.5 秒。
++
++| 参数 | 作用 | 狐狸耗时 | 输出 |
++|---|---|---:|---|
++| `--text-encoder-fast-stream` | MLX 惰性加载，并异步预读接下来的文本编码器层（字节相同，计算图相同） | -5.4 s（编码器 8.4 降到 2.1 s） | md5 相同 |
++| `--adaln-disk-cache DIR` | 把精确的 AdaLN 调制表存到磁盘，以 DiT 权重、LoRA 和时间步表为键，之后直接读回 | 缓存命中 -3.1 s（首次构建缓存的冷运行 +3.4 s） | md5 相同 |
++| `--lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal` | 五个感知 LoRA 的融合 Metal 内核：q/k/v 的 LoRA 加法 + q/k RMSNorm + RoPE + SDPA 布局一次完成；各注意力头输出直接写成输出投影的布局；带 LoRA 增量的 SwiGLU；两处带 LoRA 增量的门控残差；AdaLN 的 gather + 仿射 | -6.8 s | md5 相同 |
++| `--w8a8-prefetch` | 当前 block 计算时，预先加载下一个 block 转换好的 W8A8 投影 | -5.1 s | md5 相同 |
++| `--video-vae-w8a8 all` | 视频 VAE 解码器的投影改用 W8A8 Hadamard int8 矩阵乘法 | -8.1 s；峰值 8.3 降到 6.5 GB | 相对 bf16 解码器 PSNR 41.3 dB |
++| `--video-vae-decoder-only --video-vae-param-cache DIR` | 加载视频 VAE 时不带编码器（解码从不使用），并原样存储、读回解码器加载后的参数（已转换类型、channels-last） | -2.8 s | md5 相同 |
++| `--audio-extra-steps 1 --audio-extra-context none` | 额外一次仅音频的去噪前向，不带视频行 | +5.0 s | 新的音频（见下文） |
++| `--audio-extra-steps 1 --audio-extra-context draft` | 同样的前向，以草稿视频行作为上下文 | 约 +15 s | 新的音频（见下文） |
++
++“md5 相同”指在同一个种子下，MP4 和 WAV 文件的 md5 与不开该开关时相同。
++
++## 音频质量：为什么要加仅音频的一步
++
++只用两步时，语音变得不清楚：DNSMOS SIG 从 3.30（原版）掉到 2.58。再做一次完整前向能恢复音质，但视频会出现条纹。
++因此 `--audio-extra-steps 1` 在草稿前向与全画布前向之间，只对音频行（491 行，而不是 15,476 行）多做一次去噪前向。
++配合 `--audio-extra-context none` 时不放入任何视频行，所以只多花约 5 秒。
++
++![DNSMOS SIG 与 OVRL，语音提示词](img/perf-audio.svg)
++
++语音提示词，种子 43，每项一次运行；评分前音频统一归一化到 -23 LUFS：
++
++| 配置 | DNSMOS SIG | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） |
++|---|---:|---:|---:|---:|---:|
++| 原版（4 步） | 3.30 | 2.62 | | 9.30 | 3.87 |
++| 早期快速路径（2 步） | 2.58 | 2.33 | | 9.76 | 3.83 |
++| 快速路径，不带视频行的音频步 | **3.55** | **3.10** | 0 | 8.97 | 4.64 |
++| 带草稿视频行的音频步（约 15 秒） | 3.38 | 2.89 | 0 | 9.30 | 4.46 |
++
++四者的 SyncNet 偏移相同（-1 帧）。SyncNet 自带的音频错位对照会让偏移移动约 8 帧，所以口型同步没有变差。
++WER 0 表示 Whisper 的转写与预定台词一致。
++
++狐狸提示词没有要求声音，加入音频步后，环境音变得更有音调、更偏低频。它也会轻微改变联合的视频潜变量：与不加这一步的
++同一次运行相比，视频 PSNR 为 28.8 dB，肉眼看构图相同。
++
++## 质量如何评判
++
++两个问题分开判断：
++
++1. **捷径造成的损伤**（草稿画布、W8A8、int8 解码器、紧凑解码分块）以*同一个模型*在全画布、同一种子下的结果为基准。
++   阈值为：清晰度 >= 0.80x，光流运动量在 0.5-2x 之间，闪烁 <= 1.5x，1:1 肉眼检查无问题，DNSMOS SIG/OVRL
++   降幅不超过 0.2。例如：W8A8 DiT 相对反量化 DiT，在狐狸上清晰度 1.00x、运动量 1.01x（语音上为 0.89x 和 1.04x）。
++   int8 解码器的 PSNR 为 41.3 dB。逐位一致的开关用 md5 检查。
++2. **模型的选择**（pDMD 2-NFE 对比原版 Turbo-v4 LoRA）靠肉眼和模型评分判断：DNSMOS P.835、Whisper WER 以及
++   SyncNet LSE-D/LSE-C，而不是靠与原版视频的像素比值。在两个种子之间，同一个原版模型仅因构图不同，清晰度就变化了
++   0.29x、运动量变化了 3.18x；而且 pDMD 取景比 Turbo-v4 更近。因此两个模型之间的单种子清晰度或运动量比值说明不了什么。
++
++DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定义，所以只对语音提示词报告。
++
++## 方法
++
++- **机器：** Mac mini，Apple M6（12 核 GPU），24GB 统一内存，macOS 27.3，MLX 0.32.0。没有运行其他程序，swap
++  没有增长。
++- **负载：** 864x480、5 秒、124 帧，外加 5.17 秒立体声音频（15,476 个打包行），种子 43。两个提示词：
++  `examples/int8-turbo-768x448/prompt.txt` 的狐狸（无语音），以及一个人对着镜头说一句短台词。只发布狐狸的媒体文件。
++- **耗时：** 包住整个 `generate.py` 进程的 `/usr/bin/time -l` 的 `real`。包括模型加载、文本编码器、DiT、VAE 解码、
++  音频解码和 MP4 封装。峰值是 macOS 的 peak memory footprint。
++- **剖析：** 每次运行（对照组与候选一样）都开启了 `--forward-profile-json`。它会在每个被剖析的调用前后同步 GPU，
++  所以两边的绝对时间都包含这部分开销。阶段图表来自这些剖析数据。
++- **结论轮次：** 原版与快速路径在同一会话中交替运行，每个提示词各 {{CLAIM_FOX_N}} 次。比值为
++  median(原版) / median(快速路径)。
++
++## 局限
++
++- **一台设备、计时只用一个种子、两个提示词。** 开关 A/B 每个开关只运行一次。结论为每个提示词
++  n = {{CLAIM_FOX_N}}。其他 Mac、分辨率和时长的结果会不同。
++- **缓存命中。** 快速路径的计时中，AdaLN 缓存和 VAE 参数缓存都已命中。冷启动的第一次运行约慢 3 秒。
++- **带剖析的计时。** 两边都开启了剖析器。不开剖析时，绝对时间可能略快或略慢。
++- **n = 1 的模型评分。** 音频评分来自一个种子下的一段语音。加入音频步后，狐狸的音频特征会改变。pDMD 与 Turbo-v4
++  是不同的蒸馏，所以视频不仅细节不同，构图也不同。
++- **不是默认值。** 每个开关都需要手动开启。原版路径及其输出保持不变。
++
++## 复现图表
++
++```bash
++python scripts/make_perf_figures.py            # 从 docs/data/m6-fast-path.json 生成 docs/img/perf-*.svg
++python scripts/make_perf_figures.py --check    # 若有图表过期则以 1 退出
++scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
++```
++
++数据文件包含本页的每个数字，包括每次运行的耗时和剖析得到的阶段时间。
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+new file mode 100644
+index 0000000..b11d80f
+--- /dev/null
++++ b/docs/performance.zh-TW.md
+@@ -0,0 +1,190 @@
++# 在 24GB Apple M6 Mac mini 上的兩步快速路徑
++
++在 24GB 記憶體的 Apple M6 Mac mini 上，快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
++**只要 {{CLAIM_FOX_MEDIAN}} s，原本需 {{CTRL_FOX_MEDIAN}} s（{{CLAIM_FOX_SPEEDUP}}x）**；語音提示詞
++**只要 {{CLAIM_SPEECH_MEDIAN}} s，原本需 {{CTRL_SPEECH_MEDIAN}} s（{{CLAIM_SPEECH_SPEEDUP}}x）**。
++峰值記憶體從 8.5 GB 降到 6.1 GB。每個開關都是命令列參數，預設關閉，所以原本的路徑完全不變。
++
++![總耗時：原始設定、先前的快速路徑與快速路徑](img/perf-walltime.svg)
++
++![狐狸：原始設定與快速路徑，先後執行](img/m6-fox-stock-vs-fast.webp)
++
++<sub>由 MiniMax H3 以 AI 生成。兩次執行是在同一台機器上先後進行的，不是同時執行。每個計時器以 40 倍速重播該次執行實測的總耗時。只展示狐狸提示詞。</sub>
++
++## 快速路徑是什麼
++
++快速路徑分三層：
++
++1. **兩步 pDMD 取樣。** 以 pDMD 2-NFE LoRA 取代 Turbo-v4 LoRA，DiT 前向從四次減為兩次。第一次前向在
++   448x256 的小畫布上執行，再上取樣到完整尺寸。DiT 使用 W8A8 權重（int8 權重與 int8 激活，經 Hadamard 旋轉）。
++2. **額外一步純音訊去噪。** 約 5 秒的代價，補回兩步取樣在音訊品質上的落差。
++3. **位元完全相同的加速，以及 int8 VAE 解碼器。** 這些加速的輸出 md5 相同。int8 解碼器相對 bf16 解碼器的
++   PSNR 為 41.3 dB。
++
++| 設定 | 狐狸 | 語音 | 峰值記憶體 |
++|---|---:|---:|---:|
++| 原始設定：Turbo-v4 LoRA、4 NFE、INT8 DiT | 442.5 / 445.7 s | 443.2 / 448.1 s | 8.3-8.5 GB |
++| 先前的快速路徑：pDMD 2 NFE + W8A8 + 448x256 草稿 + 緊湊 VAE 分塊 | 144.3 s | 144.8 s | 8.2-8.4 GB |
++| 快速路徑：上一列 + 全部開關 + 純音訊去噪步 | {{CLAIM_FOX_RUNS}} s | {{CLAIM_SPEECH_RUNS}} s | 6.1 GB |
++| 與快速路徑交錯執行的原始設定（對照組） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 8.0-8.5 GB |
++
++加速倍數比較的是快速路徑與在同一工作階段中交錯執行的原始設定：每個提示詞 n = {{CLAIM_FOX_N}}，摘要中列出中位數。
++其餘各列是同一台機器上先前工作階段的單次執行，引擎參數相同。
++
++## 時間花在哪裡
++
++![各階段耗時：先前的快速路徑與快速路徑](img/perf-breakdown.svg)
++
++兩步路徑的耗時主要來自一次全畫布 DiT 前向（57 s）與影片 VAE 解碼（28 s）。在快速路徑中，位元完全相同的開關
++省掉了大部分文字編碼器時間（8.4 降到 2.1 s）與 AdaLN 快取建構（3.0 s，快取已暖時降到 0）。融合核心與預取讓兩次
++DiT 前向少了 16 s，int8 解碼器讓 VAE 解碼少了 9 s。純音訊去噪步增加 4.9 s。
++
++## 預設組合
++
++權重一律取自官方來源（本儲存庫不鏡像任何權重）：
++
++| 資產 | 來源 |
++|---|---|
++| MiniMax-H3 FL2VA checkpoint（VAE、文字編碼器、tokenizer） | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) |
++| INT8 DiT | [water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8](https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8) |
++| 4-bit 串流文字編碼器 | 以 `scripts/quantize_text_encoder.py` 在本機建構（[README](../README.zh-TW.md)） |
++| pDMD 2-NFE LoRA | [pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)，revision `3bc1bf125da7`，`lora_model_0.safetensors`，sha256 `3179e630c3fbd96b9ad7aec3a54fe23fa0ddc63e4afb64607f10cdb3d05c862a` |
++| W8A8 DiT 權重檔 | 以 `scripts/convert_int8_w8a8.py` 從 INT8 DiT 在本機建構（見下方） |
++
++```bash
++hf download pdmd2026/pdmd_2NFE_lora lora_model_0.safetensors \
++  --revision 3bc1bf125da77483a5d7819dae6b745b0404dadf --local-dir models/pdmd_2NFE_lora
++
++# 每個 block 的四個大型投影轉成 int8 權重，並以 block-Hadamard 矩陣旋轉；
++# 一次串流一個 block（峰值約 3 GB），並寫出記錄每個 sha256 的 manifest
++python scripts/convert_int8_w8a8.py \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 --out models/H3-W8A8-hadamard
++```
++
++完整指令依層分組。參數與實測執行完全一致，只縮短了路徑：
++
++```bash
++PROMPT="$(cat examples/int8-turbo-768x448/prompt.txt)"
++
++BASE=(--checkpoint models/MiniMax-H3/FL2VA
++      --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8
++      --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit
++      --profile quality --low-memory --stream-blocks --stream-block-group-size 1 --no-block-cache
++      --memory-limit-gb 16 --memory-pressure-guard --dense-dequant-profile off
++      --video-vae-dtype bfloat16 --require-muxed-mp4
++      --resolution 864x480 --duration 5 --seed 43)
++
++# 1. 兩步 pDMD：在 448x256 上打草稿、W8A8 DiT、響度、VAE 解碼設定
++PDMD=(--turbo-lora models/pdmd_2NFE_lora/lora_model_0.safetensors --turbo-lora-scale 1.0 --turbo-lora-alpha 128
++      --steps 3 --sigma-shift-video 12 --sigma-shift-audio 6
++      --draft-resolution 448x256 --draft-upsample bilinear
++      --w8a8-weights models/H3-W8A8-hadamard --fc2-split-k 4 --audio-loudness-lufs -16
++      --video-vae-cache-mb 256 --video-vae-fast-qk-norm --video-vae-rope-cache
++      --video-vae-decode-overlap 32 --video-vae-tight-tiles)
++
++# 2. 額外一次純音訊去噪前向，不含影片列
++AUDIO=(--audio-extra-steps 1 --audio-extra-context none)
++
++# 3. 位元完全相同的加速，再加上 int8 VAE 解碼器
++SAME=(--text-encoder-fast-stream --adaln-disk-cache cache/adaln
++      --lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal
++      --w8a8-prefetch --video-vae-decoder-only --video-vae-param-cache cache/vae-params)
++VAE8=(--video-vae-w8a8 all)
++
++python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${SAME[@]}" "${VAE8[@]}" \
++  --output out/fox-fast.mp4
++```
++
++兩個快取資料夾在第一次執行時建立，那次約慢 3 秒；上面的耗時都是快取已暖的結果。
++`--forward-profile-json FILE` 會寫出圖表所用的階段剖析資料。
++
++## 開關
++
++![狐狸提示詞上逐一開關的 A/B](img/perf-switches.svg)
++
++前五列各自是單一開關對比先前的快速路徑（144.67 s，狐狸，各執行一次）。五個一起開啟時降到 110.64 s，比各自效果
++的總和再多省 5.5 s。
++
++| 參數 | 作用 | 狐狸總耗時 | 輸出 |
++|---|---|---:|---|
++| `--text-encoder-fast-stream` | MLX 延遲載入，加上非同步預讀後續的文字編碼器層（相同位元組、相同計算圖） | -5.4 s（編碼器 8.4 降到 2.1 s） | md5 相同 |
++| `--adaln-disk-cache DIR` | 將精確的 AdaLN 調變表存到磁碟，以 DiT 權重、LoRA 與 timestep 表為鍵，並重新載入 | 快取已暖 -3.1 s（建立快取的冷啟動那次 +3.4 s） | md5 相同 |
++| `--lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal` | 五個支援 LoRA 的融合 Metal 核心：q/k/v LoRA 加法 + q/k RMSNorm + RoPE + SDPA 版面配置一次完成；各 head 輸出直接寫入輸出投影的版面配置；SwiGLU 連同其 LoRA delta；兩個門控殘差連同 LoRA delta；AdaLN gather + affine | -6.8 s | md5 相同 |
++| `--w8a8-prefetch` | 在目前 block 計算時，預先載入下一個 block 轉換好的 W8A8 投影 | -5.1 s | md5 相同 |
++| `--video-vae-w8a8 all` | 影片 VAE 解碼器的投影改用 W8A8 Hadamard int8 矩陣乘法 | -8.1 s；峰值 8.3 降到 6.5 GB | 相對 bf16 解碼器 PSNR 41.3 dB |
++| `--video-vae-decoder-only --video-vae-param-cache DIR` | 載入影片 VAE 時不載入編碼器（解碼用不到），並原樣儲存／重新載入解碼器已載入的參數（已轉型、channels-last） | -2.8 s | md5 相同 |
++| `--audio-extra-steps 1 --audio-extra-context none` | 額外一次純音訊去噪前向，不含影片列 | +5.0 s | 新的音訊（見下方） |
++| `--audio-extra-steps 1 --audio-extra-context draft` | 同一次前向，但以草稿影片列作為上下文 | 約 +15 s | 新的音訊（見下方） |
++
++「md5 相同」指在相同 seed 下，MP4 與 WAV 檔案的 md5 與不開該開關時相同。
++
++## 音訊品質：為什麼要純音訊去噪步
++
++只用兩步時，語音變得不清楚：DNSMOS SIG 從 3.30（原始設定）降到 2.58。第三次完整前向可以補回來，但會讓影片出現
++條紋。因此改用 `--audio-extra-steps 1`：在草稿前向與全畫布前向之間，只對音訊列多做一次去噪前向（491 列，而非
++15,476 列）。搭配 `--audio-extra-context none` 時不放入任何影片列，所以代價約 5 秒。
++
++![語音提示詞的 DNSMOS SIG 與 OVRL](img/perf-audio.svg)
++
++語音提示詞、seed 43、各執行一次；評分前將音訊正規化到 -23 LUFS：
++
++| 設定 | DNSMOS SIG | DNSMOS OVRL | Whisper WER | SyncNet LSE-D（越低越好） | SyncNet LSE-C（越高越好） |
++|---|---:|---:|---:|---:|---:|
++| 原始設定（4 步） | 3.30 | 2.62 | | 9.30 | 3.87 |
++| 先前的快速路徑（2 步） | 2.58 | 2.33 | | 9.76 | 3.83 |
++| 快速路徑，純音訊去噪步不含影片列 | **3.55** | **3.10** | 0 | 8.97 | 4.64 |
++| 純音訊去噪步含草稿影片列（約 15 s） | 3.38 | 2.89 | 0 | 9.30 | 4.46 |
++
++四者的 SyncNet 偏移相同（-1 影格）。SyncNet 自身的音訊位移對照會讓偏移移動約 8 影格，所以唇形同步沒有變差。
++WER 0 表示 Whisper 的轉寫結果與預定台詞一致。
++
++狐狸提示詞沒有要求任何聲音；在這個提示詞上，純音訊去噪步會把環境音變成更有音調、偏低頻的聲音。它也會輕微
++影響影音聯合的影片 latent：與同一設定但不加這一步的執行相比，影片 PSNR 為 28.8 dB，肉眼看構圖相同。
++
++## 如何評判品質
++
++兩個問題分開處理：
++
++1. **捷徑造成的損傷**（草稿畫布、W8A8、int8 解碼器、緊湊解碼分塊）以*同一個模型*在全畫布、相同 seed 下的結果為
++   基準。門檻為：清晰度 >= 0.80x、光流運動量在 0.5-2x 之間、閃爍 <= 1.5x、1:1 肉眼檢查乾淨，以及 DNSMOS
++   SIG/OVRL 下降不超過 0.2。例如：W8A8 DiT 對比反量化 DiT，在狐狸上清晰度 1.00x、運動量 1.01x（語音上為 0.89x
++   與 1.04x）。int8 解碼器的 PSNR 為 41.3 dB。位元完全相同的開關以 md5 檢查。
++2. **模型的選擇**（pDMD 2-NFE 對比原始的 Turbo-v4 LoRA）以肉眼與模型評分判斷：DNSMOS P.835、Whisper WER 與
++   SyncNet LSE-D/LSE-C。不以對原始影片的像素比值來判斷：在兩個 seed 之間，同一個原始模型僅因構圖不同，清晰度就
++   變為 0.29x、運動量變為 3.18x；而且 pDMD 取景比 Turbo-v4 更靠近主體。因此，兩個模型之間單一 seed 的清晰度或
++   運動量比值說明不了什麼。
++
++DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音定義的，所以只報告語音提示詞的分數。
++
++## 方法
++
++- **機器：** Mac mini、Apple M6（12 核心 GPU）、24GB 統一記憶體、macOS 27.3、MLX 0.32.0。沒有執行其他程式，
++  swap 沒有增長。
++- **工作負載：** 864x480、5 秒、124 影格加上 5.17 秒立體聲音訊（15,476 個打包列），seed 43。兩個提示詞：
++  `examples/int8-turbo-768x448/prompt.txt` 的狐狸（無語音），以及一個人對著鏡頭說一句短台詞。只公開狐狸的影音。
++- **總耗時：** 以 `/usr/bin/time -l` 包住整個 `generate.py` 行程所得的 `real`。包含模型載入、文字編碼器、DiT、
++  VAE 解碼、音訊解碼與 MP4 封裝。峰值是 macOS 的 peak memory footprint。
++- **剖析：** 每次執行（對照組與候選組都一樣）都開啟 `--forward-profile-json`。它在每個被剖析的呼叫前後同步 GPU，
++  所以兩邊的絕對時間都包含這項開銷。階段圖表來自這些剖析資料。
++- **加速倍數量測：** 原始設定與快速路徑在同一工作階段中交錯執行，每個提示詞各 {{CLAIM_FOX_N}} 次。倍數為
++  median(原始設定) / median(快速路徑)。
++
++## 限制
++
++- **一台裝置、計時只用一個 seed、兩個提示詞。** 逐一開關的 A/B 每個開關只執行一次。加速倍數為每個提示詞
++  n = {{CLAIM_FOX_N}}。其他 Mac、解析度與長度的結果會不同。
++- **快取已暖。** 快速路徑的耗時中，AdaLN 與 VAE 參數快取都已暖。冷啟動的第一次執行約慢 3 秒。
++- **開啟剖析的計時。** 兩邊都開著剖析器執行。不開剖析時，絕對時間可能略快或略慢。
++- **模型評分只有 n = 1。** 音訊評分來自一個 seed 的一段語音影片。狐狸的音訊會因純音訊去噪步而改變特性。pDMD 是
++  與 Turbo-v4 不同的蒸餾模型，所以影片的差異在構圖，而不只是細節。
++- **不是預設值。** 每個開關都需要主動開啟。原始路徑及其輸出不變。
++
++## 重現圖表
++
++```bash
++python scripts/make_perf_figures.py            # 從 docs/data/m6-fast-path.json 產生 docs/img/perf-*.svg
++python scripts/make_perf_figures.py --check    # 若有圖表過期則以 1 結束
++scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
++```
++
++資料檔包含本頁的每一個數字，包括每次執行的總耗時與剖析出的各階段時間。
+diff --git a/scripts/make_perf_figures.py b/scripts/make_perf_figures.py
+index 1a12ed1..6a46aa4 100644
+--- a/scripts/make_perf_figures.py
++++ b/scripts/make_perf_figures.py
+@@ -186,7 +186,7 @@ def nice_max(v: float, step: float) -> float:
+ 
+ def chart_walltime(data: dict) -> str:
+     by = data["by_id"]
+-    order = ["stock", "v1", "final"]
++    order = ["stock", "earlier", "final"]
+     prompts = [("fox", "Fox prompt (no speech)"), ("speech", "Speech prompt")]
+     row_h, bar_h = 40, 18
+     x0, x1 = 300.0, 690.0
+@@ -273,7 +273,7 @@ def stages_of(c: dict) -> dict:
+ 
+ def chart_breakdown(data: dict) -> str:
+     by = data["by_id"]
+-    rows = [by["v1"], by["final"]]
++    rows = [by["earlier"], by["final"]]
+     row_h, bar_h, gap = 70, 26, 2
+     x0, x1 = 250.0, 840.0
+     vmax = 150.0

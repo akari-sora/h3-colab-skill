@@ -1,0 +1,670 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:31:46 +0800
+Subject: [PATCH 29/46] Video VAE decode: optional W8A8 decoder projections
+ (--video-vae-w8a8 ffn|all|fused, off)
+
+Runs the decoder's qkv/out/w1/w2 as Hadamard-rotated int8 GEMMs on the matrix
+units. 'fused' also folds RMSNorm, bias, layer scale, residual, Q/K norm and
+rotary around the GEMMs. Weights are converted from the loaded VAE, so no new
+files are needed. Adds --video-vae-batch-tiles and --dump-video-latent (off).
+---
+ minimax_h3_mlx/generate_cli.py |  22 +++
+ minimax_h3_mlx/pipeline.py     |  22 +++
+ minimax_h3_mlx/vae_w8a8.py     | 250 +++++++++++++++++++++++++++++++++
+ minimax_h3_mlx/video_vae.py    | 137 +++++++++++++++++-
+ minimax_h3_mlx/w8a8.py         |  42 ++++++
+ 5 files changed, 468 insertions(+), 5 deletions(-)
+ create mode 100644 minimax_h3_mlx/vae_w8a8.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 6732d56..3524cc8 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -472,6 +472,21 @@ def build_parser() -> argparse.ArgumentParser:
+         "--video-vae-decode-overlap", type=int, default=None, metavar="PIXELS",
+         help="experimental decoder tile overlap in pixels, a multiple of 16 from 16 to 240 (default 64)",
+     )
++    parser.add_argument(
++        "--video-vae-w8a8", choices=("off", "ffn", "all", "fused"), default="off",
++        help="video VAE decoder projections as W8A8 Hadamard int8 GEMMs on the matrix units, converted from the "
++        "loaded weights: ffn = ff.w1/ff.w2, all = also attention qkv/out, fused = all plus norms/bias/residual/"
++        "Q/K norm+rotary fused around the GEMMs (default off)",
++    )
++    parser.add_argument(
++        "--video-vae-batch-tiles", type=int, default=1, metavar="N",
++        help="decode up to N spatial tiles of a clip as one batch (default 1; on M6 at 864x480: slower on the float "
++        "path, bit-identical and no faster at full length with --video-vae-w8a8 fused)",
++    )
++    parser.add_argument(
++        "--dump-video-latent", default=None, metavar="PATH.npy",
++        help="save the final VAE-space video latent (float32 .npy) right before decoding (diagnostic, default off)",
++    )
+     parser.add_argument(
+         "--video-vae-rope-cache", action="store_true",
+         help="reuse decoder rotary embeddings for matching tile shapes within one decode (default off)",
+@@ -560,6 +575,10 @@ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | No
+     args = parser.parse_args(argv)
+     if args.video_vae_stage_profile and not args.forward_profile_json:
+         parser.error("--video-vae-stage-profile requires --forward-profile-json")
++    if args.video_vae_stage_profile and args.video_vae_w8a8 != "off":
++        parser.error("--video-vae-stage-profile profiles the float decoder path; it cannot be combined with --video-vae-w8a8")
++    if args.video_vae_batch_tiles < 1:
++        parser.error("--video-vae-batch-tiles must be >= 1")
+     if args.video_vae_decode_overlap is not None:
+         value = args.video_vae_decode_overlap
+         if value <= 0 or value >= 256 or value % 16:
+@@ -749,6 +768,9 @@ def main(argv: Sequence[str] | None = None) -> int:
+             video_vae_rope_cache=args.video_vae_rope_cache,
+             video_vae_decode_overlap=args.video_vae_decode_overlap,
+             video_vae_tight_tiles=args.video_vae_tight_tiles,
++            video_vae_w8a8=args.video_vae_w8a8,
++            video_vae_batch_tiles=args.video_vae_batch_tiles,
++            dump_video_latent=args.dump_video_latent,
+             video_vae_decoder=args.video_vae_decoder,
+             audio_loudness_lufs=args.audio_loudness_lufs,
+             audio_true_peak_db=args.audio_true_peak_db,
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index b0d6e98..27a459d 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -213,6 +213,9 @@ class MiniMaxH3Pipeline:
+         self._video_vae_decode_overlap = None
+         self._video_vae_tight_tiles = False
+         self._video_vae_decoder_path: Path | None = None
++        self._video_vae_w8a8 = "off"
++        self._video_vae_batch_tiles = 1
++        self._dump_video_latent: Path | None = None
+         self._audio_loudness_lufs: float | None = None
+         self._audio_true_peak_db = -1.0
+ 
+@@ -250,6 +253,9 @@ class MiniMaxH3Pipeline:
+         vision_encoder_dir: str | Path | None = None,
+         verbose: bool = True,
+         video_vae_tight_tiles: bool = False,
++        video_vae_w8a8: str = "off",
++        video_vae_batch_tiles: int = 1,
++        dump_video_latent: str | Path | None = None,
+     ) -> "MiniMaxH3Pipeline":
+         """Load a released ``FL2VA/`` (or ``Ref2VA/``) directory.
+ 
+@@ -319,6 +325,9 @@ class MiniMaxH3Pipeline:
+             pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+             pipeline._video_vae_decode_overlap = video_vae_decode_overlap
+             pipeline._video_vae_tight_tiles = bool(video_vae_tight_tiles)
++            pipeline._video_vae_w8a8 = str(video_vae_w8a8)
++            pipeline._video_vae_batch_tiles = int(video_vae_batch_tiles)
++            pipeline._dump_video_latent = Path(dump_video_latent) if dump_video_latent else None
+             pipeline._video_vae_decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
+             pipeline._audio_loudness_lufs = audio_loudness_lufs
+             pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -393,6 +402,9 @@ class MiniMaxH3Pipeline:
+         pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+         pipeline._video_vae_decode_overlap = video_vae_decode_overlap
+         pipeline._video_vae_tight_tiles = bool(video_vae_tight_tiles)
++        pipeline._video_vae_w8a8 = str(video_vae_w8a8)
++        pipeline._video_vae_batch_tiles = int(video_vae_batch_tiles)
++        pipeline._dump_video_latent = Path(dump_video_latent) if dump_video_latent else None
+         pipeline._video_vae_decoder_path = decoder_path
+         pipeline._audio_loudness_lufs = audio_loudness_lufs
+         pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -1519,10 +1531,20 @@ class MiniMaxH3Pipeline:
+         mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
+         std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
+         latents = latents * std + mean
++        if self._dump_video_latent is not None:
++            # opt-in: the exact VAE-space latent handed to the decoder, for off-device decode A/B
++            self._dump_video_latent.parent.mkdir(parents=True, exist_ok=True)
++            np.save(self._dump_video_latent, np.array(latents.astype(mx.float32)))
+ 
+         from .video_vae import decode_buffer_cache, decoder_rope_cache
+ 
+         self.video_vae.set_fast_qk_norm(self._video_vae_fast_qk_norm)
++        if hasattr(self.video_vae, "set_decode_batch_tiles"):
++            self.video_vae.set_decode_batch_tiles(self._video_vae_batch_tiles)
++        if self._video_vae_w8a8 != "off":
++            # converts once per loaded VAE; the low-memory route reloads it per generation, so the
++            # float copies of converted projections are freed right away
++            self.video_vae.set_decoder_w8a8(self._video_vae_w8a8, drop_float=self._low_memory)
+         # Only the tile decodes run with the buffer cache: the lazily stitched frames are evaluated
+         # by np.array below, after it has been emptied, so the final assembly peaks as before.
+         with decode_buffer_cache(self._video_vae_cache_mb), decoder_rope_cache(self._video_vae_rope_cache):
+diff --git a/minimax_h3_mlx/vae_w8a8.py b/minimax_h3_mlx/vae_w8a8.py
+new file mode 100644
+index 0000000..7a73c5c
+--- /dev/null
++++ b/minimax_h3_mlx/vae_w8a8.py
+@@ -0,0 +1,250 @@
++"""Fused W8A8 ViT-decoder block for the video VAE (opt-in, ``--video-vae-w8a8 fused``).
++
++Builds on ``w8a8.py`` (Hadamard-rotated int8 x int8 GEMMs on the M6 matrix units) and removes the
++pointwise passes around them:
++
++* **RMSNorm folded into the quantizer.** The pre-norm weight multiplies input channels, so it is
++  folded into the projection weight's columns before rotation. The 1/rms factor is a per-row scalar:
++  symmetric per-row quantization is invariant to it, so the int8 codes of ``rot(x)`` and
++  ``rot(x / rms)`` are identical and only the row scale changes. The rotate-and-quantize kernel
++  therefore reads the raw residual stream and also accumulates sum(x^2) (the Hadamard transform is
++  orthonormal, so the rotated sum of squares equals the original one); the row scale becomes
++  ``max|rot x| / 127 * rsqrt(mean(x^2) + eps)``.
++* **Bias, layer scale and residual in the GEMM epilogue.** ``x + (W o + b) * g`` is
++  ``x + o (W diag(g))^T + b g``: ``g`` is folded into the per-channel weight scale and the bias,
++  and the epilogue adds the bias and the residual in float32 before the single bf16 rounding.
++* **Q/K RMSNorm + rotary + head-major layout in one kernel**, writing q, k, v as (B, H, N, D) for SDPA.
++
++Everything is computed in float32 inside the kernels and rounded once, so results differ from the
++bf16 reference path by rounding only (on top of the int8 quantization itself).
++"""
++from __future__ import annotations
++
++import mlx.core as mx
++
++from . import w8a8 as w8
++
++_GEMM_EP_SRC = w8._GEMM_SRC.replace(
++    "y[(size_t)m * N + n] = static_cast<OT>(float(cT[i]) * float(sa[m]) * float(sb[n]));",
++    "float val = float(cT[i]) * float(sa[m]) * float(sb[n]) + float(bias[n]);\n"
++    "        if (HAS_RES) val += float(res[(size_t)m * N + n]);\n"
++    "        y[(size_t)m * N + n] = static_cast<OT>(val);",
++)
++assert "HAS_RES" in _GEMM_EP_SRC
++
++_QROT_NORM_SRC = r"""
++  const int K = x_shape[1];
++  const int row = threadgroup_position_in_grid.x;
++  const uint sg = simdgroup_index_in_threadgroup;
++  const uint lane = thread_index_in_simdgroup;
++  const int nb = K / (32 * EPL);
++  const device T* xr = x + (size_t)row * K;
++  const float norm = rsqrt(float(32 * EPL));
++  float mxv = 0.0f;
++  float ssv = 0.0f;
++  for (int pass = 0; pass < 2; ++pass) {
++    float inv = 0.0f;
++    if (pass == 1) {
++      threadgroup float red[32];
++      threadgroup float red2[32];
++      mxv = simd_max(mxv);
++      ssv = simd_sum(ssv);
++      if (lane == 0) { red[sg] = mxv; red2[sg] = ssv; }
++      threadgroup_barrier(mem_flags::mem_threadgroup);
++      float v = lane < NSGQ ? red[lane] : 0.0f;
++      float v2 = lane < NSGQ ? red2[lane] : 0.0f;
++      float s = max(simd_max(v), 1e-8f) / 127.0f;
++      float tot = simd_sum(v2);
++      if (sg == 0 && lane == 0) sx[row] = s * (NORM ? rsqrt(tot / float(K) + EPS_VALUE) : 1.0f);
++      inv = 1.0f / s;
++    }
++    for (int blk = sg; blk < nb; blk += NSGQ) {
++      const int base = blk * 32 * EPL + lane * EPL;
++      float v[EPL];
++      for (int j = 0; j < EPL; ++j) v[j] = float(xr[base + j]);
++      for (int s = 1; s < EPL; s <<= 1) {
++        for (int j = 0; j < EPL; ++j) {
++          if ((j & s) == 0) { float a = v[j], b = v[j + s]; v[j] = a + b; v[j + s] = a - b; }
++        }
++      }
++      for (ushort ls = 1; ls < 32; ls <<= 1) {
++        const bool upper = (lane & ls) != 0;
++        for (int j = 0; j < EPL; ++j) {
++          float o = simd_shuffle_xor(v[j], ls);
++          v[j] = upper ? (o - v[j]) : (v[j] + o);
++        }
++      }
++      if (pass == 0) {
++        for (int j = 0; j < EPL; ++j) { float t = v[j] * norm; mxv = max(mxv, abs(t)); ssv += t * t; }
++      } else {
++        device char* qr = (device char*)(q + (size_t)row * K + base);
++        for (int j = 0; j < EPL; ++j) qr[j] = char(clamp(rint(v[j] * norm * inv), -127.0f, 127.0f));
++      }
++    }
++  }
++"""
++
++# One thread per (token, head, which in {q, k, v}); qkv rows are per-head interleaved (H, 3, D).
++_QK_ROPE_SRC = r"""
++  const uint gid = thread_position_in_grid.x;
++  const int BN = qkv_shape[0];
++  const int NT = cosv_shape[1];
++  if (gid >= (uint)(BN * H * 3)) return;
++  const int which = gid % 3;
++  const int t = gid / 3;
++  const int h = t % H;
++  const int bn = t / H;
++  const int b = bn / NT;
++  const int n = bn - b * NT;
++  const device T* src = qkv + (size_t)bn * (3 * H * D) + (h * 3 + which) * D;
++  float v[D];
++  for (int i = 0; i < D; ++i) v[i] = float(src[i]);
++  if (which < 2) {
++    float ss = 0.0f;
++    for (int i = 0; i < D; ++i) ss += v[i] * v[i];
++    const float r = rsqrt(ss / float(D) + EPS_VALUE);
++    for (int i = 0; i < D; ++i) v[i] *= r;
++    const device float* c = cosv + (size_t)bn * R;
++    const device float* s = sinv + (size_t)bn * R;
++    float o[R];
++    for (int i = 0; i < R / 2; ++i) o[i] = v[i] * c[i] - v[i + R / 2] * s[i];
++    for (int i = R / 2; i < R; ++i) o[i] = v[i] * c[i] + v[i - R / 2] * s[i];
++    for (int i = 0; i < R; ++i) v[i] = o[i];
++  }
++  const size_t off = (((size_t)b * H + h) * NT + n) * D;
++  if (which == 0) { for (int i = 0; i < D; ++i) qo[off + i] = static_cast<T>(v[i]); }
++  else if (which == 1) { for (int i = 0; i < D; ++i) ko[off + i] = static_cast<T>(v[i]); }
++  else { for (int i = 0; i < D; ++i) vo[off + i] = static_cast<T>(v[i]); }
++"""
++
++_kernels: dict = {}
++
++
++def _kernel(name, inputs, outputs, source, header=""):
++    key = (name, source)
++    if key not in _kernels:
++        _kernels[key] = mx.fast.metal_kernel(name=name, input_names=inputs, output_names=outputs, source=source,
++                                             header=header, ensure_row_contiguous=True)
++    return _kernels[key]
++
++
++def _eps_src(src: str, eps: float) -> str:
++    return src.replace("EPS_VALUE", f"{float(eps):.9e}f")
++
++
++def gemm_ep(a, codes, sa, sb, bias, res=None, *, tile, out_dtype=mx.bfloat16):
++    """y = (a . codes^T) * sa * sb + bias (+ res), float32 epilogue, one rounding to ``out_dtype``."""
++    k = _kernel("vae_w8a8_gemm_ep", ["a", "b", "sa", "sb", "bias", "res"], ["y"], _GEMM_EP_SRC, w8._HEADER)
++    m, kk = a.shape
++    n = codes.shape[0]
++    tm, tn, nsg, swz = tile["tm"], tile["tn"], tile["nsg"], tile["swz"]
++    if n % tn or kk % 32:
++        raise ValueError(f"W8A8 GEMM needs N % {tn} == 0 and K % 32 == 0, got N={n} K={kk}")
++    tiles = ((m + tm - 1) // tm) * ((n + tn - 1) // tn)
++    has_res = res is not None
++    return k(
++        inputs=[a, codes, sa, sb, bias, res if has_res else bias],
++        template=[("AT", mx.int8), ("BT", mx.int8), ("CT", mx.int32), ("OT", out_dtype), ("TM", tm), ("TN", tn),
++                  ("NSG", nsg), ("SWZ", swz), ("RELAX", False), ("HAS_RES", has_res)],
++        grid=(tiles * nsg * 32, 1, 1), threadgroup=(nsg * 32, 1, 1),
++        output_shapes=[(m, n)], output_dtypes=[out_dtype])[0]
++
++
++def qrot_norm(x, hb, eps, *, nsgq=8):
++    """Rotate-and-quantize rows of the raw residual stream; row scale includes the RMSNorm 1/rms."""
++    k = _kernel("vae_w8a8_qrot_norm", ["x"], ["q", "sx"], _eps_src(_QROT_NORM_SRC, eps))
++    m, kk = x.shape
++    q, s = k(inputs=[x], template=[("T", x.dtype), ("EPL", hb // 32), ("NSGQ", nsgq), ("NORM", True)],
++             grid=(m * nsgq * 32, 1, 1), threadgroup=(nsgq * 32, 1, 1),
++             output_shapes=[(m, kk), (m,)], output_dtypes=[mx.int8, mx.float32])
++    return q, s
++
++
++def qk_norm_rope(qkv, cos, sin, heads, dim_head, eps, batch, tokens):
++    """Per-head interleaved qkv [B*N, H*3*D] -> q, k (RMS-normed, rotary on the first R dims), v as (B, H, N, D)."""
++    rdim = int(cos.shape[-1])
++    k = _kernel("vae_qk_norm_rope", ["qkv", "cosv", "sinv"], ["qo", "ko", "vo"], _eps_src(_QK_ROPE_SRC, eps))
++    cos = cos.reshape(cos.shape[0], cos.shape[1], rdim).astype(mx.float32)
++    sin = sin.reshape(sin.shape[0], sin.shape[1], rdim).astype(mx.float32)
++    if cos.shape[0] != batch:
++        cos = mx.broadcast_to(cos, (batch, tokens, rdim))
++        sin = mx.broadcast_to(sin, (batch, tokens, rdim))
++    total = qkv.shape[0] * heads * 3
++    shape = (batch, heads, tokens, dim_head)
++    q, kk, v = k(inputs=[qkv, cos, sin], template=[("T", qkv.dtype), ("H", heads), ("D", dim_head), ("R", rdim)],
++                 grid=(total, 1, 1), threadgroup=(256, 1, 1),
++                 output_shapes=[shape, shape, shape], output_dtypes=[qkv.dtype] * 3)
++    return q, kk, v
++
++
++_hadamards: dict = {}
++
++
++@mx.compile
++def _convert(w, col, row, h):
++    """Same math as ``w8a8.convert_weight`` (float32 rotation, symmetric per-channel int8), with the
++    input-channel scale ``col`` applied before rotation and ``row`` folded into the output scale;
++    compiled so the pointwise passes fuse (36 blocks: ~1.7 s -> ~0.8 s on M6)."""
++    n, k = w.shape
++    hb = h.shape[0]
++    wf = ((w.astype(mx.float32) * col[None, :]).reshape(n, k // hb, hb) @ h).reshape(n, k)
++    s = mx.maximum(mx.max(mx.abs(wf), axis=1), 1e-8) / 127.0
++    q = mx.clip(mx.round(wf / s[:, None]), -127, 127).astype(mx.int8)
++    return q, s * row
++
++
++class FusedProjection:
++    """int8 codes + per-channel float32 scale and bias (layer scale already folded in). Lazy: the
++    caller evaluates (one ``mx.eval`` per block)."""
++
++    def __init__(self, weight: mx.array, bias: mx.array | None, *, col_scale=None, row_scale=None):
++        import numpy as np
++
++        n, k = weight.shape
++        hb = w8.hadamard_block(int(k))
++        if hb not in _hadamards:
++            _hadamards[hb] = mx.array(w8.hadamard(hb).astype(np.float32))
++        col = mx.ones((k,), mx.float32) if col_scale is None else col_scale.astype(mx.float32)
++        row = mx.ones((n,), mx.float32) if row_scale is None else row_scale.astype(mx.float32)
++        codes, scale = _convert(weight, col, row, _hadamards[hb])
++        b = mx.zeros((n,), mx.float32) if bias is None else bias.astype(mx.float32)
++        self.codes, self.scale, self.bias, self.hb = codes, scale, b * row, int(hb)
++        self.tile = w8.pick_tile(int(k), int(n))
++
++    def arrays(self):
++        return [self.codes, self.scale, self.bias]
++
++
++class FusedBlock:
++    """The four projections of one ViTBlock, prepared for :func:`fused_block_forward`."""
++
++    def __init__(self, block):
++        attn, ff = block.attn, block.ff
++        self.qkv = FusedProjection(attn.to_qkv.weight, attn.to_qkv.bias if "bias" in attn.to_qkv else None,
++                                   col_scale=block.norm1.weight)
++        self.out = FusedProjection(attn.to_out.weight, attn.to_out.bias if "bias" in attn.to_out else None,
++                                   row_scale=block.scale1)
++        self.w1 = FusedProjection(ff.w1.weight, ff.w1.bias if "bias" in ff.w1 else None, col_scale=block.norm2.weight)
++        self.w2 = FusedProjection(ff.w2.weight, ff.w2.bias if "bias" in ff.w2 else None, row_scale=block.scale2)
++        self.norm1_eps = float(block.norm1.eps)
++        self.norm2_eps = float(block.norm2.eps)
++        self.attn_eps = float(attn.eps)
++        self.heads, self.dim_head, self.scale = attn.heads, attn.dim_head, attn.scale
++        mx.eval([a for p in (self.qkv, self.out, self.w1, self.w2) for a in p.arrays()])
++
++
++def fused_block_forward(f: FusedBlock, x: mx.array, rotary) -> mx.array:
++    b, n, dim = x.shape
++    x2 = x.reshape(b * n, dim)
++    qa, sa = qrot_norm(x2, f.qkv.hb, f.norm1_eps)
++    qkv = gemm_ep(qa, f.qkv.codes, sa, f.qkv.scale, f.qkv.bias, tile=f.qkv.tile, out_dtype=x.dtype)
++    q, k, v = qk_norm_rope(qkv, rotary[0], rotary[1], f.heads, f.dim_head, f.attn_eps, b, n)
++    o = mx.fast.scaled_dot_product_attention(q, k, v, scale=f.scale)
++    o = o.transpose(0, 2, 1, 3).reshape(b * n, f.heads * f.dim_head)
++    qo, so = w8.quant_rows_int8_hadamard(o, f.out.hb)
++    x2 = gemm_ep(qo, f.out.codes, so, f.out.scale, f.out.bias, x2, tile=f.out.tile, out_dtype=x.dtype)
++    qf, sf = qrot_norm(x2, f.w1.hb, f.norm2_eps)
++    fused = gemm_ep(qf, f.w1.codes, sf, f.w1.scale, f.w1.bias, tile=f.w1.tile, out_dtype=x.dtype)
++    qs, ss = w8.quant_swiglu_rows_int8_hadamard(fused, f.w2.hb)
++    x2 = gemm_ep(qs, f.w2.codes, ss, f.w2.scale, f.w2.bias, x2, tile=f.w2.tile, out_dtype=x.dtype)
++    return x2.reshape(b, n, dim)
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 226cff3..578579e 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -346,6 +346,9 @@ class ViTAttention(nn.Module):
+     """
+ 
+     fast_qk_norm: bool = False
++    # Optional W8A8 projections (plain objects, not parameters); see VideoVAE.set_decoder_w8a8.
++    w8a8_qkv = None
++    w8a8_out = None
+ 
+     def __init__(self, dim: int, heads: int, dim_head: int, eps: float = 1e-5, bias: bool = True):
+         super().__init__()
+@@ -365,7 +368,7 @@ class ViTAttention(nn.Module):
+     def __call__(self, x: mx.array, rotary: tuple[mx.array, mx.array] | None = None) -> mx.array:
+         b, n, _ = x.shape
+         # Per-head interleaved, as in the DiT: (..., heads, 3, head_dim).
+-        qkv = self.to_qkv(x).reshape(b, n, self.heads, 3, self.dim_head)
++        qkv = (self.to_qkv(x) if self.w8a8_qkv is None else self.w8a8_qkv(x)).reshape(b, n, self.heads, 3, self.dim_head)
+         q, k, v = qkv[:, :, :, 0], qkv[:, :, :, 1], qkv[:, :, :, 2]
+ 
+         if self.fast_qk_norm:
+@@ -383,11 +386,20 @@ class ViTAttention(nn.Module):
+         v = v.transpose(0, 2, 1, 3)
+         out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale)
+         out = out.transpose(0, 2, 1, 3).reshape(b, n, self.heads * self.dim_head)
+-        return self.to_out(out)
++        return self.to_out(out) if self.w8a8_out is None else self.w8a8_out(out)
+ 
+ 
+ class ViTFeedForward(nn.Module):
+-    """Gated SwiGLU FFN. ``w1`` is the fused ``[gate; up]`` projection."""
++    """Gated SwiGLU FFN. ``w1`` is the fused ``[gate; up]`` projection.
++
++    With W8A8 attached (``VideoVAE.set_decoder_w8a8``) ``w1`` runs as int8 x int8 on the matrix
++    units, and ``w2``'s input quantization reads the fused ``[gate; up]`` row directly, computing
++    SiLU(gate) * up in float32 inside the rotate-and-quantize kernel (the bf16 product is never
++    materialized).
++    """
++
++    w8a8_w1 = None
++    w8a8_w2 = None
+ 
+     def __init__(self, dim: int, mult: int = 4, bias: bool = True):
+         super().__init__()
+@@ -397,7 +409,9 @@ class ViTFeedForward(nn.Module):
+         self._inner = inner
+ 
+     def __call__(self, x: mx.array) -> mx.array:
+-        fused = self.w1(x)
++        fused = self.w1(x) if self.w8a8_w1 is None else self.w8a8_w1(x)
++        if self.w8a8_w2 is not None:
++            return self.w8a8_w2.swiglu(fused)
+         gate, up = fused[..., : self._inner], fused[..., self._inner :]
+         return self.w2(nn.silu(gate) * up)
+ 
+@@ -408,6 +422,8 @@ class ViTBlock(nn.Module):
+     Both norms run in float32 regardless of the compute dtype, as in the reference.
+     """
+ 
++    w8a8_fused = None  # vae_w8a8.FusedBlock when ``--video-vae-w8a8 fused`` (plain object, not a parameter)
++
+     def __init__(self, dim: int, heads: int, dim_head: int, ffn_mult: int = 4, eps: float = 1e-5):
+         super().__init__()
+         self.norm1 = nn.RMSNorm(dim, eps=eps)
+@@ -418,6 +434,10 @@ class ViTBlock(nn.Module):
+         self.scale2 = mx.zeros((dim,))
+ 
+     def __call__(self, x: mx.array, rotary: tuple[mx.array, mx.array] | None = None) -> mx.array:
++        if self.w8a8_fused is not None and rotary is not None:
++            from .vae_w8a8 import fused_block_forward
++
++            return fused_block_forward(self.w8a8_fused, x, rotary)
+         h = self.norm1(x.astype(mx.float32)).astype(x.dtype)
+         x = x + self.attn(h, rotary) * self.scale1
+         h = self.norm2(x.astype(mx.float32)).astype(x.dtype)
+@@ -491,7 +511,12 @@ class ViTDecoder3d(nn.Module):
+         # Profiling forces extra evaluation boundaries; these numbers are diagnostic only.
+         from .forward_profile import current_profiler
+         profiler = current_profiler()
+-        if profiler is None or not getattr(profiler, "video_vae_stage_profile", False):
++        w8a8_active = any(
++            blk.w8a8_fused is not None or blk.ff.w8a8_w1 is not None or blk.attn.w8a8_qkv is not None
++            for blk in self.transformer_blocks
++        )
++        # the stage diagnostic calls the float sub-modules directly, so it is skipped under W8A8
++        if profiler is None or not getattr(profiler, "video_vae_stage_profile", False) or w8a8_active:
+             for block in self.transformer_blocks:
+                 tokens = block(tokens, rotary)
+                 mx.eval(tokens)
+@@ -546,6 +571,85 @@ class VideoVAE(nn.Module):
+         self.tile_sample_min_overlap_height = 64
+         self.tile_sample_min_overlap_width = 64
+ 
++    batch_tiles: int = 1
++    decoder_w8a8: str = "off"
++
++    def set_decode_batch_tiles(self, n: int) -> None:
++        """Decode up to ``n`` equal-shaped spatial tiles of a clip as one batch (1 = one at a time).
++
++        Every tile of a clip has the same shape (``_split_tiles`` returns one tile size per axis),
++        so they stack along the batch axis: one pass through the 36 blocks instead of ``n``, with
++        ``n`` times the matmul rows. Each tile still attends only within itself.
++        """
++        n = int(n)
++        if n < 1:
++            raise ValueError("batch_tiles must be >= 1")
++        self.batch_tiles = n
++
++    def set_decoder_w8a8(self, mode: str, *, drop_float: bool = False) -> float:
++        """Route ViT decoder projections through W8A8 Hadamard int8 GEMMs (see ``w8a8.py``).
++
++        ``off`` restores the bf16/float projections; ``ffn`` converts ``ff.w1``/``ff.w2``; ``all``
++        also ``attn.to_qkv``/``attn.to_out``; ``fused`` is ``all`` with the norms, biases, layer
++        scales, residuals and Q/K norm + rotary fused around the GEMMs (``vae_w8a8.py``). Weights are rotated and quantized from the loaded
++        decoder weights on first use (per output channel, symmetric). ``drop_float`` frees each
++        converted layer's float weight (it cannot be switched back to ``off`` afterwards). Returns
++        seconds spent.
++        """
++        import time
++
++        from . import w8a8 as w8
++
++        if mode not in ("off", "ffn", "all", "fused"):
++            raise ValueError(f"decoder_w8a8 must be off, ffn, all or fused, got {mode!r}")
++        started = time.perf_counter()
++        blocks = getattr(self.decoder, "transformer_blocks", ())
++        if mode == "fused":
++            from .vae_w8a8 import FusedBlock
++
++            for block in blocks:
++                for owner, attr in ((block.ff, "w8a8_w1"), (block.ff, "w8a8_w2"), (block.attn, "w8a8_qkv"),
++                                    (block.attn, "w8a8_out")):
++                    owner.__dict__.pop(attr, None)
++                if block.__dict__.get("w8a8_fused") is None:
++                    if block.ff.w1.weight.size == 0:
++                        raise RuntimeError("decoder float weights were dropped; reload the VAE to change W8A8 mode")
++                    object.__setattr__(block, "w8a8_fused", FusedBlock(block))
++                    if drop_float:
++                        for linear in (block.attn.to_qkv, block.attn.to_out, block.ff.w1, block.ff.w2):
++                            linear.weight = mx.zeros((0,), dtype=linear.weight.dtype)
++            self.decoder_w8a8 = mode
++            return time.perf_counter() - started
++        for block in blocks:
++            if block.__dict__.get("w8a8_fused") is not None:
++                if block.ff.w1.weight.size == 0:
++                    raise RuntimeError("decoder float weights were dropped; reload the VAE to change W8A8 mode")
++                block.__dict__.pop("w8a8_fused")
++        targets = {"ffn": ("ff.w1", "ff.w2"), "all": ("ff.w1", "ff.w2", "attn.to_qkv", "attn.to_out")}.get(mode, ())
++        for block in blocks:
++            for path, owner, attr, name in (("ff.w1", block.ff, "w8a8_w1", "w1"), ("ff.w2", block.ff, "w8a8_w2", "w2"),
++                                            ("attn.to_qkv", block.attn, "w8a8_qkv", "to_qkv"),
++                                            ("attn.to_out", block.attn, "w8a8_out", "to_out")):
++                if path not in targets:
++                    if owner.__dict__.get(attr) is not None and getattr(owner, name).weight.size == 0:
++                        raise RuntimeError("decoder float weights were dropped; reload the VAE to change W8A8 mode")
++                    owner.__dict__.pop(attr, None)
++                    continue
++                if owner.__dict__.get(attr) is not None:
++                    continue
++                linear = getattr(owner, name)
++                if linear.weight.size == 0:
++                    raise RuntimeError("decoder float weights were dropped; reload the VAE to change W8A8 mode")
++                codes, scale, hb = w8.convert_weight(linear.weight)
++                bias = linear.bias if "bias" in linear else None
++                proj = w8.W8A8Projection(codes, scale, hb, bias)
++                mx.eval(proj.codes, proj.scale)
++                object.__setattr__(owner, attr, proj)
++                if drop_float:
++                    linear.weight = mx.zeros((0,), dtype=linear.weight.dtype)
++        self.decoder_w8a8 = mode
++        return time.perf_counter() - started
++
+     def set_fast_qk_norm(self, enabled: bool) -> None:
+         """Select the decoder's Q/K RMSNorm kernel (see :class:`ViTAttention`); off is the reference."""
+         for block in getattr(self.decoder, "transformer_blocks", ()):
+@@ -649,6 +753,8 @@ class VideoVAE(nn.Module):
+         y_idx, y_len, y_ov = self._split_tiles(h, self.tile_sample_min_height, height_overlap, tight=tight_tiles)
+         x_idx, x_len, x_ov = self._split_tiles(w, self.tile_sample_min_width, width_overlap, tight=tight_tiles)
+ 
++        if self.batch_tiles > 1 and z.shape[0] == 1:
++            return self._decode_clip_batched(z, y_idx, y_len, y_ov, x_idx, x_len, x_ov)
+         rows = []
+         for i_pos, i_len in zip(y_idx, y_len):
+             row = []
+@@ -666,6 +772,27 @@ class VideoVAE(nn.Module):
+             rows.append(row)
+         return self._stitch_tiles(rows, y_ov, x_ov, 2, 3)
+ 
++    def _decode_clip_batched(self, z, y_idx, y_len, y_ov, x_idx, x_len, x_ov) -> mx.array:
++        """As the tiled loop in :meth:`_decode_clip`, but ``batch_tiles`` tiles per decoder pass."""
++        ratio = self.config.spatial_compression_ratio
++        coords = [(i, j) for i in range(len(y_idx)) for j in range(len(x_idx))]
++        tiles = [
++            z[:, :, y_idx[i] // ratio : (y_idx[i] + y_len[i]) // ratio,
++              x_idx[j] // ratio : (x_idx[j] + x_len[j]) // ratio, :]
++            for i, j in coords
++        ]
++        decoded_tiles = {}
++        n = self.batch_tiles
++        for start in range(0, len(tiles), n):
++            group = tiles[start : start + n]
++            batch = mx.concatenate(group, axis=0) if len(group) > 1 else group[0]
++            decoded = self.decoder(self.post_quant_conv(batch))
++            mx.eval(decoded)
++            for k, coord in enumerate(coords[start : start + n]):
++                decoded_tiles[coord] = decoded[k : k + 1]
++        rows = [[decoded_tiles[(i, j)] for j in range(len(x_idx))] for i in range(len(y_idx))]
++        return self._stitch_tiles(rows, y_ov, x_ov, 2, 3)
++
+     # -- public API (channels-first, matching the reference) --------------------------------
+ 
+     def encode(self, x: mx.array) -> mx.array:
+diff --git a/minimax_h3_mlx/w8a8.py b/minimax_h3_mlx/w8a8.py
+index 58fceec..3e65053 100644
+--- a/minimax_h3_mlx/w8a8.py
++++ b/minimax_h3_mlx/w8a8.py
+@@ -131,8 +131,20 @@ _QROT_SRC = r"""
+   }
+ """
+ 
++# Same rotate-and-quantize, but the input row is a fused [gate; up] projection (width 2K) and the
++# value rotated is SiLU(gate) * up, computed in float32 (used by the video VAE decoder's FFN).
++_QROT_SWIGLU_SRC = (
++    _QROT_SRC.replace("const int K = x_shape[1];", "const int K = x_shape[1] / 2;")
++    .replace("const device T* xr = x + (size_t)row * K;", "const device T* xr = x + (size_t)row * 2 * K;")
++    .replace("for (int j = 0; j < EPL; ++j) v[j] = float(xr[base + j]);",
++             "for (int j = 0; j < EPL; ++j) { float g = float(xr[base + j]); float u = float(xr[K + base + j]);"
++             " v[j] = g / (1.0f + metal::exp(-g)) * u; }")
++)
++assert _QROT_SWIGLU_SRC.count("x_shape[1] / 2") == 1 and "metal::exp(-g)" in _QROT_SWIGLU_SRC
++
+ _gemm_kernel = None
+ _qrot_kernel = None
++_qrot_swiglu_kernel = None
+ 
+ 
+ def hadamard_block(k: int, max_block: int = 256) -> int:
+@@ -229,6 +241,24 @@ def quant_rows_int8_hadamard(x: mx.array, hb: int, nsgq: int = 8) -> tuple[mx.ar
+     return q, s
+ 
+ 
++def quant_swiglu_rows_int8_hadamard(fused: mx.array, hb: int, nsgq: int = 8) -> tuple[mx.array, mx.array]:
++    """``fused`` [M, 2K] = [gate | up] -> int8 codes of rot(SiLU(gate) * up) [M, K] and per-row scale [M]."""
++    global _qrot_swiglu_kernel
++    if _qrot_swiglu_kernel is None:
++        _qrot_swiglu_kernel = mx.fast.metal_kernel(
++            name="w8a8_qrot_swiglu", input_names=["x"], output_names=["q", "sx"],
++            source=_QROT_SWIGLU_SRC, ensure_row_contiguous=True)
++    m, k2 = fused.shape
++    k = k2 // 2
++    if k2 % 2 or k % hb or hb % 32:
++        raise ValueError(f"rotation block {hb} must be a multiple of 32 dividing K={k} (fused width {k2})")
++    q, s = _qrot_swiglu_kernel(
++        inputs=[fused], template=[("T", fused.dtype), ("EPL", hb // 32), ("NSGQ", nsgq)],
++        grid=(m * nsgq * 32, 1, 1), threadgroup=(nsgq * 32, 1, 1),
++        output_shapes=[(m, k), (m,)], output_dtypes=[mx.int8, mx.float32])
++    return q, s
++
++
+ class W8A8Projection:
+     """One converted projection. A plain object (not an nn.Module), so attaching it to a module does
+     not add parameters to the checkpoint tree."""
+@@ -252,6 +282,18 @@ class W8A8Projection:
+             y = y + self.bias.astype(y.dtype)
+         return y.reshape(*lead, y.shape[-1])
+ 
++    def swiglu(self, fused: mx.array) -> mx.array:
++        """This projection applied to SiLU(gate) * up, where ``fused`` = [gate | up] (width 2K)."""
++        k = int(self.codes.shape[1])
++        if int(fused.shape[-1]) != 2 * k:
++            raise ValueError(f"W8A8 SwiGLU projection expects {2 * k} fused features, got {fused.shape[-1]}")
++        lead = fused.shape[:-1]
++        q, sx = quant_swiglu_rows_int8_hadamard(fused.reshape(-1, 2 * k), self.hb)
++        y = int8_gemm(q, self.codes, sx, self.scale, out_dtype=fused.dtype, **self.tile)
++        if self.bias is not None:
++            y = y + self.bias.astype(y.dtype)
++        return y.reshape(*lead, y.shape[-1])
++
+ 
+ def attach_block(block, projections: dict | None) -> None:
+     """Route a TransformerBlock's four projections through W8A8 (``None`` restores the default path)."""

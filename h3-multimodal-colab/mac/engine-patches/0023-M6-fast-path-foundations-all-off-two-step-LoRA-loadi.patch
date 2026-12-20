@@ -1,0 +1,3543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 13:24:34 +0800
+Subject: [PATCH 23/46] M6 fast path foundations (all off): two-step LoRA
+ loading, draft-then-refine, W8A8 projections, fc2 split-K, pruned VAE
+ decoder, loudness target
+
+- --turbo-lora-alpha and plain PEFT keys for the pDMD two-step LoRA
+- --draft-resolution / --draft-upsample: first forwards on a smaller canvas, the
+  clean estimate upsampled and re-noised for the full-canvas refine
+- --w8a8-weights: int8 weight + activation projections on the GPU matrix units
+  (Hadamard-rotated; scripts/convert_int8_w8a8.py builds the store)
+- --fc2-split-k, --video-vae-decoder (pruned decoder), --video-vae-cache-mb
+- --audio-loudness-lufs: one static gain before the clamp
+---
+ minimax_h3_mlx/audio_vae.py          |  12 +-
+ minimax_h3_mlx/dit.py                |  47 +++
+ minimax_h3_mlx/generate_cli.py       | 157 ++++++++-
+ minimax_h3_mlx/latent_resize.py      |  90 ++++++
+ minimax_h3_mlx/load.py               |  90 ++++++
+ minimax_h3_mlx/loudness.py           | 146 +++++++++
+ minimax_h3_mlx/pipeline.py           | 460 +++++++++++++++++++++++----
+ minimax_h3_mlx/streaming.py          |  42 +++
+ minimax_h3_mlx/video_vae.py          |  52 ++-
+ minimax_h3_mlx/w8a8.py               | 403 +++++++++++++++++++++++
+ scripts/bench_video_vae_decode.py    | 264 +++++++++++++++
+ scripts/check_latent_upsample.py     | 114 +++++++
+ scripts/convert_int8_w8a8.py         | 167 ++++++++++
+ scripts/run_tests.sh                 |   2 +
+ tests/test_audio_loudness.py         | 105 ++++++
+ tests/test_draft_refine.py           | 362 +++++++++++++++++++++
+ tests/test_fast_linears.py           | 264 +++++++++++++++
+ tests/test_generate_cli.py           |  20 ++
+ tests/test_pruned_video_decoder.py   | 112 +++++++
+ tests/test_video_vae_decode_cache.py | 155 +++++++++
+ 20 files changed, 2991 insertions(+), 73 deletions(-)
+ create mode 100644 minimax_h3_mlx/latent_resize.py
+ create mode 100644 minimax_h3_mlx/loudness.py
+ create mode 100644 minimax_h3_mlx/w8a8.py
+ create mode 100644 scripts/bench_video_vae_decode.py
+ create mode 100644 scripts/check_latent_upsample.py
+ create mode 100644 scripts/convert_int8_w8a8.py
+ create mode 100644 tests/test_audio_loudness.py
+ create mode 100644 tests/test_draft_refine.py
+ create mode 100644 tests/test_fast_linears.py
+ create mode 100644 tests/test_pruned_video_decoder.py
+ create mode 100644 tests/test_video_vae_decode_cache.py
+
+diff --git a/minimax_h3_mlx/audio_vae.py b/minimax_h3_mlx/audio_vae.py
+index 066647a..582b3f0 100644
+--- a/minimax_h3_mlx/audio_vae.py
++++ b/minimax_h3_mlx/audio_vae.py
+@@ -438,7 +438,7 @@ class BigVGANDecoder(nn.Module):
+         self.activation_post = Activation1d(SnakeBeta(channels))
+         self.conv_post = WNConv1d(channels, 1, 7, 1, padding=3, bias=False)
+ 
+-    def __call__(self, x: mx.array) -> mx.array:
++    def __call__(self, x: mx.array, clamp: bool = True) -> mx.array:
+         x = self.conv_pre(x)
+         for i in range(self.num_upsamples):
+             x = self.ups[i][0](x)
+@@ -448,7 +448,8 @@ class BigVGANDecoder(nn.Module):
+                 residual = block if residual is None else residual + block
+             x = residual / self.num_kernels
+         x = self.conv_post(self.activation_post(x))
+-        return mx.clip(x, -1.0, 1.0)
++        # `clamp=False` hands back the raw output, so a gain can be applied before the clamp
++        return mx.clip(x, -1.0, 1.0) if clamp else x
+ 
+ 
+ class AudioVAE(nn.Module):
+@@ -496,12 +497,13 @@ class AudioVAE(nn.Module):
+         mean, logs = self.mean_proj(h), self.logs_proj(h)
+         return mean.transpose(0, 2, 1), logs.transpose(0, 2, 1)
+ 
+-    def decode(self, latents: mx.array) -> mx.array:
+-        """Decode ``(B, 32, num_frames)`` latents into ``(B, 1, num_frames * 800)``, clamped to [-1, 1]."""
++    def decode(self, latents: mx.array, clamp: bool = True) -> mx.array:
++        """Decode ``(B, 32, num_frames)`` latents into ``(B, 1, num_frames * 800)``, clamped to [-1, 1]
++        unless ``clamp=False``."""
+         if latents.ndim != 3:
+             raise ValueError(
+                 f"`latents` must have shape (batch, latent_channels, num_frames), got {latents.shape}."
+             )
+         x = latents.transpose(0, 2, 1)
+-        out = self.decoder(self.dec_in_proj(x))
++        out = self.decoder(self.dec_in_proj(x), clamp=clamp)
+         return out.transpose(0, 2, 1)
+diff --git a/minimax_h3_mlx/dit.py b/minimax_h3_mlx/dit.py
+index ba4cb5f..4fd373c 100644
+--- a/minimax_h3_mlx/dit.py
++++ b/minimax_h3_mlx/dit.py
+@@ -1065,6 +1065,25 @@ def sdpa_headgroup_split_rank4(
+     return mx.concatenate(outputs, axis=1)
+ 
+ 
++# fc2 input-feature (K) chunks for quantized fc2 (0 = one quantized_matmul, the default). fc2 has a
++# long K (14336) and a narrow N (5376), and MLX's single qmm call runs it at about 60% of the rate of
++# the wide projections; four K-chunks summed run it at 15,476 rows in 178 ms instead of 253 ms on an
++# Apple M6 (off-device bench). Each chunk is rounded to the activation dtype before the sum, so the
++# output differs from one call by bf16 partial-sum rounding (0.35% relative). Applies with or without
++# a LoRA: the LoRA delta is added outside the base projection. Set from --fc2-split-k; off (0) until
++# the on-device A/B adopts it.
++FC2_SPLIT_K_DEFAULT = 0
++_fc2_split_k = FC2_SPLIT_K_DEFAULT
++
++
++def set_fc2_split_k(chunks: int) -> None:
++    global _fc2_split_k
++    chunks = int(chunks)
++    if chunks < 0:
++        raise ValueError(f"fc2 split-K chunks must be >= 0, got {chunks}")
++    _fc2_split_k = chunks
++
++
+ # Heads per SDPA call for the default attention path (0 = one call over all heads). Apple GPUs run
+ # the 56 heads of one call side by side, so every head's K/V competes for the same cache; one head at
+ # a time keeps its K/V resident. Apple M6, bf16, per block: 13.7k rows 499 -> 344 ms, 16.4k rows
+@@ -1414,6 +1433,12 @@ class Attention(nn.Module):
+ 
+     def _qkv_project(self, x: mx.array, lora=None) -> mx.array:
+         x = self._pre_qkv_input(x, lora=lora)
++        capture = getattr(self, "linear_capture", None)
++        if capture is not None:  # --w8a8-capture: record real inputs of selected blocks
++            capture("attn.qkv_proj", self.qkv_proj, x)
++        w8a8 = getattr(self, "w8a8_qkv", None)
++        if w8a8 is not None:  # --w8a8-weights; any LoRA delta is added by the caller in bf16
++            return w8a8(x)
+         if self.use_qkv_headgroup_row_sliced_qmm_candidate and lora is None:
+             return qkv_headgroup_row_sliced_projection(
+                 self.qkv_proj,
+@@ -1737,6 +1762,12 @@ class Attention(nn.Module):
+ 
+     def _out_project(self, x: mx.array, lora=None) -> mx.array:
+         x = self._pre_out_project_input(x, lora=lora)
++        capture = getattr(self, "linear_capture", None)
++        if capture is not None:  # --w8a8-capture: record real inputs of selected blocks
++            capture("attn.out_proj", self.out_proj, x)
++        w8a8 = getattr(self, "w8a8_out", None)
++        if w8a8 is not None:  # --w8a8-weights; any LoRA delta is added by the caller in bf16
++            return w8a8(x)
+         if self.use_out_dense_dequant_candidate and lora is None:
+             return dense_linear_projection(self.out_proj, x, self._out_dense_dequant_weight())
+         if self.use_out_tiled_dense_dequant_candidate and lora is None:
+@@ -1995,6 +2026,12 @@ class FeedForward(nn.Module):
+ 
+     def _fc1_project(self, x: mx.array, lora=None) -> mx.array:
+         x = self._pre_fc1_input(x, lora=lora)
++        capture = getattr(self, "linear_capture", None)
++        if capture is not None:  # --w8a8-capture: record real inputs of selected blocks
++            capture("mlp.fc1", self.fc1, x)
++        w8a8 = getattr(self, "w8a8_fc1", None)
++        if w8a8 is not None:  # --w8a8-weights; any LoRA delta is added by the caller in bf16
++            return w8a8(x)
+         if self.use_ffn_fc1_split_gate_value_quantized_qmm_candidate and lora is None:
+             gate, value = self._fc1_gate_value_from_prepared_input(x)
+             return mx.concatenate([gate, value], axis=-1)
+@@ -2505,6 +2542,16 @@ class FeedForward(nn.Module):
+ 
+     def _fc2_project(self, hidden: mx.array, lora=None) -> mx.array:
+         hidden = self._pre_fc2_hidden(hidden, lora=lora)
++        capture = getattr(self, "linear_capture", None)
++        if capture is not None:  # --w8a8-capture: record real inputs of selected blocks
++            capture("mlp.fc2", self.fc2, hidden)
++        w8a8 = getattr(self, "w8a8_fc2", None)
++        if w8a8 is not None:  # --w8a8-weights; any LoRA delta is added by the caller in bf16
++            return w8a8(hidden)
++        if _fc2_split_k > 1 and getattr(self.fc2, "scales", None) is not None:
++            groups = int(self.fc2.scales.shape[1])
++            chunk_groups = -(-groups // _fc2_split_k)
++            return quantized_matmul_input_chunked_projection(self.fc2, hidden, chunk_groups)
+         if self.use_ffn_fc2_input_chunked_qmm_candidate and lora is None:
+             return quantized_matmul_input_chunked_projection(self.fc2, hidden, self.ffn_fc2_input_chunk_groups)
+         if self.use_ffn_fc2_tiled_dense_dequant_candidate and lora is None:
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 732a9ce..7524da0 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -188,6 +188,47 @@ def build_parser() -> argparse.ArgumentParser:
+         help="canvas override as WIDTHxHEIGHT; both dimensions must be positive multiples of 32",
+     )
+     parser.add_argument("--height", type=int, default=None, help="legacy canvas override, multiple of 32")
++    parser.add_argument(
++        "--draft-resolution",
++        type=_parse_resolution,
++        default=None,
++        metavar="WIDTHxHEIGHT",
++        help="draft-then-refine (off by default; text-only runs): denoise the first forwards on this smaller "
++        "canvas, upsample the clean estimate in latent space, re-noise it and finish on the full canvas",
++    )
++    parser.add_argument(
++        "--draft-steps",
++        type=int,
++        default=None,
++        help="forwards on the draft canvas; the full canvas runs the rest of the same schedule "
++        "(default: all but the last). With --refine-sigma the draft runs the whole schedule",
++    )
++    parser.add_argument(
++        "--refine-sigma",
++        type=float,
++        default=None,
++        help="finish the whole draft schedule, then re-noise its result to this sigma in (0, 1) and run "
++        "--refine-steps full-canvas forwards down to 0",
++    )
++    parser.add_argument(
++        "--refine-steps",
++        type=int,
++        default=None,
++        help="full-canvas forwards after --refine-sigma (default 1)",
++    )
++    parser.add_argument(
++        "--draft-upsample",
++        choices=("bilinear", "bicubic", "lanczos3"),
++        default="bilinear",
++        help="latent resampling kernel from the draft canvas to the full canvas",
++    )
++    parser.add_argument(
++        "--refine-audio",
++        choices=("renoise", "hold"),
++        default="renoise",
++        help="with --refine-sigma: the refine forwards see the draft's final audio re-noised to the matching "
++        "audio sigma (renoise) or clean (hold); the draft's audio is the output either way",
++    )
+     parser.add_argument("--width", type=int, default=None, help="legacy canvas override, multiple of 32")
+     parser.add_argument("--image", action="append", default=None, help="keyframe image (repeatable)")
+     parser.add_argument(
+@@ -326,6 +367,39 @@ def build_parser() -> argparse.ArgumentParser:
+         default="float32",
+         help="video VAE decode precision; bfloat16 halves its 10.4 GB of weights (the released weights are float32)",
+     )
++    parser.add_argument(
++        "--video-vae-cache-mb",
++        type=float,
++        default=0.0,
++        help="let MLX recycle up to this many MB of freed buffers during the video VAE decode, even when "
++        "--low-memory has set the cache limit to 0 (bit-identical output; emptied when the decode ends; "
++        "0 = off; the measured knee is 256 for a bfloat16 decode, 512 for float32)",
++    )
++    parser.add_argument(
++        "--video-vae-decoder",
++        default=None,
++        help="decode with this pruned ViT decoder instead of the released 36-block one, e.g. LightVAE-Lite's "
++        "lightvae-lite-h3-decoder.safetensors (12 blocks, diffusers naming; not the reference decoder)",
++    )
++    parser.add_argument(
++        "--audio-loudness-lufs",
++        type=float,
++        default=None,
++        help="apply one static gain to the decoded audio, before its [-1, 1] clamp, so its integrated loudness "
++        "(ITU-R BS.1770) is this many LUFS, e.g. -16 (default: off, audio as decoded)",
++    )
++    parser.add_argument(
++        "--audio-true-peak-db",
++        type=float,
++        default=-1.0,
++        help="with --audio-loudness-lufs: lower the gain so the 4x-oversampled true peak stays at or below this (dBTP)",
++    )
++    parser.add_argument(
++        "--video-vae-fast-qk-norm",
++        action="store_true",
++        help="fused mx.fast.rms_norm for the video VAE decoder's Q/K norm (not bit-identical: in bfloat16 "
++        "~7 elements per million of the normed Q/K differ by 1 ulp; in float32 about half by up to 6 ulp)",
++    )
+     parser.add_argument("--ffmpeg", default=None, help="ffmpeg executable used for MP4 muxing; may be repo-local or an absolute path")
+     parser.add_argument("--require-muxed-mp4", action="store_true", help="fail instead of writing frames+WAV fallback if MP4 muxing fails")
+     parser.add_argument(
+@@ -388,6 +462,40 @@ def build_parser() -> argparse.ArgumentParser:
+         default=1024,
+         help="output rows per transient dense-dequant tile for mlp.fc2 when --dense-dequant-profile is enabled",
+     )
++    parser.add_argument(
++        "--w8a8-weights",
++        default=None,
++        help=(
++            "directory written by scripts/convert_int8_w8a8.py: streamed blocks found there run "
++            "qkv/out/fc1/fc2 as int8 x int8 on the GPU matrix units (Hadamard-rotated, per-token "
++            "activations); other blocks keep the checkpoint path. Needs --stream-blocks or --low-memory. "
++            "Off by default"
++        ),
++    )
++    parser.add_argument(
++        "--w8a8-capture",
++        default=None,
++        help=(
++            "directory: record real inputs of qkv/out/fc1/fc2 for --w8a8-capture-blocks at "
++            "--w8a8-capture-calls (.npy rows + metrics.jsonl with current vs W8A8 error); streamed blocks only"
++        ),
++    )
++    parser.add_argument("--w8a8-capture-blocks", default="0,25,49", help="blocks for --w8a8-capture")
++    parser.add_argument(
++        "--w8a8-capture-calls",
++        default="0,3",
++        help="which runs of each captured block to record (0 = first forward pass)",
++    )
++    parser.add_argument("--w8a8-capture-rows", type=int, default=2048, help="token rows kept per record")
++    parser.add_argument(
++        "--fc2-split-k",
++        type=int,
++        default=0,
++        help=(
++            "split the quantized mlp.fc2 matmul into this many input-feature chunks and sum them "
++            "(0 = one call, the default; 4 is fastest on M6; output differs by bf16 partial-sum rounding)"
++        ),
++    )
+     parser.add_argument(
+         "--sdpa-serial-heads",
+         type=int,
+@@ -452,6 +560,20 @@ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | No
+         parser.error("--context-frames must be 17n+5 (5, 22, 39, 56)")
+     if args.context_audio_frames < 0:
+         parser.error("--context-audio-frames must be non-negative")
++    if args.draft_resolution is None:
++        if args.draft_steps is not None or args.refine_sigma is not None or args.refine_steps is not None:
++            parser.error("--draft-steps / --refine-sigma / --refine-steps need --draft-resolution")
++    else:
++        if args.image or args.ref_image or args.ref_video or args.ref_audio or args.context_video:
++            parser.error("--draft-resolution supports text-only runs (no --image / --ref-* / --context-video)")
++        if args.block_cache:
++            parser.error("--draft-resolution cannot be combined with the residual block cache; add --no-block-cache")
++        if args.draft_steps is not None and args.draft_steps < 1:
++            parser.error("--draft-steps must be at least 1")
++        if args.refine_sigma is not None and not 0.0 < args.refine_sigma < 1.0:
++            parser.error("--refine-sigma must be in (0, 1)")
++        if args.refine_steps is not None and args.refine_steps < 1:
++            parser.error("--refine-steps must be at least 1")
+     if args.image and len(args.anchor or ()) != len(args.image):
+         parser.error(f"--anchor must be given once per --image ({len(args.image)} images, {len(args.anchor or ())} anchors)")
+     for name in ("width", "height"):
+@@ -494,9 +616,30 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 pass
+     args = parse_args(argv)
+ 
+-    from minimax_h3_mlx.dit import set_sdpa_serial_heads
++    from minimax_h3_mlx.dit import set_fc2_split_k, set_sdpa_serial_heads
+ 
+     set_sdpa_serial_heads(args.sdpa_serial_heads)
++    set_fc2_split_k(args.fc2_split_k)
++    if args.w8a8_weights:
++        if not (args.stream_blocks or args.low_memory):
++            raise SystemExit("--w8a8-weights needs --stream-blocks or --low-memory")
++        if args.dense_dequant_profile != "off":
++            raise SystemExit("--w8a8-weights replaces the projections; use --dense-dequant-profile off")
++        from minimax_h3_mlx.w8a8 import W8A8Store, set_w8a8_weights
++
++        W8A8Store(args.w8a8_weights)  # fail fast on a missing or foreign directory
++        set_w8a8_weights(args.w8a8_weights)
++    if args.w8a8_capture:
++        if not (args.stream_blocks or args.low_memory):
++            raise SystemExit("--w8a8-capture needs --stream-blocks or --low-memory")
++        from minimax_h3_mlx.w8a8 import LinearCapture, set_linear_capture
++
++        set_linear_capture(LinearCapture(
++            args.w8a8_capture,
++            blocks=[int(v) for v in args.w8a8_capture_blocks.split(",") if v],
++            calls=[int(v) for v in args.w8a8_capture_calls.split(",") if v],
++            rows=args.w8a8_capture_rows,
++        ))
+ 
+     from minimax_h3_mlx.block_cache import BlockCacheConfig
+     from minimax_h3_mlx.forward_profile import ForwardPassProfiler, active_profiler, profiled_block
+@@ -539,6 +682,11 @@ def main(argv: Sequence[str] | None = None) -> int:
+             dense_dequant_attention_out_tile_size=args.attention_out_tile_size,
+             memory_pressure_guard=args.memory_pressure_guard,
+             video_vae_dtype=args.video_vae_dtype,
++            video_vae_cache_mb=args.video_vae_cache_mb,
++            video_vae_fast_qk_norm=args.video_vae_fast_qk_norm,
++            video_vae_decoder=args.video_vae_decoder,
++            audio_loudness_lufs=args.audio_loudness_lufs,
++            audio_true_peak_db=args.audio_true_peak_db,
+             vision_encoder_dir=args.vision_encoder,
+         )
+         motion_context = None
+@@ -586,6 +734,13 @@ def main(argv: Sequence[str] | None = None) -> int:
+             ref_image_size=args.ref_image_size,
+             ref_video_size=args.ref_video_size,
+             motion_context=motion_context,
++            draft_height=args.draft_resolution[1] if args.draft_resolution else None,
++            draft_width=args.draft_resolution[0] if args.draft_resolution else None,
++            draft_steps=args.draft_steps,
++            refine_sigma=args.refine_sigma,
++            refine_steps=args.refine_steps,
++            draft_upsample=args.draft_upsample,
++            refine_audio=args.refine_audio,
+         )
+ 
+         output = Path(args.output)
+diff --git a/minimax_h3_mlx/latent_resize.py b/minimax_h3_mlx/latent_resize.py
+new file mode 100644
+index 0000000..365a2de
+--- /dev/null
++++ b/minimax_h3_mlx/latent_resize.py
+@@ -0,0 +1,90 @@
++"""Spatial resampling of video latents with explicit target sizes.
++
++Draft-then-refine generation denoises at a small canvas and moves the clean estimate to the full
++canvas in latent space. The two latent grids are rarely an integer ratio apart (a 608x352 draft is
++38x22 latents, an 864x480 clip 54x30), so a scale-factor upsample can round to the wrong size.
++Here every axis gets an ``(out, in)`` weight matrix built on the host for an exact target size, in
++the PIL convention: pixel centres at ``i + 0.5``, taps outside the input dropped and each row
++renormalised, the kernel widened by the scale factor when shrinking (antialiasing). The frame axis
++is never touched.
++"""
++
++from __future__ import annotations
++
++import math
++
++import mlx.core as mx
++import numpy as np
++
++from .packing import patchify_video_latents, unpatchify_video_tokens
++
++
++def _triangle(x: np.ndarray) -> np.ndarray:
++    x = np.abs(x)
++    return np.where(x < 1.0, 1.0 - x, 0.0)
++
++
++def _keys_cubic(x: np.ndarray, a: float = -0.5) -> np.ndarray:
++    x = np.abs(x)
++    near = ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
++    far = ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a
++    return np.where(x < 1.0, near, np.where(x < 2.0, far, 0.0))
++
++
++def _lanczos3(x: np.ndarray) -> np.ndarray:
++    return np.where(np.abs(x) < 3.0, np.sinc(x) * np.sinc(x / 3.0), 0.0)
++
++
++KERNELS = {
++    "bilinear": (_triangle, 1.0),
++    "bicubic": (_keys_cubic, 2.0),
++    "lanczos3": (_lanczos3, 3.0),
++}
++
++
++def resize_weights(in_size: int, out_size: int, kernel: str = "bilinear") -> np.ndarray:
++    """``(out_size, in_size)`` float32 resampling matrix; rows sum to one."""
++    if kernel not in KERNELS:
++        raise ValueError(f"unknown resize kernel {kernel!r}; expected one of {sorted(KERNELS)}")
++    if in_size <= 0 or out_size <= 0:
++        raise ValueError(f"sizes must be positive, got {in_size} -> {out_size}")
++    if in_size == out_size:
++        return np.eye(out_size, dtype=np.float32)
++    fn, support = KERNELS[kernel]
++    scale = in_size / out_size
++    stretch = max(scale, 1.0)
++    weights = np.zeros((out_size, in_size), dtype=np.float64)
++    for i in range(out_size):
++        centre = (i + 0.5) * scale
++        lo = max(0, int(math.floor(centre - support * stretch)))
++        hi = min(in_size, int(math.ceil(centre + support * stretch)) + 1)
++        taps = np.arange(lo, hi)
++        w = fn((taps + 0.5 - centre) / stretch)
++        weights[i, lo:hi] = w / w.sum()
++    return weights.astype(np.float32)
++
++
++def resize_video_latents(latents: mx.array, out_height: int, out_width: int, kernel: str = "bilinear") -> mx.array:
++    """Resample ``(B, C, F, H, W)`` latents to ``(B, C, F, out_height, out_width)`` in float32."""
++    *_, h, w = latents.shape
++    wh = mx.array(resize_weights(h, out_height, kernel))
++    ww = mx.array(resize_weights(w, out_width, kernel))
++    x = latents.astype(mx.float32) @ ww.T  # (..., H, out_w)
++    return wh @ x  # (out_h, H) broadcast over the leading axes -> (..., out_h, out_w)
++
++
++def resize_video_rows(
++    rows: mx.array,
++    num_latent_frames: int,
++    in_height: int,
++    in_width: int,
++    out_height: int,
++    out_width: int,
++    channels: int,
++    patch_size: tuple[int, int, int],
++    kernel: str = "bilinear",
++) -> mx.array:
++    """Resample patchified video rows from one latent canvas to another (frames unchanged)."""
++    latents = unpatchify_video_tokens(rows, num_latent_frames, in_height, in_width, channels, patch_size)
++    resized = resize_video_latents(latents, out_height, out_width, kernel)
++    return patchify_video_latents(resized, patch_size)
+diff --git a/minimax_h3_mlx/load.py b/minimax_h3_mlx/load.py
+index 5cdeef0..cb2d0ca 100644
+--- a/minimax_h3_mlx/load.py
++++ b/minimax_h3_mlx/load.py
+@@ -13,6 +13,7 @@ error accumulates coherently along the denoising trajectory.
+ 
+ from __future__ import annotations
+ 
++import dataclasses
+ import json
+ import time
+ from pathlib import Path
+@@ -261,6 +262,95 @@ def load_video_vae(
+     return model
+ 
+ 
++def load_pruned_video_decoder(vae, decoder_path: str | Path, dtype: mx.Dtype | None = None, swap_ffn_halves: bool = True):
++    """Swap ``vae``'s ViT decoder for a pruned one, e.g. LightVAE-Lite's 12-block H3 decoder.
++
++    The file is in diffusers naming (``AutoencoderKLMiniMaxH3``): separate ``to_q``/``to_k``/``to_v``,
++    ``to_out.0``, ``ff.net.0.proj`` = ``[value; gate]``, ``ff.net.2`` and ``proj_in``. It is mapped
++    onto this port's checkpoint layout: ``to_qkv`` per-head interleaved, ``ff.w1`` = ``[gate; up]``,
++    ``x_embedder``. The block count comes from the file; everything else is the stock decoder's
++    shape. ``post_quant_conv`` is taken from the file when it carries one.
++    """
++    import re
++
++    from .video_vae import CausalConv3d, ViTDecoder3d
++
++    arrays = mx.load(str(decoder_path))
++    blocks = sorted({int(m.group(1)) for k in arrays if (m := re.match(r"decoder\.transformer_blocks\.(\d+)\.", k))})
++    if blocks != list(range(len(blocks))) or not blocks:
++        raise KeyError(f"{decoder_path}: decoder blocks are not 0..N-1: {blocks[:5]}...")
++    config = dataclasses.replace(vae.config, decoder_num_layers=len(blocks))
++    heads, dim_head = config.decoder_num_attention_heads, config.decoder_attention_head_dim
++    decoder = ViTDecoder3d(config)
++
++    def cast(t: mx.array) -> mx.array:
++        return t.astype(dtype) if dtype is not None and mx.issubdtype(t.dtype, mx.floating) else t
++
++    def interleave_qkv(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
++        # (heads*dh, ...) x3 -> rows ordered (head, {q,k,v}, dh), as attn.to_qkv expects
++        parts = [t.reshape(heads, dim_head, *t.shape[1:]) for t in (q, k, v)]
++        return mx.stack(parts, axis=1).reshape(3 * heads * dim_head, *q.shape[1:])
++
++    def ffn_in(t: mx.array) -> mx.array:
++        if not swap_ffn_halves:
++            return t
++        value, gate = mx.split(t, 2, axis=0)
++        return mx.concatenate([gate, value], axis=0)
++
++    weights: dict[str, mx.array] = {}
++    used: set[str] = set()
++
++    def take(key: str) -> mx.array:
++        # cast one tensor at a time and drop its float32 source, so the load never holds the whole
++        # float32 file next to the cast copy
++        used.add(key)
++        tensor = cast(arrays.pop(key))
++        mx.eval(tensor)
++        return tensor
++
++    weights["x_embedder.weight"] = take("decoder.proj_in.weight")
++    weights["x_embedder.bias"] = take("decoder.proj_in.bias")
++    for name in ("register_tokens", "norm_out.weight", "norm_out.bias", "proj_out.weight", "proj_out.bias"):
++        weights[name] = take(f"decoder.{name}")
++    for i in blocks:
++        src, dst = f"decoder.transformer_blocks.{i}.", f"transformer_blocks.{i}."
++        for p in ("weight", "bias"):
++            weights[f"{dst}attn.to_qkv.{p}"] = interleave_qkv(
++                take(f"{src}attn.to_q.{p}"), take(f"{src}attn.to_k.{p}"), take(f"{src}attn.to_v.{p}")
++            )
++            weights[f"{dst}attn.to_out.{p}"] = take(f"{src}attn.to_out.0.{p}")
++            weights[f"{dst}ff.w1.{p}"] = ffn_in(take(f"{src}ff.net.0.proj.{p}"))
++            weights[f"{dst}ff.w2.{p}"] = take(f"{src}ff.net.2.{p}")
++        for name in ("norm1.weight", "norm2.weight", "scale1", "scale2"):
++            weights[f"{dst}{name}"] = take(f"{src}{name}")
++
++    expected = {key for key, _ in tree_flatten(decoder.parameters())}
++    if expected != set(weights):
++        raise KeyError(f"pruned decoder mismatch: missing {sorted(expected - set(weights))[:4]}, "
++                       f"extra {sorted(set(weights) - expected)[:4]}")
++    for key, value in tree_flatten(decoder.parameters()):
++        if tuple(weights[key].shape) != tuple(value.shape):
++            raise ValueError(f"{key}: file {tuple(weights[key].shape)} vs model {tuple(value.shape)}")
++    decoder.update(tree_unflatten(list(weights.items())))
++    mx.eval(decoder.parameters())
++    vae.decoder = decoder
++    vae.config = config
++
++    if "post_quant_conv.weight" in arrays:
++        conv = CausalConv3d(config.latent_channels, config.latent_channels, 1)
++        conv.update({
++            "weight": mx.contiguous(take("post_quant_conv.weight").transpose(0, 2, 3, 4, 1)),
++            "bias": take("post_quant_conv.bias"),
++        })
++        mx.eval(conv.parameters())
++        vae.post_quant_conv = conv
++    ignored = sorted(set(arrays) - {"latents_mean", "latents_std"})
++    if ignored:
++        raise KeyError(f"{decoder_path}: unmapped tensors {ignored[:4]}")
++    del arrays
++    return vae
++
++
+ def read_audio_vae_config(model_dir: str | Path):
+     """Read Audio VAE metadata without allocating model weights."""
+     from .audio_vae import AudioVAEConfig
+diff --git a/minimax_h3_mlx/loudness.py b/minimax_h3_mlx/loudness.py
+new file mode 100644
+index 0000000..bda692d
+--- /dev/null
++++ b/minimax_h3_mlx/loudness.py
+@@ -0,0 +1,146 @@
++"""Static loudness normalization of the decoded audio (ITU-R BS.1770-4 integrated loudness).
++
++Numpy only. :func:`integrated_loudness` follows BS.1770-4:
++- K-weighting: a high shelf then a high pass. The coefficients are recomputed for any sample rate
++  with libebur128's parametrisation, which reproduces the 48 kHz table of the standard.
++- 400 ms blocks with 75 % overlap.
++- An absolute gate at -70 LUFS and a relative gate at -10 LU.
++- Channel weights of 1 (the output is stereo L/R).
++
++:func:`true_peak_db` takes the peak of a 4x-oversampled copy (windowed-sinc interpolation), as in
++Annex 2 of the standard.
++
++:func:`loudness_gain` returns one static gain: the one that moves the integrated loudness to the
++target, lowered if needed so the true peak stays at or below a ceiling. No compressor and no
++limiter, so the waveform is only scaled.
++"""
++
++from __future__ import annotations
++
++import math
++from dataclasses import dataclass
++
++import numpy as np
++
++_ABSOLUTE_GATE = -70.0
++_RELATIVE_GATE = -10.0
++
++
++def _k_weighting(sample_rate: float) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
++    """The two biquads ``(b, a)`` of the K-weighting filter at ``sample_rate`` (libebur128's design)."""
++    f0, gain_db, q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
++    k = math.tan(math.pi * f0 / sample_rate)
++    vh = 10.0 ** (gain_db / 20.0)
++    vb = vh**0.4996667741545416
++    a0 = 1.0 + k / q + k * k
++    shelf = (
++        ((vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0),
++        (1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0),
++    )
++    f0, q = 38.13547087602444, 0.5003270373238773
++    k = math.tan(math.pi * f0 / sample_rate)
++    a0 = 1.0 + k / q + k * k
++    high_pass = ((1.0, -2.0, 1.0), (1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0))
++    return [shelf, high_pass]
++
++
++def _biquad(x: np.ndarray, b: tuple[float, float, float], a: tuple[float, float, float]) -> np.ndarray:
++    """Direct form II transposed, one channel, float64."""
++    b0, b1, b2 = b
++    _, a1, a2 = a
++    out = np.empty(len(x), np.float64)
++    z1 = z2 = 0.0
++    for i, xi in enumerate(x.tolist()):
++        yi = b0 * xi + z1
++        z1 = b1 * xi - a1 * yi + z2
++        z2 = b2 * xi - a2 * yi
++        out[i] = yi
++    return out
++
++
++def integrated_loudness(audio: np.ndarray, sample_rate: int) -> float:
++    """Integrated loudness in LUFS of ``(channels, samples)`` audio; ``-inf`` if every block is gated."""
++    audio = np.atleast_2d(np.asarray(audio, np.float64))
++    filtered = []
++    for channel in audio:
++        y = channel
++        for b, a in _k_weighting(sample_rate):
++            y = _biquad(y, b, a)
++        filtered.append(y)
++    block = int(round(0.4 * sample_rate))
++    step = int(round(0.1 * sample_rate))
++    n = audio.shape[1]
++    if n < block:
++        return float("-inf")
++    starts = np.arange(0, n - block + 1, step)
++    # mean square per channel and block, via cumulative sums
++    power = np.zeros(len(starts))
++    for y in filtered:
++        csum = np.concatenate([[0.0], np.cumsum(y * y)])
++        power += (csum[starts + block] - csum[starts]) / block
++    with np.errstate(divide="ignore"):
++        block_loudness = -0.691 + 10.0 * np.log10(power)
++    gated = block_loudness > _ABSOLUTE_GATE
++    if not gated.any():
++        return float("-inf")
++    relative = -0.691 + 10.0 * np.log10(power[gated].mean()) + _RELATIVE_GATE
++    gated &= block_loudness > relative
++    if not gated.any():
++        return float("-inf")
++    return float(-0.691 + 10.0 * np.log10(power[gated].mean()))
++
++
++def _interpolation_filter(factor: int = 4, taps_per_phase: int = 32) -> np.ndarray:
++    n = factor * taps_per_phase
++    t = (np.arange(n) - (n - 1) / 2.0) / factor
++    h = np.sinc(t) * np.kaiser(n, 8.0)
++    return h * (factor / h.sum())
++
++
++def true_peak_db(audio: np.ndarray, factor: int = 4) -> float:
++    """Peak of the ``factor``-times oversampled signal in dBTP (never below the sample peak)."""
++    audio = np.atleast_2d(np.asarray(audio, np.float64))
++    h = _interpolation_filter(factor)
++    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
++    for channel in audio:
++        up = np.zeros(len(channel) * factor)
++        up[::factor] = channel
++        peak = max(peak, float(np.max(np.abs(np.convolve(up, h, mode="same")))))
++    return 20.0 * math.log10(peak) if peak > 0 else float("-inf")
++
++
++@dataclass
++class LoudnessGain:
++    gain_db: float
++    measured_lufs: float
++    true_peak_db: float
++    target_lufs: float
++    ceiling_db: float
++    peak_limited: bool
++
++    @property
++    def gain(self) -> float:
++        return 10.0 ** (self.gain_db / 20.0)
++
++    def describe(self) -> str:
++        after_lufs = self.measured_lufs + self.gain_db
++        after_peak = self.true_peak_db + self.gain_db
++        note = f", capped by the {self.ceiling_db:+.1f} dBTP ceiling" if self.peak_limited else ""
++        return (
++            f"audio loudness {self.measured_lufs:.2f} LUFS, true peak {self.true_peak_db:+.2f} dBTP -> "
++            f"gain {self.gain_db:+.2f} dB{note} -> {after_lufs:.2f} LUFS, {after_peak:+.2f} dBTP "
++            f"(target {self.target_lufs:.1f} LUFS)"
++        )
++
++
++def loudness_gain(audio: np.ndarray, sample_rate: int, target_lufs: float, ceiling_db: float = -1.0) -> LoudnessGain:
++    """One static gain that brings ``audio`` to ``target_lufs`` with its true peak at most ``ceiling_db``."""
++    measured = integrated_loudness(audio, sample_rate)
++    peak = true_peak_db(audio)
++    if not math.isfinite(measured) or not math.isfinite(peak):
++        return LoudnessGain(0.0, measured, peak, target_lufs, ceiling_db, False)
++    gain_db = target_lufs - measured
++    limited = peak + gain_db > ceiling_db
++    if limited:
++        gain_db = ceiling_db - peak
++    return LoudnessGain(gain_db, measured, peak, target_lufs, ceiling_db, limited)
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 36e8fb6..6d99d98 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -104,6 +104,17 @@ def _video_vae_dtype(name: str) -> mx.Dtype:
+     return dtypes[name]
+ 
+ 
++def _load_decode_video_vae(root: Path, dtype: mx.Dtype, decoder_path: Path | None):
++    """The video VAE used for decoding: the released one, or its encoder plus a pruned decoder file
++    (``--video-vae-decoder``), in which case the released 9.7 GB decoder is never read."""
++    from .load import load_pruned_video_decoder, load_video_vae
++
++    if decoder_path is None:
++        return load_video_vae(root / "video_vae", dtype=dtype)
++    vae = load_video_vae(root / "video_vae", dtype=dtype, encoder_only=True)
++    return load_pruned_video_decoder(vae, decoder_path, dtype=dtype)
++
++
+ def detach_bfloat16(array: mx.array) -> mx.array:
+     """Materialize a small BF16 result independently of its phase-owned model graph."""
+     host = np.array(array.astype(mx.float16), copy=True)
+@@ -151,6 +162,11 @@ class MiniMaxH3Pipeline:
+         self._memory_pressure_guard = False
+         self._memory_limit_gb = 16.0
+         self._video_vae_dtype = mx.float32
++        self._video_vae_cache_mb = 0.0
++        self._video_vae_fast_qk_norm = False
++        self._video_vae_decoder_path: Path | None = None
++        self._audio_loudness_lufs: float | None = None
++        self._audio_true_peak_db = -1.0
+ 
+     @classmethod
+     def from_pretrained(
+@@ -176,6 +192,11 @@ class MiniMaxH3Pipeline:
+         dense_dequant_attention_out_tile_size: int = 2048,
+         memory_pressure_guard: bool = False,
+         video_vae_dtype: str = "float32",
++        video_vae_cache_mb: float = 0.0,
++        video_vae_fast_qk_norm: bool = False,
++        video_vae_decoder: str | Path | None = None,
++        audio_loudness_lufs: float | None = None,
++        audio_true_peak_db: float = -1.0,
+         vision_encoder_dir: str | Path | None = None,
+         verbose: bool = True,
+     ) -> "MiniMaxH3Pipeline":
+@@ -236,6 +257,11 @@ class MiniMaxH3Pipeline:
+             pipeline._memory_pressure_guard = bool(memory_pressure_guard)
+             pipeline._memory_limit_gb = float(memory_limit_gb)
+             pipeline._video_vae_dtype = _video_vae_dtype(video_vae_dtype)
++            pipeline._video_vae_cache_mb = float(video_vae_cache_mb)
++            pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
++            pipeline._video_vae_decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
++            pipeline._audio_loudness_lufs = audio_loudness_lufs
++            pipeline._audio_true_peak_db = float(audio_true_peak_db)
+             pipeline._low_memory = True
+             pipeline._checkpoint_root = root
+             pipeline._dit_path = dit_path
+@@ -295,12 +321,18 @@ class MiniMaxH3Pipeline:
+             dit = step(f"transformer ({dit_path.name})", lambda: load_dit(dit_path))
+             block_provider = None
+         vae_dtype = _video_vae_dtype(video_vae_dtype)
+-        video_vae = step("video vae", lambda: load_video_vae(root / "video_vae", dtype=vae_dtype))
++        decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
++        video_vae = step("video vae", lambda: _load_decode_video_vae(root, vae_dtype, decoder_path))
+         audio_vae = step("audio vae", lambda: load_audio_vae(root / "audio_vae"))
+         pipeline = cls(dit, text_encoder, video_vae, audio_vae, config)
+         pipeline._memory_pressure_guard = bool(memory_pressure_guard)
+         pipeline._memory_limit_gb = float(memory_limit_gb)
+         pipeline._video_vae_dtype = vae_dtype
++        pipeline._video_vae_cache_mb = float(video_vae_cache_mb)
++        pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
++        pipeline._video_vae_decoder_path = decoder_path
++        pipeline._audio_loudness_lufs = audio_loudness_lufs
++        pipeline._audio_true_peak_db = float(audio_true_peak_db)
+         pipeline._block_provider = block_provider
+         pipeline._stream_block_group_size = stream_block_group_size
+         pipeline.set_dense_dequant_profile(
+@@ -372,8 +404,19 @@ class MiniMaxH3Pipeline:
+         :class:`ModulationCache` covers the whole run. Conditioning video rows sit at
+         ``max(t, 0.999)`` and reference audio rows at ``1.0``, matching the reference.
+         """
++        return self._row_timestep_plan_steps(
++            [(layout, t, at) for t, at in zip(video_timesteps.tolist(), audio_timesteps.tolist())]
++        )
++
++    @staticmethod
++    def _row_timestep_plan_steps(steps):
++        """:meth:`_row_timestep_plan` over ``(layout, video_t, audio_t)`` per forward.
++
++        The layouts may differ from one forward to the next (a draft canvas, then the full one);
++        the table is still the union of every forward, so one modulation cache covers the run.
++        """
+         per_step = []
+-        for t, at in zip(video_timesteps.tolist(), audio_timesteps.tolist()):
++        for layout, t, at in steps:
+             distinct, inverse = build_row_timesteps(
+                 layout, float(t), float(at), max(float(t), KEYFRAME_NOISE_AUG), 1.0
+             )
+@@ -411,6 +454,186 @@ class MiniMaxH3Pipeline:
+             if verbose:
+                 print(f"  dropped adaln projections, freeing {freed / 1e9:.1f} GB")
+ 
++    # -- draft then refine --------------------------------------------------------------------
++
++    def _matched_audio_sigma(self, video_sigma: float) -> float:
++        """Audio sigma at the same point of the base grid as ``video_sigma``.
++
++        Both schedules shift one ``linspace(1, 0, N)`` grid, ``sigma = s*u / (1 + (s-1)*u)``, so a
++        video sigma pins ``u`` and with it the audio sigma a normal run pairs it with.
++        """
++        sv, sa = self.config.sigma_shift_video, self.config.sigma_shift_audio
++        u = video_sigma / (sv - (sv - 1.0) * video_sigma)
++        return sa * u / (1.0 + (sa - 1.0) * u)
++
++    def _draft_refine_schedule(self, num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio):
++        """Split one run into draft forwards (small canvas) and refine forwards (full canvas).
++
++        Without ``refine_sigma`` the normal schedule is cut after ``draft_steps`` forwards (default:
++        all but the last) and the full canvas runs the rest of the same grid, so every timestep the
++        model sees is one a normal run presents. With ``refine_sigma`` the draft runs the whole
++        schedule and ``refine_steps`` forwards go from ``refine_sigma`` down to 0 on a linear grid.
++
++        Returns ``(video_sched, audio_sched, refine_sched, draft_ts, refine_ts)``: ``refine_sched``
++        is ``None`` when the refine continues ``video_sched``/``audio_sched``; ``*_ts`` hold one
++        ``(video_t, audio_t)`` per forward.
++        """
++        video_sched, audio_sched = self._build_schedules(num_inference_steps)
++        n = video_sched.num_inference_steps
++        video_ts, audio_ts = video_sched.timesteps.tolist(), audio_sched.timesteps.tolist()
++        if refine_sigma is None:
++            k = n - 1 if draft_steps is None else int(draft_steps)
++            if not 1 <= k <= n - 1:
++                raise ValueError(f"draft_steps must be within 1..{n - 1} for a {n}-forward schedule, got {k}")
++            if refine_steps is not None and int(refine_steps) != n - k:
++                raise ValueError(
++                    f"without refine_sigma the full canvas runs the schedule's last {n - k} forward(s); "
++                    f"refine_steps={refine_steps} needs refine_sigma"
++                )
++            pairs = list(zip(video_ts, audio_ts))
++            return video_sched, audio_sched, None, pairs[:k], pairs[k:]
++
++        # Snapped to float32 like the schedule grid, so `0.8` lands on the grid's own timestep.
++        sigma = float(np.float32(refine_sigma))
++        if not 0.0 < sigma < 1.0:
++            raise ValueError(f"refine_sigma must be in (0, 1), got {refine_sigma}")
++        if draft_steps is not None and int(draft_steps) != n:
++            raise ValueError(f"refine_sigma refines a finished draft: draft_steps must be {n} (the whole schedule)")
++        m = 1 if refine_steps is None else int(refine_steps)
++        if m < 1:
++            raise ValueError(f"refine_steps must be at least 1, got {refine_steps}")
++        refine_sched = MiniMaxH3Scheduler(shift=self.config.sigma_shift_video)
++        refine_sched.set_timesteps(sigmas=[sigma * (m - j) / m for j in range(m)] + [0.0])
++        refine_video_ts = refine_sched.timesteps.tolist()
++        if refine_audio == "hold":
++            refine_audio_ts = [1.0] * m
++        else:
++            refine_audio_ts = [
++                float(np.float32(1.0) - np.float32(self._matched_audio_sigma(float(s))))
++                for s in refine_sched.sigmas.tolist()[:-1]
++            ]
++        return (
++            video_sched,
++            audio_sched,
++            refine_sched,
++            list(zip(video_ts, audio_ts)),
++            list(zip(refine_video_ts, refine_audio_ts)),
++        )
++
++    def _denoise_draft_refine(
++        self,
++        *,
++        schedule,
++        timestep_table,
++        plan,
++        draft_layout,
++        layout,
++        draft_noise,
++        full_noise,
++        audio_rows,
++        audio_renoise,
++        num_latent_frames,
++        draft_latent_size,
++        latent_size,
++        upsample,
++        embeds_for_dit,
++        refined_text,
++        step_times,
++        verbose,
++    ):
++        """Denoise on the draft canvas, move the clean estimate to the full canvas, finish there.
++
++        The video ``x0`` prediction of the last draft forward (``x_t + sigma*v``, the scheduler's
++        convention) is resampled over the spatial latent axes only and re-noised to the first refine
++        sigma with ``full_noise`` — the full-canvas noise a normal run draws from the same seed —
++        because interpolating the noisy state itself would break the noise statistics. Audio does
++        not depend on the canvas: when the refine continues the schedule it keeps stepping its own
++        trajectory untouched; after a finished draft its result is final, and the refine forwards
++        see it re-noised to the matching audio sigma (``audio_renoise``) or clean at t = 1.
++        """
++        from .latent_resize import resize_video_rows
++
++        video_sched, audio_sched, refine_sched, draft_ts, refine_ts = schedule
++        total = len(draft_ts) + len(refine_ts)
++        channels = self._video_config.latent_channels
++        patch_size = self._dit_config.patch_size
++
++        def forward(video_in, audio_in, lay, i, stage, sigma):
++            return profiled_call(
++                "pipeline.dit_forward_step",
++                "dit_forward_total",
++                lambda: self.dit(
++                    video_in[None].astype(mx.bfloat16),
++                    audio_in[None].astype(mx.bfloat16),
++                    embeds_for_dit,
++                    timestep_table,
++                    plan[i],
++                    lay.token_tags,
++                    lay.position_ids,
++                    lay.video_indices,
++                    lay.audio_indices,
++                    lay.text_indices,
++                    modulation_cache=self._cache,
++                    block_provider=self._block_provider,
++                    refined_text=refined_text,
++                ),
++                metadata={"step_index": i, "sigma": sigma, "stage": stage, "sequence_length": lay.sequence_length},
++            )
++
++        def finish(i, started, stage, *arrays):
++            mx.eval(*arrays)
++            if self._memory_pressure_guard:
++                self._memory_guard_boundary()
++            step_times.append(time.perf_counter() - started)
++            if verbose:
++                print(f"  step {i + 1}/{total} ({stage})  {step_times[-1]:.1f}s", flush=True)
++
++        x0 = None
++        video_rows = draft_noise
++        for i, (t, at) in enumerate(draft_ts):
++            started = time.perf_counter()
++            video_pred, audio_pred = forward(
++                video_rows, audio_rows, draft_layout, i, "draft", float(video_sched.sigmas[i].item())
++            )
++            video_pred = video_pred[0].astype(mx.float32)
++            x0 = video_rows + float(np.float32(1.0) - np.float32(t)) * video_pred
++            video_rows = video_sched.step(video_pred, float(t), video_rows)
++            audio_rows = audio_sched.step(audio_pred[0].astype(mx.float32), float(at), audio_rows)
++            video_pred = audio_pred = None
++            finish(i, started, "draft", x0, video_rows, audio_rows)
++
++        (draft_h, draft_w), (full_h, full_w) = draft_latent_size, latent_size
++        upsampled = resize_video_rows(
++            x0, num_latent_frames, draft_h, draft_w, full_h, full_w, channels, patch_size, upsample
++        )
++        first_t = refine_ts[0][0]
++        video_rows = video_sched.scale_noise(upsampled, first_t, full_noise)
++        mx.eval(video_rows)
++        x0 = upsampled = draft_noise = full_noise = None
++        if verbose:
++            print(f"  draft -> full canvas: x0 {draft_w}x{draft_h} -> {full_w}x{full_h} latents ({upsample}), "
++                  f"re-noised to sigma {1.0 - first_t:.4f}")
++
++        final_audio = audio_rows if refine_sched is not None else None
++        for j, (t, at) in enumerate(refine_ts):
++            i = len(draft_ts) + j
++            started = time.perf_counter()
++            if final_audio is None:
++                audio_in = audio_rows
++            elif audio_renoise is None:
++                audio_in = final_audio
++            else:
++                audio_in = audio_sched.scale_noise(final_audio, at, audio_renoise)
++            stepper = refine_sched if refine_sched is not None else video_sched
++            sigma = float(stepper.sigmas[j if refine_sched is not None else i].item())
++            video_pred, audio_pred = forward(video_rows, audio_in, layout, i, "refine", sigma)
++            video_rows = stepper.step(video_pred[0].astype(mx.float32), float(t), video_rows)
++            if final_audio is None:
++                audio_rows = audio_sched.step(audio_pred[0].astype(mx.float32), float(at), audio_rows)
++            video_pred = audio_pred = audio_in = None
++            finish(i, started, "refine", video_rows, audio_rows)
++        return video_rows, audio_rows
++
+     # -- keyframe conditioning ----------------------------------------------------------------
+ 
+     def _encode_keyframes(self, images: list, height: int, width: int) -> mx.array:
+@@ -655,6 +878,13 @@ class MiniMaxH3Pipeline:
+         ref_video_size: str = "canvas",
+         motion_context: dict | None = None,
+         verbose: bool = True,
++        draft_height: int | None = None,
++        draft_width: int | None = None,
++        draft_steps: int | None = None,
++        refine_sigma: float | None = None,
++        refine_steps: int | None = None,
++        draft_upsample: str = "bilinear",
++        refine_audio: str = "renoise",
+     ) -> GenerationResult:
+         """Generate a clip.
+ 
+@@ -683,9 +913,41 @@ class MiniMaxH3Pipeline:
+                 audio ending at the same instant, at the audio VAE's rate}. The frames are pinned
+                 at the head of this clip and the audio window ends where they end; the head is cut
+                 off the result, so the returned clip is the continuation alone.
++            draft_height, draft_width: draft-then-refine (off unless both are given): denoise the
++                first ``draft_steps`` forwards on this smaller canvas, upsample the clean estimate in
++                latent space, re-noise it and finish on the full canvas, which is decoded once.
++                Text-only runs. See :meth:`_draft_refine_schedule` for ``draft_steps``,
++                ``refine_sigma`` and ``refine_steps``, and :meth:`_denoise_draft_refine` for audio.
++            draft_upsample: latent resampling kernel, ``"bilinear"`` (default: the smallest error
++                against a full-canvas encode of the same clip), ``"bicubic"`` or ``"lanczos3"``.
++            refine_audio: after a finished draft (``refine_sigma``), the refine forwards see the final
++                audio re-noised to the matching audio sigma (``"renoise"``) or clean at t = 1
++                (``"hold"``); the draft's audio is the output either way.
+         """
+         run_started = time.perf_counter()
+         conditioned = references is not None or motion_context is not None
++        draft = draft_height is not None or draft_width is not None
++        if draft:
++            from .latent_resize import KERNELS
++
++            if draft_height is None or draft_width is None:
++                raise ValueError("draft-then-refine needs both draft_height and draft_width")
++            if draft_height <= 0 or draft_width <= 0 or draft_height % 32 or draft_width % 32:
++                raise ValueError(f"the draft canvas must be positive multiples of 32, got {draft_width}x{draft_height}")
++            if conditioned or images:
++                raise ValueError("draft-then-refine supports text-only runs (no keyframes, references or context)")
++            if block_cache_config is not None:
++                raise ValueError("draft-then-refine cannot be combined with the residual block cache")
++            if draft_upsample not in KERNELS:
++                raise ValueError(f"draft_upsample must be one of {sorted(KERNELS)}, got {draft_upsample!r}")
++            if refine_audio not in ("renoise", "hold"):
++                raise ValueError(f"refine_audio must be 'renoise' or 'hold', got {refine_audio!r}")
++            # Built (and validated) before anything loads; the schedulers are first stepped in the loop.
++            draft_schedule = self._draft_refine_schedule(
++                num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio
++            )
++        elif draft_steps is not None or refine_sigma is not None or refine_steps is not None:
++            raise ValueError("draft_steps, refine_sigma and refine_steps need a draft canvas (draft_height, draft_width)")
+         if conditioned and images:
+             raise ValueError("keyframe `images` cannot be combined with Ref2VA references or a motion context")
+         prepared_refs, timeline, ref_presentation = [], (), None
+@@ -850,6 +1112,18 @@ class MiniMaxH3Pipeline:
+                   f"{num_audio_latents} audio latents")
+             print(f"packed sequence: {layout.sequence_length:,} rows "
+                   f"({len(text_token_tags):,} text, {layout.num_condition_video_rows:,} condition)")
++        if draft:
++            draft_latent_height, draft_latent_width = draft_height // ratio, draft_width // ratio
++            draft_layout = build_packed_sequence(
++                text_token_tags,
++                num_latent_frames,
++                draft_latent_height,
++                draft_latent_width,
++                num_audio_latents,
++                patch_size,
++            )
++            if verbose:
++                print(f"draft canvas {draft_width}x{draft_height}: {draft_layout.sequence_length:,} rows")
+ 
+         # 3. Keyframe conditioning rows, encoded before any request noise is drawn.
+         condition_rows = None
+@@ -888,10 +1162,30 @@ class MiniMaxH3Pipeline:
+         if audio_condition_rows is not None:
+             # reference / context audio rides along clean (t = 1.0) and is never written back
+             audio_rows = mx.concatenate([audio_condition_rows, audio_rows])
++        if draft:
++            # Drawn after every normal draw, so the full-canvas video noise (used at the re-noise)
++            # and the audio noise are exactly a normal run's.
++            draft_video_rows = patchify_video_latents(
++                mx.random.normal(
++                    (1, self._video_config.latent_channels, num_latent_frames, draft_latent_height, draft_latent_width)
++                ).astype(mx.float32),
++                patch_size,
++            )
+ 
+         # 5. Two schedules over one shared forward.
+-        video_sched, audio_sched = self._build_schedules(num_inference_steps)
+-        timestep_table, plan = self._row_timestep_plan(layout, video_sched.timesteps, audio_sched.timesteps)
++        if draft:
++            draft_ts, refine_ts = draft_schedule[3], draft_schedule[4]
++            timestep_table, plan = self._row_timestep_plan_steps(
++                [(draft_layout, t, at) for t, at in draft_ts] + [(layout, t, at) for t, at in refine_ts]
++            )
++            audio_renoise = None
++            if draft_schedule[2] is not None and refine_audio == "renoise":
++                audio_renoise = mx.random.normal(audio_rows.shape).astype(mx.float32)
++            if verbose:
++                print(f"draft-then-refine: {len(draft_ts)} draft + {len(refine_ts)} full-canvas forward(s)")
++        else:
++            video_sched, audio_sched = self._build_schedules(num_inference_steps)
++            timestep_table, plan = self._row_timestep_plan(layout, video_sched.timesteps, audio_sched.timesteps)
+         profiled_call(
+             "pipeline.adaln_cache_build",
+             "load_overhead",
+@@ -933,63 +1227,85 @@ class MiniMaxH3Pipeline:
+         # 6. Denoise. One forward per step; only generated rows are written back, so the
+         #    conditioning anchors survive without any masking.
+         step_times = []
+-        for i, t in enumerate(video_sched.timesteps.tolist()):
+-            started = time.perf_counter()
+-            video_pred, audio_pred = profiled_call(
+-                "pipeline.dit_forward_step",
+-                "dit_forward_total",
+-                lambda i=i: self.dit(
+-                    video_rows[None].astype(mx.bfloat16),
+-                    audio_rows[None].astype(mx.bfloat16),
+-                    embeds_for_dit,
+-                    timestep_table,
+-                    plan[i],
+-                    layout.token_tags,
+-                    layout.position_ids,
+-                    layout.video_indices,
+-                    layout.audio_indices,
+-                    layout.text_indices,
+-                    modulation_cache=self._cache,
+-                    block_cache=block_cache,
+-                    block_cache_sigma=float(video_sched.sigmas[i].item()),
+-                    block_cache_step=i,
+-                    block_cache_total_steps=len(video_sched.timesteps),
+-                    block_provider=self._block_provider,
+-                    refined_text=refined_text,
+-                ),
+-                metadata={"step_index": i, "sigma": float(video_sched.sigmas[i].item())},
+-            )
+-            # Rebind rather than assign into a slice: the stepped result is a lazy graph reading the
+-            # very rows it would overwrite, and with conditioning rows present the two halves must
+-            # stay distinct. Concatenating is unambiguous and costs nothing next to the forward.
+-            stepped_video = video_sched.step(
+-                video_pred[0, n_cond_v:].astype(mx.float32), float(t), video_rows[n_cond_v:]
+-            )
+-            stepped_audio = audio_sched.step(
+-                audio_pred[0, n_cond_a:].astype(mx.float32),
+-                float(audio_sched.timesteps[i].item()),
+-                audio_rows[n_cond_a:],
+-            )
+-            video_rows = (
+-                mx.concatenate([video_rows[:n_cond_v], stepped_video]) if n_cond_v else stepped_video
+-            )
+-            audio_rows = (
+-                mx.concatenate([audio_rows[:n_cond_a], stepped_audio]) if n_cond_a else stepped_audio
++        if draft:
++            video_rows, audio_rows = self._denoise_draft_refine(
++                schedule=draft_schedule,
++                timestep_table=timestep_table,
++                plan=plan,
++                draft_layout=draft_layout,
++                layout=layout,
++                draft_noise=draft_video_rows,
++                full_noise=video_rows,
++                audio_rows=audio_rows,
++                audio_renoise=audio_renoise,
++                num_latent_frames=num_latent_frames,
++                draft_latent_size=(draft_latent_height, draft_latent_width),
++                latent_size=(latent_height, latent_width),
++                upsample=draft_upsample,
++                embeds_for_dit=embeds_for_dit,
++                refined_text=refined_text,
++                step_times=step_times,
++                verbose=verbose,
+             )
+-            mx.eval(video_rows, audio_rows)
+-            if self._memory_pressure_guard:
+-                video_pred = None
+-                audio_pred = None
+-                stepped_video = None
+-                stepped_audio = None
+-                self._memory_guard_boundary()
+-            step_times.append(time.perf_counter() - started)
+-            if verbose:
+-                done = i + 1
+-                mean = sum(step_times) / len(step_times)
+-                eta = mean * (len(video_sched.timesteps) - done)
+-                print(f"  step {done}/{len(video_sched.timesteps)}  "
+-                      f"{step_times[-1]:.1f}s  eta {eta / 60:.1f} min", flush=True)
++            draft_video_rows = audio_renoise = None
++        else:
++            for i, t in enumerate(video_sched.timesteps.tolist()):
++                started = time.perf_counter()
++                video_pred, audio_pred = profiled_call(
++                    "pipeline.dit_forward_step",
++                    "dit_forward_total",
++                    lambda i=i: self.dit(
++                        video_rows[None].astype(mx.bfloat16),
++                        audio_rows[None].astype(mx.bfloat16),
++                        embeds_for_dit,
++                        timestep_table,
++                        plan[i],
++                        layout.token_tags,
++                        layout.position_ids,
++                        layout.video_indices,
++                        layout.audio_indices,
++                        layout.text_indices,
++                        modulation_cache=self._cache,
++                        block_cache=block_cache,
++                        block_cache_sigma=float(video_sched.sigmas[i].item()),
++                        block_cache_step=i,
++                        block_cache_total_steps=len(video_sched.timesteps),
++                        block_provider=self._block_provider,
++                        refined_text=refined_text,
++                    ),
++                    metadata={"step_index": i, "sigma": float(video_sched.sigmas[i].item())},
++                )
++                # Rebind rather than assign into a slice: the stepped result is a lazy graph reading the
++                # very rows it would overwrite, and with conditioning rows present the two halves must
++                # stay distinct. Concatenating is unambiguous and costs nothing next to the forward.
++                stepped_video = video_sched.step(
++                    video_pred[0, n_cond_v:].astype(mx.float32), float(t), video_rows[n_cond_v:]
++                )
++                stepped_audio = audio_sched.step(
++                    audio_pred[0, n_cond_a:].astype(mx.float32),
++                    float(audio_sched.timesteps[i].item()),
++                    audio_rows[n_cond_a:],
++                )
++                video_rows = (
++                    mx.concatenate([video_rows[:n_cond_v], stepped_video]) if n_cond_v else stepped_video
++                )
++                audio_rows = (
++                    mx.concatenate([audio_rows[:n_cond_a], stepped_audio]) if n_cond_a else stepped_audio
++                )
++                mx.eval(video_rows, audio_rows)
++                if self._memory_pressure_guard:
++                    video_pred = None
++                    audio_pred = None
++                    stepped_video = None
++                    stepped_audio = None
++                    self._memory_guard_boundary()
++                step_times.append(time.perf_counter() - started)
++                if verbose:
++                    done = i + 1
++                    mean = sum(step_times) / len(step_times)
++                    eta = mean * (len(video_sched.timesteps) - done)
++                    print(f"  step {done}/{len(video_sched.timesteps)}  "
++                          f"{step_times[-1]:.1f}s  eta {eta / 60:.1f} min", flush=True)
+ 
+         # 7. Decode both modalities.
+         if self._low_memory:
+@@ -1005,7 +1321,7 @@ class MiniMaxH3Pipeline:
+             self.video_vae = profiled_call(
+                 "load.video_vae_low_memory",
+                 "load_overhead",
+-                lambda: load_video_vae(self._checkpoint_root / "video_vae", dtype=self._video_vae_dtype),
++                lambda: _load_decode_video_vae(self._checkpoint_root, self._video_vae_dtype, self._video_vae_decoder_path),
+                 eval_output=False,
+             )
+             video = profiled_call(
+@@ -1071,7 +1387,15 @@ class MiniMaxH3Pipeline:
+         std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
+         latents = latents * std + mean
+ 
+-        frames = np.array(self.video_vae.decode(latents.astype(self._video_vae_dtype)).astype(mx.float32))
++        from .video_vae import decode_buffer_cache
++
++        self.video_vae.set_fast_qk_norm(self._video_vae_fast_qk_norm)
++        # Only the tile decodes run with the buffer cache: the lazily stitched frames are evaluated
++        # by np.array below, after it has been emptied, so the final assembly peaks as before.
++        with decode_buffer_cache(self._video_vae_cache_mb):
++            decoded = self.video_vae.decode(latents.astype(self._video_vae_dtype))
++        frames = np.array(decoded.astype(mx.float32))
++        del decoded
+         # The VAE decodes into ImageNet-normalized RGB over a [0, 1] base range.
+         pixel_mean = np.array(PIXEL_MEAN, np.float32).reshape(1, 3, 1, 1, 1)
+         pixel_std = np.array(PIXEL_STD, np.float32).reshape(1, 3, 1, 1, 1)
+@@ -1085,5 +1409,13 @@ class MiniMaxH3Pipeline:
+         mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1)
+         std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1)
+         latents = latents * std + mean
+-        waveform = np.array(self.audio_vae.decode(latents.astype(mx.float32)))
+-        return waveform[:, 0, :].astype(np.float32)  # (2, samples), one row per stereo channel
++        if self._audio_loudness_lufs is None:
++            waveform = np.array(self.audio_vae.decode(latents.astype(mx.float32)))
++            return waveform[:, 0, :].astype(np.float32)  # (2, samples), one row per stereo channel
++        # --audio-loudness-lufs: one static gain on the raw decoder output, then the usual clamp
++        from .loudness import loudness_gain
++
++        raw = np.array(self.audio_vae.decode(latents.astype(mx.float32), clamp=False))[:, 0, :].astype(np.float32)
++        gain = loudness_gain(raw, cfg.sampling_rate, self._audio_loudness_lufs, self._audio_true_peak_db)
++        print(f"  {gain.describe()}", flush=True)
++        return np.clip(raw * np.float32(gain.gain), -1.0, 1.0).astype(np.float32)
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index 119757a..9bee4ba 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -125,6 +125,14 @@ class QuantizedBlockProvider:
+         self.dense_dequant_attention_qkv_tile_size = 2048
+         self.dense_dequant_ffn_fc2_tile_size = 1024
+         self.dense_dequant_attention_out_tile_size = 2048
++        # Opt-in W8A8 projections (--w8a8-weights): converted blocks route qkv/out/fc1/fc2 through the
++        # int8 matrix-unit kernels; blocks without converted weights keep the checkpoint path.
++        from .w8a8 import W8A8Store, active_linear_capture, active_w8a8_dir
++
++        w8a8_dir = active_w8a8_dir()
++        self.w8a8_store = W8A8Store(w8a8_dir) if w8a8_dir else None
++        self.linear_capture = active_linear_capture()
++        self.w8a8_blocks_loaded = 0
+ 
+     def set_block_load_mode(self, mode: str) -> None:
+         """Validate legacy callers while keeping only the reference mx.load path active."""
+@@ -240,6 +248,13 @@ class QuantizedBlockProvider:
+             attention_out_tile_size=self.dense_dequant_attention_out_tile_size,
+         )
+ 
++    def _w8a8_replaces(self, block_index: int, adaln_only: bool) -> bool:
++        """True when a block's four projections run from converted W8A8 weights only."""
++        if self.w8a8_store is None or adaln_only or not self.w8a8_store.has(block_index):
++            return False
++        # the capture probe measures the checkpoint path, so it needs the original weights
++        return self.linear_capture is None or not self.linear_capture.wants(block_index)
++
+     def _set_current_lora(self, index: int, *, adaln_only: bool) -> None:
+         del adaln_only
+         self.current_lora = (
+@@ -287,6 +302,14 @@ class QuantizedBlockProvider:
+         # opening the next multi-gigabyte BF16 shard so old and new blocks do not overlap.
+         for offset in range(group_end - group_start):
+             slot = self.slots[offset]
++            if self.w8a8_store is not None:
++                from .w8a8 import attach_block
++
++                attach_block(slot.blocks[0], None)
++            if self.linear_capture is not None:
++                from .w8a8 import attach_capture
++
++                attach_capture(slot.blocks[0], None)
+             all_keys = {key for key, _ in tree_flatten(slot.parameters())}
+             slot.update(tree_unflatten([(key, mx.array(0, dtype=mx.uint32)) for key in all_keys]))
+         mx.synchronize()
+@@ -304,6 +327,16 @@ class QuantizedBlockProvider:
+                 source_keys = [key for key in source_keys if ".adaln_proj." in key]
+             elif not include_adaln:
+                 source_keys = [key for key in source_keys if ".adaln_proj." not in key]
++            if self._w8a8_replaces(block_index, adaln_only):
++                # converted projections come from the W8A8 directory: skip reading the checkpoint copy
++                from .w8a8 import LAYERS
++
++                skip = tuple(f"{source_prefix}{path}." for path in LAYERS)
++                source_keys = [key for key in source_keys if not key.startswith(skip)]
++                expected_by_slot[slot_index] = {
++                    key for key in expected_by_slot[slot_index]
++                    if not key.startswith(tuple(f"{target_prefix}{path}." for path in LAYERS))
++                }
+             for source_key in source_keys:
+                 target_key = target_prefix + source_key[len(source_prefix) :]
+                 if target_key not in expected_by_slot[slot_index]:
+@@ -328,6 +361,15 @@ class QuantizedBlockProvider:
+             slot = self.slots[offset]
+             slot.update(tree_unflatten(updates_by_slot[offset]))
+             self._prepare_block_slot(slot.blocks[0])
++            if self.w8a8_store is not None and not adaln_only and self.w8a8_store.has(block_index):
++                from .w8a8 import attach_block
++
++                attach_block(slot.blocks[0], self.w8a8_store.load(block_index))
++                self.w8a8_blocks_loaded += 1
++            if self.linear_capture is not None and not adaln_only and self.linear_capture.wants(block_index):
++                from .w8a8 import attach_capture
++
++                attach_capture(slot.blocks[0], self.linear_capture.probe(block_index))
+ 
+         self.current_group_start = group_start
+         self.current_group_end = group_end
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 96c4836..7ae009f 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -21,6 +21,7 @@ As in the DiT, ``attn.to_qkv`` is per-head interleaved and ``ff.w1`` is a fused
+ from __future__ import annotations
+ 
+ import math
++from contextlib import contextmanager
+ from dataclasses import dataclass, field
+ 
+ import mlx.core as mx
+@@ -78,6 +79,34 @@ class VideoVAEConfig:
+         return self.temporal_compression_ratio
+ 
+ 
++@contextmanager
++def decode_buffer_cache(limit_mb: float):
++    """Let MLX keep up to ``limit_mb`` of freed buffers for reuse while a decode runs.
++
++    The low-memory route sets the MLX cache limit to 0, so every intermediate of the ViT decoder
++    (tens of MB each, thousands per decode) is a fresh Metal allocation that the OS has to back
++    with new pages. With a small cache those buffers are recycled instead. Values are unchanged:
++    only where the buffers come from differs.
++
++    A limit at or below the current one is a no-op (it never lowers a larger limit). On exit the
++    previous limit is restored and the cache is emptied, so nothing is held after the decode.
++    """
++    limit = int(float(limit_mb) * 2**20)
++    if limit <= 0:
++        yield
++        return
++    previous = mx.set_cache_limit(limit)
++    if previous >= limit:
++        mx.set_cache_limit(previous)
++        yield
++        return
++    try:
++        yield
++    finally:
++        mx.set_cache_limit(previous)
++        mx.clear_cache()
++
++
+ def reflect_pad(x: mx.array, axis: int, left: int, right: int) -> mx.array:
+     """Reflect padding without repeating the edge element, matching ``F.pad(mode="reflect")``.
+ 
+@@ -291,7 +320,15 @@ def _apply_vit_rotary(x: mx.array, cos: mx.array, sin: mx.array) -> mx.array:
+ 
+ 
+ class ViTAttention(nn.Module):
+-    """Full self-attention with unaffine Q/K RMSNorm, computed in float32 as the reference does."""
++    """Full self-attention with unaffine Q/K RMSNorm, computed in float32 as the reference does.
++
++    ``fast_qk_norm`` (off by default) swaps the float32 Q/K RMSNorm for ``mx.fast.rms_norm``, one
++    fused kernel that also accumulates in float32 but sums in a different order. Measured on a
++    decoder-shaped Q (MLX 0.32.0): in bfloat16 about 7 elements per million differ, by 1 ulp; in
++    float32 about half of them differ, by at most 6 ulp.
++    """
++
++    fast_qk_norm: bool = False
+ 
+     def __init__(self, dim: int, heads: int, dim_head: int, eps: float = 1e-5, bias: bool = True):
+         super().__init__()
+@@ -314,8 +351,12 @@ class ViTAttention(nn.Module):
+         qkv = self.to_qkv(x).reshape(b, n, self.heads, 3, self.dim_head)
+         q, k, v = qkv[:, :, :, 0], qkv[:, :, :, 1], qkv[:, :, :, 2]
+ 
+-        q = self._rms_norm_f32(q)
+-        k = self._rms_norm_f32(k)
++        if self.fast_qk_norm:
++            q = mx.fast.rms_norm(q, None, self.eps)
++            k = mx.fast.rms_norm(k, None, self.eps)
++        else:
++            q = self._rms_norm_f32(q)
++            k = self._rms_norm_f32(k)
+         if rotary is not None:
+             q = _apply_vit_rotary(q, *rotary)
+             k = _apply_vit_rotary(k, *rotary)
+@@ -463,6 +504,11 @@ class VideoVAE(nn.Module):
+         self.tile_sample_min_overlap_height = 64
+         self.tile_sample_min_overlap_width = 64
+ 
++    def set_fast_qk_norm(self, enabled: bool) -> None:
++        """Select the decoder's Q/K RMSNorm kernel (see :class:`ViTAttention`); off is the reference."""
++        for block in getattr(self.decoder, "transformer_blocks", ()):
++            block.attn.fast_qk_norm = bool(enabled)
++
+     # -- tiling -----------------------------------------------------------------------------
+ 
+     def _split_tiles(self, length: int, tile_size: int, min_overlap: int):
+diff --git a/minimax_h3_mlx/w8a8.py b/minimax_h3_mlx/w8a8.py
+new file mode 100644
+index 0000000..58fceec
+--- /dev/null
++++ b/minimax_h3_mlx/w8a8.py
+@@ -0,0 +1,403 @@
++"""W8A8 linear projections on the Apple GPU matrix units (opt-in, ``--w8a8-weights``).
++
++y = x @ W.T computed as int8 x int8 -> int32 on the matrix units (MetalPerformancePrimitives
++``matmul2d``, Metal 4), which run int8 at twice the bf16 rate on Apple M6 (38 vs 20 TOPS measured).
++
++* Weights are converted offline (``scripts/convert_int8_w8a8.py``): the affine g32 int8 checkpoint
++  is dequantized, rotated by an orthonormal block-diagonal Hadamard matrix H along K (blocks of
++  ``hb``, 256 for the H3 shapes), and quantized symmetric int8 per output channel.
++* At run time one fused kernel rotates each token's activations by the same H (fast Walsh-Hadamard
++  transform inside a simdgroup) and quantizes them symmetric int8 per token. Because H is
++  orthonormal, (x H)(W H)^T = x W^T; the rotation spreads outlier activation channels so per-token
++  int8 keeps ~1.4% relative error instead of 7-9%.
++* The GEMM epilogue applies the per-token and per-channel scales and writes bf16.
++
++LoRA deltas are not part of this: the engine adds them in bf16 on the unrotated input, outside the
++base projection. Apple M6, 15,476 rows, off-device bench (research/m6-matmul/results/14): qkv 117 ms,
++out 38 ms, fc1 155 ms, fc2 101 ms vs 241 / 76 / 327 / 253 ms for MLX q8g32.
++"""
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++import mlx.core as mx
++import numpy as np
++
++FORMAT = "minimax-h3-w8a8-hadamard-v1"
++MANIFEST_NAME = "w8a8_manifest.json"
++# block-relative module path -> (owner attribute on TransformerBlock, attribute set on the owner)
++LAYERS = {
++    "attn.qkv_proj": ("attn", "w8a8_qkv"),
++    "attn.out_proj": ("attn", "w8a8_out"),
++    "mlp.fc1": ("mlp", "w8a8_fc1"),
++    "mlp.fc2": ("mlp", "w8a8_fc2"),
++}
++
++_HEADER = "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace mpp::tensor_ops;\n"
++_GEMM_SRC = r"""
++  const int M = a_shape[0];
++  const int K = a_shape[1];
++  const int N = b_shape[0];
++  const int tiles_n = (N + TN - 1) / TN;
++  const int tiles_m = (M + TM - 1) / TM;
++  // linear tile id -> (tm, tn) with column-major walk inside groups of SWZ tile-rows
++  int tid = threadgroup_position_in_grid.x;
++  int group = tid / (SWZ * tiles_n);
++  int in_group = tid - group * SWZ * tiles_n;
++  int rows_here = min(SWZ, tiles_m - group * SWZ);
++  int tm = group * SWZ + in_group % rows_here;
++  int tn = in_group / rows_here;
++  if (tm >= tiles_m || tn >= tiles_n) return;
++
++  auto tA = metal::tensor<device AT, metal::dextents<int32_t, 2>, metal::tensor_inline>(
++      (device AT*)a, metal::dextents<int32_t, 2>(K, M));
++  auto tB = metal::tensor<device BT, metal::dextents<int32_t, 2>, metal::tensor_inline>(
++      (device BT*)b, metal::dextents<int32_t, 2>(K, N));
++  const int m0 = tm * TM, n0 = tn * TN;
++
++
++  constexpr auto desc = matmul2d_descriptor(TM, TN, static_cast<int>(metal::dynamic_extent), false, true, RELAX);
++  matmul2d<desc, metal::execution_simdgroups<NSG>> op;
++  auto cT = op.template get_destination_cooperative_tensor<decltype(tA.slice(0, 0)), decltype(tB.slice(0, 0)), CT>();
++  for (uint16_t i = 0; i < cT.get_capacity(); ++i) cT[i] = CT(0);
++  if (m0 + TM <= M) {
++    auto mA = tA.template slice<metal::dynamic_extent, TM>(0, m0);
++    auto mB = tB.template slice<metal::dynamic_extent, TN>(0, n0);
++    op.run(mA, mB, cT);
++  } else {
++    auto mA = tA.slice(0, m0);
++    auto mB = tB.slice(0, n0);
++    op.run(mA, mB, cT);
++  }
++  for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
++    if (cT.is_valid_element(i)) {
++      auto idx = cT.get_multidimensional_index(i);
++      int n = n0 + idx[0];
++      int m = m0 + idx[1];
++      if (m < M && n < N) {
++        y[(size_t)m * N + n] = static_cast<OT>(float(cT[i]) * float(sa[m]) * float(sb[n]));
++      }
++    }
++  }
++"""
++_QROT_SRC = r"""
++  // one threadgroup per row; each simdgroup rotates HB = 32*EPL contiguous values at a time
++  const int K = x_shape[1];
++  const int row = threadgroup_position_in_grid.x;
++  const uint sg = simdgroup_index_in_threadgroup;
++  const uint lane = thread_index_in_simdgroup;
++  const int nb = K / (32 * EPL);
++  const device T* xr = x + (size_t)row * K;
++  const float norm = rsqrt(float(32 * EPL));
++  float mxv = 0.0f;
++  for (int pass = 0; pass < 2; ++pass) {
++    float inv = 0.0f;
++    if (pass == 1) {
++      threadgroup float red[32];
++      mxv = simd_max(mxv);
++      if (lane == 0) red[sg] = mxv;
++      threadgroup_barrier(mem_flags::mem_threadgroup);
++      float v = lane < NSGQ ? red[lane] : 0.0f;
++      float s = max(simd_max(v), 1e-8f) / 127.0f;
++      if (sg == 0 && lane == 0) sx[row] = s;
++      inv = 1.0f / s;
++    }
++    for (int blk = sg; blk < nb; blk += NSGQ) {
++      const int base = blk * 32 * EPL + lane * EPL;
++      float v[EPL];
++      for (int j = 0; j < EPL; ++j) v[j] = float(xr[base + j]);
++      // in-lane butterflies (strides 1 .. EPL/2)
++      for (int s = 1; s < EPL; s <<= 1) {
++        for (int j = 0; j < EPL; ++j) {
++          if ((j & s) == 0) { float a = v[j], b = v[j + s]; v[j] = a + b; v[j + s] = a - b; }
++        }
++      }
++      // cross-lane butterflies (strides EPL .. 16*EPL)
++      for (ushort ls = 1; ls < 32; ls <<= 1) {
++        const bool upper = (lane & ls) != 0;
++        for (int j = 0; j < EPL; ++j) {
++          float o = simd_shuffle_xor(v[j], ls);
++          v[j] = upper ? (o - v[j]) : (v[j] + o);
++        }
++      }
++      if (pass == 0) {
++        for (int j = 0; j < EPL; ++j) mxv = max(mxv, abs(v[j] * norm));
++      } else {
++        device char* qr = (device char*)(q + (size_t)row * K + base);
++        for (int j = 0; j < EPL; ++j) qr[j] = char(clamp(rint(v[j] * norm * inv), -127.0f, 127.0f));
++      }
++    }
++  }
++"""
++
++_gemm_kernel = None
++_qrot_kernel = None
++
++
++def hadamard_block(k: int, max_block: int = 256) -> int:
++    """Largest power-of-two block <= max_block that divides K (at least 32, the simdgroup width)."""
++    hb = max_block
++    while hb >= 32:
++        if k % hb == 0:
++            return hb
++        hb //= 2
++    raise ValueError(f"K={k} is not a multiple of 32; W8A8 rotation needs K % 32 == 0")
++
++
++def hadamard(n: int) -> np.ndarray:
++    h = np.array([[1.0]])
++    while h.shape[0] < n:
++        h = np.block([[h, h], [h, -h]])
++    if h.shape[0] != n:
++        raise ValueError(f"Hadamard block must be a power of two, got {n}")
++    return h / np.sqrt(n)
++
++
++def rotate_weight(w: mx.array, hb: int) -> mx.array:
++    """W [N, K] -> W H with H block-diagonal (blocks of hb along K); float32."""
++    n, k = w.shape
++    h = mx.array(hadamard(hb).astype(np.float32))
++    return (w.astype(mx.float32).reshape(n, k // hb, hb) @ h).reshape(n, k)
++
++
++def quant_weight_int8(w: mx.array) -> tuple[mx.array, mx.array]:
++    """Symmetric int8 per output channel: returns (codes int8 [N, K], scale float32 [N])."""
++    wf = w.astype(mx.float32)
++    s = mx.maximum(mx.max(mx.abs(wf), axis=1), 1e-8) / 127.0
++    q = mx.clip(mx.round(wf / s[:, None]), -127, 127).astype(mx.int8)
++    return q, s
++
++
++def convert_weight(weight, scales=None, biases=None, *, group_size=32, bits=8, mode="affine", hb=None,
++                   max_hb=256):
++    """Checkpoint linear weight (affine-quantized or dense) -> (codes, scale, hb) for W8A8."""
++    if scales is not None:
++        w = mx.dequantize(weight, scales, biases, group_size=group_size, bits=bits, mode=mode)
++    else:
++        w = weight
++    w = w.astype(mx.float32)
++    hb = int(hb or hadamard_block(int(w.shape[1]), max_hb))
++    q, s = quant_weight_int8(rotate_weight(w, hb))
++    return q, s, hb
++
++
++def pick_tile(k: int, n: int) -> dict:
++    """Tile config from the Apple M6 sweep (research/m6-matmul/results/05, 06, 14)."""
++    if k >= 2 * n:
++        return dict(tm=256, tn=32, nsg=4, swz=1)
++    return dict(tm=256, tn=64, nsg=8, swz=2)
++
++
++def int8_gemm(a, b, sa, sb, *, tm=256, tn=64, nsg=8, swz=2, out_dtype=mx.bfloat16):
++    """y[M, N] = (a[M, K] int8 . b[N, K]^T int8) * sa[M] * sb[N] on the matrix units.
++
++    Requirements: K % 32 == 0 and N % tn == 0 (all H3 projection shapes); M is arbitrary.
++    """
++    global _gemm_kernel
++    if _gemm_kernel is None:
++        _gemm_kernel = mx.fast.metal_kernel(
++            name="w8a8_gemm", input_names=["a", "b", "sa", "sb"], output_names=["y"],
++            source=_GEMM_SRC, header=_HEADER, ensure_row_contiguous=True)
++    m, k = a.shape
++    n = b.shape[0]
++    if n % tn or k % 32:
++        raise ValueError(f"W8A8 GEMM needs N % {tn} == 0 and K % 32 == 0, got N={n} K={k}")
++    tiles = ((m + tm - 1) // tm) * ((n + tn - 1) // tn)
++    return _gemm_kernel(
++        inputs=[a, b, sa, sb],
++        template=[("AT", mx.int8), ("BT", mx.int8), ("CT", mx.int32), ("OT", out_dtype), ("TM", tm), ("TN", tn),
++                  ("NSG", nsg), ("SWZ", swz), ("RELAX", False)],
++        grid=(tiles * nsg * 32, 1, 1), threadgroup=(nsg * 32, 1, 1),
++        output_shapes=[(m, n)], output_dtypes=[out_dtype])[0]
++
++
++def quant_rows_int8_hadamard(x: mx.array, hb: int, nsgq: int = 8) -> tuple[mx.array, mx.array]:
++    """Rotate each row by H (block hb) and quantize symmetric int8 per row: (codes [M, K], scale [M])."""
++    global _qrot_kernel
++    if _qrot_kernel is None:
++        _qrot_kernel = mx.fast.metal_kernel(
++            name="w8a8_qrot", input_names=["x"], output_names=["q", "sx"],
++            source=_QROT_SRC, ensure_row_contiguous=True)
++    m, k = x.shape
++    if k % hb or hb % 32:
++        raise ValueError(f"rotation block {hb} must be a multiple of 32 dividing K={k}")
++    q, s = _qrot_kernel(
++        inputs=[x], template=[("T", x.dtype), ("EPL", hb // 32), ("NSGQ", nsgq)],
++        grid=(m * nsgq * 32, 1, 1), threadgroup=(nsgq * 32, 1, 1),
++        output_shapes=[(m, k), (m,)], output_dtypes=[mx.int8, mx.float32])
++    return q, s
++
++
++class W8A8Projection:
++    """One converted projection. A plain object (not an nn.Module), so attaching it to a module does
++    not add parameters to the checkpoint tree."""
++
++    def __init__(self, codes: mx.array, scale: mx.array, hb: int, bias: mx.array | None = None) -> None:
++        self.codes = codes
++        self.scale = scale.astype(mx.float32)
++        self.hb = int(hb)
++        self.bias = bias
++        n, k = codes.shape
++        self.tile = pick_tile(int(k), int(n))
++
++    def __call__(self, x: mx.array) -> mx.array:
++        if int(x.shape[-1]) != int(self.codes.shape[1]):
++            raise ValueError(f"W8A8 projection expects {int(self.codes.shape[1])} input features, got {x.shape[-1]}")
++        lead = x.shape[:-1]
++        x2 = x.reshape(-1, x.shape[-1])
++        q, sx = quant_rows_int8_hadamard(x2, self.hb)
++        y = int8_gemm(q, self.codes, sx, self.scale, out_dtype=x.dtype, **self.tile)
++        if self.bias is not None:
++            y = y + self.bias.astype(y.dtype)
++        return y.reshape(*lead, y.shape[-1])
++
++
++def attach_block(block, projections: dict | None) -> None:
++    """Route a TransformerBlock's four projections through W8A8 (``None`` restores the default path)."""
++    for path, (owner, attr) in LAYERS.items():
++        setattr(getattr(block, owner), attr, None if projections is None else projections.get(path))
++
++
++class W8A8Store:
++    """Converted projections in a directory written by scripts/convert_int8_w8a8.py."""
++
++    def __init__(self, root: str | Path) -> None:
++        self.root = Path(root)
++        manifest_path = self.root / MANIFEST_NAME
++        if not manifest_path.is_file():
++            raise FileNotFoundError(f"{manifest_path} not found; run scripts/convert_int8_w8a8.py first")
++        self.manifest = json.loads(manifest_path.read_text())
++        if self.manifest.get("format") != FORMAT:
++            raise ValueError(f"unsupported W8A8 format {self.manifest.get('format')!r}, expected {FORMAT!r}")
++        self.blocks = {int(i): entry for i, entry in self.manifest.get("blocks", {}).items()}
++
++    def has(self, index: int) -> bool:
++        return int(index) in self.blocks
++
++    def load(self, index: int, biases: dict | None = None) -> dict | None:
++        entry = self.blocks.get(int(index))
++        if entry is None:
++            return None
++        arrays = mx.load(str(self.root / entry["file"]))
++        out = {}
++        for path, layer in entry["layers"].items():
++            out[path] = W8A8Projection(arrays[f"{path}.codes"], arrays[f"{path}.scale"], int(layer["hb"]),
++                                       None if biases is None else biases.get(path))
++        return out
++
++
++_W8A8_DIR: str | None = None
++
++
++def set_w8a8_weights(path: str | Path | None) -> None:
++    """Process-wide converted-weights directory used by streamed blocks (``--w8a8-weights``)."""
++    global _W8A8_DIR
++    _W8A8_DIR = None if path is None else str(path)
++
++
++def active_w8a8_dir() -> str | None:
++    return _W8A8_DIR
++
++
++class LinearCapture:
++    """Record real inputs of the four projections for a few streamed blocks (``--w8a8-capture``).
++
++    For each selected (block, projection) and each selected call (the n-th time that block runs, i.e.
++    the n-th forward pass), keeps ``rows`` evenly spaced token rows as float32 ``.npy`` files and
++    appends one JSON line to ``metrics.jsonl`` with the relative error of the current q8g32 path and
++    of the W8A8 path, both against a float32 reference of the same checkpoint weights. Conversion
++    for the metric runs on the fly, so it also works without converted weights. Bounded size:
++    rows x K x 4 bytes per record (2048 rows: 44-117 MB; 3 blocks x 2 calls ~1.6 GB).
++    """
++
++    def __init__(self, out_dir: str | Path, blocks, calls, rows: int = 2048) -> None:
++        self.out = Path(out_dir)
++        self.out.mkdir(parents=True, exist_ok=True)
++        self.blocks = {int(b) for b in blocks}
++        self.calls = {int(c) for c in calls}
++        self.rows = int(rows)
++        self.counts: dict[tuple[int, str], int] = {}
++
++    def wants(self, block_index: int) -> bool:
++        return int(block_index) in self.blocks
++
++    def probe(self, block_index: int):
++        return _CaptureProbe(self, int(block_index))
++
++    def record(self, block_index: int, path: str, layer, x: mx.array) -> None:
++        key = (block_index, path)
++        call = self.counts.get(key, 0)
++        self.counts[key] = call + 1
++        if call not in self.calls:
++            return
++        flat = x.reshape(-1, x.shape[-1])
++        m, k = int(flat.shape[0]), int(flat.shape[1])
++        idx = mx.array(np.unique(np.linspace(0, m - 1, min(self.rows, m)).astype(np.int32)))
++        xs = flat[idx]
++        if getattr(layer, "scales", None) is not None:
++            w = mx.dequantize(layer.weight, layer.scales, getattr(layer, "biases", None),
++                              group_size=layer.group_size, bits=layer.bits, mode=getattr(layer, "mode", "affine"))
++        else:
++            w = layer.weight
++        ref = xs.astype(mx.float32) @ w.astype(mx.float32).T
++        y_cur = layer(xs)
++        codes, scale, hb = convert_weight(layer.weight, getattr(layer, "scales", None), getattr(layer, "biases", None),
++                                          group_size=getattr(layer, "group_size", 32), bits=getattr(layer, "bits", 8),
++                                          mode=getattr(layer, "mode", "affine"))
++        y_w8 = W8A8Projection(codes, scale, hb)(xs)
++        q_plain, s_plain = _quant_rows_plain(xs)
++        mx.eval(ref, y_cur, y_w8, xs, q_plain, s_plain)
++        host = np.asarray(xs.astype(mx.float32))
++        name = f"b{block_index:02d}_{path.replace('.', '_')}_call{call}.npy"
++        np.save(self.out / name, host)
++        refn = np.asarray(ref, dtype=np.float64)
++        rel = lambda y: float(np.linalg.norm(np.asarray(y.astype(mx.float32), dtype=np.float64) - refn)  # noqa: E731
++                              / max(np.linalg.norm(refn), 1e-30))
++        # error of plain per-token int8 activations (no rotation) on the activation alone, for context
++        xq = np.asarray(q_plain.astype(mx.float32)) * np.asarray(s_plain)[:, None]
++        act_rel_plain = float(np.linalg.norm(xq - host) / max(np.linalg.norm(host), 1e-30))
++        ch_absmax = np.abs(host).max(axis=0)
++        record = {
++            "block": block_index, "layer": path, "call": call, "rows_total": m, "rows_saved": int(host.shape[0]),
++            "K": k, "N": int(refn.shape[1]), "file": name, "hb": hb,
++            "rel_err_current_q8g32": rel(y_cur), "rel_err_w8a8_hadamard": rel(y_w8),
++            "act_rel_err_plain_per_token_int8": act_rel_plain,
++            "act_absmax": float(ch_absmax.max()), "act_rms": float(np.sqrt(np.mean(host ** 2))),
++            "channel_absmax_p50": float(np.median(ch_absmax)), "channel_absmax_p99": float(np.quantile(ch_absmax, 0.99)),
++            "channels_over_10x_median": int((ch_absmax > 10 * np.median(ch_absmax)).sum()),
++        }
++        with (self.out / "metrics.jsonl").open("a") as handle:
++            handle.write(json.dumps(record) + "\n")
++
++
++def _quant_rows_plain(x: mx.array):
++    xf = x.astype(mx.float32)
++    s = mx.maximum(mx.max(mx.abs(xf), axis=1), 1e-8) / 127.0
++    return mx.clip(mx.round(xf / s[:, None]), -127, 127), s
++
++
++class _CaptureProbe:
++    def __init__(self, capture: LinearCapture, block_index: int) -> None:
++        self.capture = capture
++        self.block_index = block_index
++
++    def __call__(self, path: str, layer, x: mx.array) -> None:
++        self.capture.record(self.block_index, path, layer, x)
++
++
++_CAPTURE: LinearCapture | None = None
++
++
++def set_linear_capture(capture: LinearCapture | None) -> None:
++    global _CAPTURE
++    _CAPTURE = capture
++
++
++def active_linear_capture() -> LinearCapture | None:
++    return _CAPTURE
++
++
++def attach_capture(block, probe) -> None:
++    block.attn.linear_capture = probe
++    block.mlp.linear_capture = probe
+diff --git a/scripts/bench_video_vae_decode.py b/scripts/bench_video_vae_decode.py
+new file mode 100644
+index 0000000..d04be85
+--- /dev/null
++++ b/scripts/bench_video_vae_decode.py
+@@ -0,0 +1,264 @@
++"""Time the video VAE decode on its own and check alternatives against the stock decode.
++
++Decodes one seeded random latent of the real shape (no DiT needed) with the released weights, once
++per arm and repetition, interleaved (A B A B ...) in one process so every arm sees the same machine
++state. The first ``stock`` run is the reference: every other run is compared with it on the final
++uint8 frames the pipeline writes (bit-equality, PSNR) and on the raw decoder output (max abs).
++
++Peak memory is the process's physical footprint, which also counts the buffers MLX keeps cached:
++the counter is reset right before each decode, so the number is that decode's own peak.
++
++    python -I scripts/bench_video_vae_decode.py --checkpoint models/MiniMax-H3/FL2VA \\
++        --resolution 768x448 --dtype bfloat16 --route-limits --reps 3 --arms stock,cache=512
++
++Arms: ``stock``, or ``+``-joined options: ``cache=<MB>`` (``--video-vae-cache-mb``), ``fastqk``
++(``--video-vae-fast-qk-norm``) and ``light`` (the pruned decoder given by ``--decoder``, i.e.
++``--video-vae-decoder``). SSIM is the mean over frames of an 11x11 Gaussian (sigma 1.5) SSIM on luma.
++"""
++
++from __future__ import annotations
++
++import argparse
++import ctypes
++import gc
++import os
++import statistics
++import sys
++import time
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++import mlx.core as mx  # noqa: E402
++import numpy as np  # noqa: E402
++
++import minimax_h3_mlx  # noqa: E402
++from minimax_h3_mlx.load import load_pruned_video_decoder, load_video_vae  # noqa: E402
++from minimax_h3_mlx.packing import PIXEL_MEAN, PIXEL_STD  # noqa: E402
++from minimax_h3_mlx.video_vae import decode_buffer_cache  # noqa: E402
++
++_LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
++_RUSAGE_INFO_V4 = 4
++_PHYS_FOOTPRINT = 9  # uint64 index of ri_phys_footprint in rusage_info_v4
++_INTERVAL_MAX_FOOTPRINT = 35  # ri_interval_max_phys_footprint
++
++
++def _rusage() -> ctypes.Array:
++    buf = (ctypes.c_uint64 * 64)()
++    if _LIBSYSTEM.proc_pid_rusage(os.getpid(), _RUSAGE_INFO_V4, ctypes.byref(buf)) != 0:
++        raise OSError("proc_pid_rusage failed")
++    return buf
++
++
++def reset_footprint_peak() -> None:
++    _LIBSYSTEM.proc_reset_footprint_interval(os.getpid())
++
++
++def footprint_now_gb() -> float:
++    return _rusage()[_PHYS_FOOTPRINT] / 1e9
++
++
++def footprint_peak_gb() -> float:
++    return _rusage()[_INTERVAL_MAX_FOOTPRINT] / 1e9
++
++
++def parse_arm(spec: str) -> dict:
++    options = {"cache_mb": 0.0, "fast_qk_norm": False, "light": False}
++    if spec == "stock":
++        return options
++    for part in spec.split("+"):
++        if part.startswith("cache="):
++            options["cache_mb"] = float(part.split("=", 1)[1])
++        elif part == "fastqk":
++            options["fast_qk_norm"] = True
++        elif part == "light":
++            options["light"] = True
++        else:
++            raise SystemExit(f"unknown arm option {part!r} in {spec!r}")
++    return options
++
++
++def to_uint8(frames: np.ndarray) -> np.ndarray:
++    """The pipeline's post-processing (``MiniMaxH3Pipeline._decode_video``), one frame at a time."""
++    mean = np.array(PIXEL_MEAN, np.float32).reshape(1, 3, 1, 1)
++    std = np.array(PIXEL_STD, np.float32).reshape(1, 3, 1, 1)
++    out = np.empty(frames.shape, np.uint8)
++    for f in range(frames.shape[2]):
++        out[:, :, f] = (np.clip(frames[:, :, f] * std + mean, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
++    return out
++
++
++def _blur(x: np.ndarray) -> np.ndarray:
++    taps = np.exp(-0.5 * (np.arange(-5, 6) / 1.5) ** 2)
++    taps /= taps.sum()
++    h, w = x.shape
++    p = np.pad(x, 5, mode="reflect")
++    rows = sum(t * p[i : i + h, :] for i, t in enumerate(taps))
++    return sum(t * rows[:, i : i + w] for i, t in enumerate(taps))
++
++
++def ssim_luma(a: np.ndarray, b: np.ndarray) -> float:
++    """Windowed SSIM of two ``(3, H, W)`` uint8 frames on luma."""
++    weights = np.array([0.299, 0.587, 0.114]).reshape(3, 1, 1)
++    x, y = (np.sum(f.astype(np.float64) * weights, axis=0) for f in (a, b))
++    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
++    mx_, my = _blur(x), _blur(y)
++    sxx, syy, sxy = _blur(x * x) - mx_ * mx_, _blur(y * y) - my * my, _blur(x * y) - mx_ * my
++    m = ((2 * mx_ * my + c1) * (2 * sxy + c2)) / ((mx_ * mx_ + my * my + c1) * (sxx + syy + c2))
++    return float(m.mean())
++
++
++def compare(frames, reference, u8, reference_u8) -> dict:
++    """Bit-equality, max abs of the raw output, and uint8 PSNR / max grey-level difference.
++
++    Frame by frame, so no full-size float64 temporaries are made.
++    """
++    same, max_abs, sse, max_grey, ssims = True, 0.0, 0.0, 0, []
++    for f in range(u8.shape[2]):
++        if reference is not None:
++            a, b = frames[:, :, f], reference[:, :, f]
++            same = same and bool(np.array_equal(a, b))
++            max_abs = max(max_abs, float(np.max(np.abs(a - b))))
++        d = u8[:, :, f].astype(np.int32) - reference_u8[:, :, f].astype(np.int32)
++        sse += float(np.sum(d * d))
++        max_grey = max(max_grey, int(np.max(np.abs(d))))
++        ssims.append(1.0 if not d.any() else ssim_luma(u8[0, :, f], reference_u8[0, :, f]))
++    mse = sse / u8.size
++    psnr = float("inf") if mse == 0 else 10.0 * np.log10(255.0**2 / mse)
++    return {"same": same, "max_abs": max_abs, "psnr": psnr, "max_grey": max_grey,
++            "u8_same": max_grey == 0, "ssim": float(np.mean(ssims))}
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument("--checkpoint", required=True, help="release directory holding video_vae/")
++    parser.add_argument("--resolution", default="768x448", help="WIDTHxHEIGHT in pixels")
++    parser.add_argument("--latent-frames", type=int, default=37, help="37 latent frames decode to 124 (5 s)")
++    parser.add_argument("--dtype", choices=("float32", "bfloat16"), default="bfloat16")
++    parser.add_argument("--arms", default="stock", help="comma-separated arms, run interleaved")
++    parser.add_argument("--reps", type=int, default=3)
++    parser.add_argument("--seed", type=int, default=0)
++    parser.add_argument(
++        "--route-limits",
++        action="store_true",
++        help="allocator state of --low-memory --memory-pressure-guard: cache limit 0, memory and wired limit",
++    )
++    parser.add_argument("--memory-limit-gb", type=float, default=16.0)
++    parser.add_argument("--decoder", default=None, help="pruned decoder file for the `light` arms")
++    parser.add_argument("--save-u8", default=None, help="save the stock arm's uint8 frames here (.npy)")
++    parser.add_argument("--ref-u8", default=None, help="also compare every arm with these uint8 frames (.npy)")
++    parser.add_argument("--no-compare", action="store_true", help="skip the stock reference (peak-only runs)")
++    parser.add_argument("--decode-chunks", type=int, default=0, help="decode only the first N temporal chunks (0 = all)")
++    args = parser.parse_args()
++
++    print(f"minimax_h3_mlx: {minimax_h3_mlx.__file__}  mlx {mx.__version__}  {getattr(mx, 'device_info', mx.metal.device_info)().get('device_name', '')}")
++    limit = int(args.memory_limit_gb * 1e9)
++    if args.route_limits:
++        mx.set_cache_limit(0)
++        mx.set_memory_limit(limit)
++        try:
++            mx.set_wired_limit(limit)
++        except Exception as exc:  # the wired limit is capped by the machine's recommended working set
++            print(f"wired limit not set: {exc}")
++
++    dtype = {"float32": mx.float32, "bfloat16": mx.bfloat16}[args.dtype]
++    width, height = (int(v) for v in args.resolution.lower().split("x"))
++    arms = args.arms.split(",")
++    parsed = {arm: parse_arm(arm) for arm in arms}
++    started = time.perf_counter()
++    vae = light = None
++    if any(not o["light"] for o in parsed.values()):
++        vae = load_video_vae(Path(args.checkpoint) / "video_vae", dtype=dtype)
++    if any(o["light"] for o in parsed.values()):
++        if not args.decoder:
++            raise SystemExit("`light` arms need --decoder")
++        light = load_video_vae(Path(args.checkpoint) / "video_vae", dtype=dtype, encoder_only=True)
++        light = load_pruned_video_decoder(light, args.decoder, dtype=dtype)
++        print(f"light decoder: {light.config.decoder_num_layers} blocks from {args.decoder}")
++    gc.collect()
++    mx.clear_cache()
++    print(f"loaded in {time.perf_counter() - started:.1f}s, active {mx.get_active_memory() / 1e9:.2f} GB")
++
++    cfg = (vae or light).config
++    ratio = cfg.spatial_compression_ratio
++    shape = (1, cfg.latent_channels, args.latent_frames, height // ratio, width // ratio)
++    mx.random.seed(args.seed)
++    latent = mx.random.normal(shape)
++    mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
++    std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
++    latent = (latent * std + mean).astype(dtype)
++    mx.eval(latent)
++    if args.decode_chunks:
++        frames = cfg.clip_length // cfg.temporal_compression_ratio + 1
++        latent = latent[:, :, : args.decode_chunks * frames + (-cfg.token_drop) % frames]
++        mx.eval(latent)
++    print(f"latent {tuple(latent.shape)} {latent.dtype}, tiles {(vae or light)._split_tiles(height, 256, 64)[0]} x "
++          f"{(vae or light)._split_tiles(width, 256, 64)[0]}")
++    reference = reference_u8 = None
++    external_u8 = np.load(args.ref_u8) if args.ref_u8 else None
++    results: dict[str, list] = {arm: [] for arm in arms}
++    for rep in range(args.reps):
++        for arm in arms:
++            options = parsed[arm]
++            model = light if options["light"] else vae
++            model.set_fast_qk_norm(options["fast_qk_norm"])
++            gc.collect()
++            mx.clear_cache()
++            mx.synchronize()
++            mx.reset_peak_memory()
++            base_fp = footprint_now_gb()
++            reset_footprint_peak()
++            t0 = time.perf_counter()
++            # as in the pipeline: only the decode call is wrapped; the lazily stitched frames are
++            # evaluated after the cache has been emptied
++            with decode_buffer_cache(options["cache_mb"]):
++                out = model.decode(latent)
++            tiles_fp = footprint_peak_gb()
++            frames = np.array(out.astype(mx.float32))
++            seconds = time.perf_counter() - t0
++            peak_fp = footprint_peak_gb()
++            peak_mlx = mx.get_peak_memory() / 1e9
++            del out
++            results[arm].append((seconds, peak_fp, peak_mlx, peak_fp - base_fp))
++            if args.no_compare:
++                print(f"rep {rep} {arm:22s} {seconds:7.2f} s  footprint before {base_fp:5.2f} / tile loop "
++                      f"{tiles_fp:5.2f} / peak {peak_fp:5.2f} GB  mlx peak {peak_mlx:5.2f} GB", flush=True)
++                del frames
++                continue
++            u8 = to_uint8(frames)
++            if reference is None:
++                if arm != "stock":
++                    raise SystemExit("the first arm must be stock: it is the reference")
++                reference, reference_u8 = frames, u8
++                if args.save_u8:
++                    np.save(args.save_u8, u8)
++            c = compare(frames, reference, u8, reference_u8)
++            extra = ""
++            if external_u8 is not None:
++                e = compare(None, None, u8, external_u8)
++                extra = f"  | vs --ref-u8: psnr {e['psnr']:.2f} dB, ssim {e['ssim']:.4f}, max grey diff {e['max_grey']}"
++            print(
++                f"rep {rep} {arm:22s} {seconds:7.2f} s  footprint before {base_fp:5.2f} / tile loop {tiles_fp:5.2f} / "
++                f"peak {peak_fp:5.2f} GB  mlx peak {peak_mlx:5.2f} GB  array_equal {c['same']}  uint8 equal "
++                f"{c['u8_same']}  max_abs {c['max_abs']:.3g}  psnr {c['psnr']:.2f} dB  ssim {c['ssim']:.4f}  max grey diff {c['max_grey']}"
++                f"{extra}",
++                flush=True,
++            )
++            del frames, u8
++
++    print(f"\nsummary  {args.resolution} {args.dtype}  n={args.reps}"
++          f"  route_limits={args.route_limits}")
++    base = statistics.median(r[0] for r in results[arms[0]])
++    for arm in arms:
++        secs = sorted(r[0] for r in results[arm])
++        med = statistics.median(secs)
++        p95 = secs[min(len(secs) - 1, int(round(0.95 * (len(secs) - 1))))]
++        fp = max(r[1] for r in results[arm])
++        rise = max(r[3] for r in results[arm])
++        print(f"  {arm:22s} median {med:7.2f} s  p95 {p95:7.2f} s  ({100 * (med / base - 1):+.1f}% vs {arms[0]})"
++              f"  max footprint peak {fp:5.2f} GB (max rise over pre-decode {rise:5.2f} GB)")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/check_latent_upsample.py b/scripts/check_latent_upsample.py
+new file mode 100644
+index 0000000..59f46f1
+--- /dev/null
++++ b/scripts/check_latent_upsample.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++"""How far a draft-canvas latent, upsampled, is from the full-canvas latent of the same clip.
++
++Draft-then-refine (``--draft-resolution``) moves the draft's clean estimate to the full canvas in
++latent space and re-noises it. This check takes the first frames of a full-canvas clip, encodes
++them at the full canvas and at each draft canvas (lanczos-downscaled pixels), upsamples the draft
++latents with every kernel, and reports the RMS error against the full-canvas latent relative to its
++RMS: the part of x0 the refine forward has to treat as noise. With ``--decode`` it also decodes
++the upsampled latents directly, without any refine, next to the pixel path that decodes on the
++draft canvas and upscales the frames (sharpness = Laplacian variance of luma, PSNR vs the
++full-latent decode). Needs the released ``video_vae/`` directory and ffmpeg.
++
++    python -I scripts/check_latent_upsample.py clip.mp4 models/MiniMax-H3/FL2VA/video_vae --decode
++"""
++
++from __future__ import annotations
++
++import argparse
++import shutil
++import subprocess
++import sys
++import time
++from io import BytesIO
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++import mlx.core as mx
++import numpy as np
++from PIL import Image
++
++from minimax_h3_mlx.latent_resize import KERNELS, resize_video_latents
++from minimax_h3_mlx.load import load_video_vae
++from minimax_h3_mlx.packing import PIXEL_MEAN, PIXEL_STD
++
++
++def sharpness(frames: np.ndarray) -> float:
++    y = frames.astype(np.float64) @ np.array([0.299, 0.587, 0.114])
++    lap = -4 * y[:, 1:-1, 1:-1] + y[:, :-2, 1:-1] + y[:, 2:, 1:-1] + y[:, 1:-1, :-2] + y[:, 1:-1, 2:]
++    return float(lap.var(axis=(1, 2)).mean())
++
++
++def psnr(a: np.ndarray, b: np.ndarray) -> float:
++    mse = float(((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean())
++    return 10 * np.log10(255.0**2 / mse)
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument("clip", help="a clip on the full canvas, e.g. a normal run's output")
++    parser.add_argument("video_vae", help="the released video_vae/ directory")
++    parser.add_argument("--frames", type=int, default=22, help="leading frames to use (17n + 5)")
++    parser.add_argument("--drafts", nargs="+", default=["608x352", "576x320", "640x352"], metavar="WxH")
++    parser.add_argument("--decode", action="store_true", help="also decode the upsampled latents (slower)")
++    parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
++    args = parser.parse_args()
++
++    first = subprocess.run([args.ffmpeg, "-v", "error", "-i", args.clip, "-frames:v", "1", "-f", "image2pipe",
++                            "-vcodec", "png", "-"], capture_output=True, check=True).stdout
++    width, height = Image.open(BytesIO(first)).size
++    raw = subprocess.run([args.ffmpeg, "-v", "error", "-i", args.clip, "-frames:v", str(args.frames), "-f",
++                          "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
++    frames = np.frombuffer(raw, np.uint8).reshape(-1, height, width, 3)
++
++    vae = load_video_vae(args.video_vae, dtype=mx.bfloat16)
++    cfg = vae.config
++    ratio = cfg.spatial_compression_ratio
++    lat_mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
++    lat_std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
++    pix_mean, pix_std = np.array(PIXEL_MEAN, np.float32), np.array(PIXEL_STD, np.float32)
++
++    def encode(pixels: np.ndarray) -> mx.array:
++        x = mx.array((pixels.astype(np.float32) / 255.0 - pix_mean) / pix_std)[None].transpose(0, 4, 1, 2, 3)
++        mean = vae.encode(x.astype(mx.bfloat16))[:, : cfg.latent_channels].astype(mx.float32)
++        z = (mean - lat_mean) / lat_std  # the normalised space the DiT denoises in
++        mx.eval(z)
++        return z
++
++    def decode(z: mx.array) -> np.ndarray:
++        out = np.array(vae.decode((z * lat_std + lat_mean).astype(mx.bfloat16)).astype(mx.float32))
++        out = out[0].transpose(1, 2, 3, 0) * pix_std + pix_mean
++        return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)
++
++    started = time.perf_counter()
++    full = encode(frames)
++    full_np = np.array(full)
++    spread = float(np.sqrt(((full_np - full_np.mean()) ** 2).mean()))
++    print(f"{width}x{height}, {frames.shape[0]} frames -> latent {tuple(full.shape)}, rms {spread:.3f}")
++    reference = decode(full) if args.decode else None
++    for token in args.drafts:
++        draft_w, draft_h = (int(v) for v in token.lower().split("x"))
++        small = np.stack([np.asarray(Image.fromarray(f).resize((draft_w, draft_h), Image.LANCZOS)) for f in frames])
++        draft = encode(small)
++        for kernel in KERNELS:
++            up = resize_video_latents(draft, height // ratio, width // ratio, kernel)
++            err = float(np.sqrt(((np.array(up) - full_np) ** 2).mean())) / spread
++            line = f"{token} {kernel:9s} latent rel-rms error {err:.3f}"
++            if args.decode:
++                decoded = decode(up)
++                line += f"  decoded directly: sharpness x{sharpness(decoded) / sharpness(reference):.2f}, " \
++                        f"psnr {psnr(decoded, reference):.1f} dB"
++            print(line, flush=True)
++        if args.decode:
++            pixel = np.stack([np.asarray(Image.fromarray(f).resize((width, height), Image.LANCZOS))
++                              for f in decode(draft)])
++            print(f"{token} pixel path (decode on the draft canvas, lanczos up): sharpness "
++                  f"x{sharpness(pixel) / sharpness(reference):.2f}, psnr {psnr(pixel, reference):.1f} dB", flush=True)
++    print(f"done in {time.perf_counter() - started:.0f}s")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/convert_int8_w8a8.py b/scripts/convert_int8_w8a8.py
+new file mode 100644
+index 0000000..716a76d
+--- /dev/null
++++ b/scripts/convert_int8_w8a8.py
+@@ -0,0 +1,167 @@
++"""Convert an affine-quantized MiniMax-H3 DiT to W8A8 projections for ``--w8a8-weights``.
++
++    ./.venv/bin/python scripts/convert_int8_w8a8.py --transformer <dit dir> --out <w8a8 dir> [--blocks 0-3]
++
++For every selected block, and only for its four big projections (attn.qkv_proj, attn.out_proj,
++mlp.fc1, mlp.fc2): dequantize the checkpoint weight (affine g32 int8, or dense), rotate it by the
++orthonormal block-Hadamard matrix along K, and quantize symmetric int8 per output channel. Each block
++is written to ``block_NNN.safetensors`` (``<path>.codes`` int8 [N, K], ``<path>.scale`` float32 [N]).
++Everything else in the checkpoint is untouched; the engine still loads it from the original directory.
++
++Streams one block at a time (peak memory ~3 GB at the H3 shapes). Re-running with more ``--blocks``
++adds to the same directory. ``w8a8_manifest.json`` records the sha256 of every source shard read and
++of every output file, the recipe and the tool version, so the conversion can be reproduced and checked.
++"""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++from minimax_h3_mlx.config import DiTConfig  # noqa: E402
++from minimax_h3_mlx.w8a8 import FORMAT, LAYERS, MANIFEST_NAME, convert_weight  # noqa: E402
++
++
++def sha256_file(path: Path, chunk: int = 1 << 24) -> str:
++    h = hashlib.sha256()
++    with path.open("rb") as handle:
++        while True:
++            block = handle.read(chunk)
++            if not block:
++                break
++            h.update(block)
++    return h.hexdigest()
++
++
++def parse_blocks(spec: str | None, count: int) -> list[int]:
++    if not spec:
++        return list(range(count))
++    out: set[int] = set()
++    for part in spec.split(","):
++        if "-" in part:
++            lo, hi = (int(v) for v in part.split("-"))
++            out.update(range(lo, hi + 1))
++        else:
++            out.add(int(part))
++    bad = [i for i in out if not 0 <= i < count]
++    if bad:
++        raise SystemExit(f"--blocks out of range 0..{count - 1}: {sorted(bad)}")
++    return sorted(out)
++
++
++def git_version() -> str:
++    try:
++        root = Path(__file__).resolve().parents[1]
++        return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
++                              timeout=10).stdout.strip() or "unknown"
++    except Exception:
++        return "unknown"
++
++
++def main(argv: list[str] | None = None) -> int:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("--transformer", required=True, help="DiT directory (config.json, model.safetensors.index.json, "
++                    "quant_config.json, shards)")
++    ap.add_argument("--out", required=True, help="output directory (created; existing blocks are replaced)")
++    ap.add_argument("--blocks", default=None, help="blocks to convert, e.g. 0-3 or 0,25,49 (default: all)")
++    ap.add_argument("--hadamard-block", type=int, default=256, help="rotation block along K (power of two)")
++    ap.add_argument("--dry-run", action="store_true", help="print the plan and output size, write nothing")
++    args = ap.parse_args(argv)
++
++    src = Path(args.transformer)
++    out = Path(args.out)
++    config = DiTConfig.from_json(src / "config.json")
++    weight_map = json.loads((src / "model.safetensors.index.json").read_text())["weight_map"]
++    quant_path = src / "quant_config.json"
++    quant = json.loads(quant_path.read_text()) if quant_path.is_file() else None
++    num_layers = int(config.num_layers)
++    blocks = parse_blocks(args.blocks, num_layers)
++
++    # plan: which shards each block needs and the output size
++    plan = {}
++    for index in blocks:
++        layers = {}
++        for path in LAYERS:
++            key = f"blocks.{index}.{path}.weight"
++            if key not in weight_map:
++                raise SystemExit(f"{key} not in the checkpoint index")
++            layers[path] = {k: weight_map[f"blocks.{index}.{path}.{k}"]
++                            for k in ("weight", "scales", "biases") if f"blocks.{index}.{path}.{k}" in weight_map}
++        plan[index] = layers
++    hidden, ffn, inner = int(config.hidden_size), int(config.ffn_hidden_size), int(config.inner_dim)
++    per_block = hidden * 3 * inner + inner * hidden + hidden * 2 * ffn + ffn * hidden
++    per_block += 4 * (3 * inner + hidden + 2 * ffn + hidden)
++    total_bytes = per_block * len(blocks)
++    print(f"converting {len(blocks)} block(s) of {num_layers} from {src} -> {out}; "
++          f"output ~{total_bytes / 1e9:.2f} GB ({per_block / 1e6:.0f} MB per block)", flush=True)
++    if args.dry_run:
++        return 0
++
++    out.mkdir(parents=True, exist_ok=True)
++    manifest_path = out / MANIFEST_NAME
++    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
++    if manifest and manifest.get("format") != FORMAT:
++        raise SystemExit(f"{manifest_path} has format {manifest.get('format')!r}, expected {FORMAT!r}")
++    manifest.update({
++        "format": FORMAT,
++        "recipe": {"rotation": "block-diagonal orthonormal Hadamard along K", "max_hadamard_block": args.hadamard_block,
++                   "weights": "symmetric int8 per output channel, scale = absmax / 127",
++                   "activations": "symmetric int8 per token after the same rotation (at run time)"},
++        "source": {"config_sha256": sha256_file(src / "config.json"),
++                   "quant_config": quant, "num_layers": num_layers},
++        "tool": {"script": "scripts/convert_int8_w8a8.py", "git": git_version(), "mlx": mx.__version__},
++    })
++    shard_hashes = manifest.setdefault("source_shards", {})
++    manifest.setdefault("blocks", {})
++
++    gs = int(quant["group_size"]) if quant else 32
++    bits = int(quant["bits"]) if quant else 8
++    mode = str(quant.get("mode", "affine")) if quant else "affine"
++    t_all = time.perf_counter()
++    for index in blocks:
++        t0 = time.perf_counter()
++        layers = plan[index]
++        shards = sorted({s for layer in layers.values() for s in layer.values()})
++        for shard in shards:
++            st = (src / shard).stat()
++            cached = shard_hashes.get(shard)
++            if not cached or cached.get("bytes") != st.st_size or cached.get("mtime") != int(st.st_mtime):
++                shard_hashes[shard] = {"sha256": sha256_file(src / shard), "bytes": st.st_size,
++                                       "mtime": int(st.st_mtime)}
++        loaded = {shard: mx.load(str(src / shard)) for shard in shards}
++        tensors = {}
++        layer_meta = {}
++        for path, parts in layers.items():
++            get = lambda k: loaded[parts[k]][f"blocks.{index}.{path}.{k}"] if k in parts else None  # noqa: E731
++            codes, scale, hb = convert_weight(get("weight"), get("scales"), get("biases"), group_size=gs, bits=bits,
++                                              mode=mode, max_hb=args.hadamard_block)
++            mx.eval(codes, scale)
++            tensors[f"{path}.codes"] = codes
++            tensors[f"{path}.scale"] = scale
++            layer_meta[path] = {"hb": int(hb), "shape": [int(v) for v in codes.shape],
++                                "source_quantized": "scales" in parts}
++        name = f"block_{index:03d}.safetensors"
++        mx.save_safetensors(str(out / name), tensors)
++        del tensors, loaded
++        mx.clear_cache()
++        manifest["blocks"][str(index)] = {
++            "file": name, "sha256": sha256_file(out / name), "bytes": (out / name).stat().st_size,
++            "source_shards": shards, "layers": layer_meta,
++        }
++        manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True))
++        print(f"block {index}: {time.perf_counter() - t0:.1f} s, peak {mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
++    print(f"done: {len(blocks)} block(s) in {time.perf_counter() - t_all:.1f} s; manifest {manifest_path}", flush=True)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/run_tests.sh b/scripts/run_tests.sh
+index de122ae..1542b58 100755
+--- a/scripts/run_tests.sh
++++ b/scripts/run_tests.sh
+@@ -18,6 +18,7 @@ run() {
+ }
+ 
+ run tests/test_dit_smoke.py
++run tests/test_fast_linears.py
+ run tests/test_dit_parity.py
+ run tests/test_video_vae_parity.py
+ run tests/test_audio_vae_parity.py
+@@ -30,6 +31,7 @@ run tests/test_packing_parity.py
+ run tests/test_turbo_lora.py
+ run tests/test_native_turbo_lora.py
+ run tests/test_streaming_block.py
++run tests/test_draft_refine.py
+ echo
+ [ $fail -eq 0 ] && echo "ALL SUITES PASSED" || echo "SOME SUITES FAILED"
+ exit $fail
+diff --git a/tests/test_audio_loudness.py b/tests/test_audio_loudness.py
+new file mode 100644
+index 0000000..686c2d0
+--- /dev/null
++++ b/tests/test_audio_loudness.py
+@@ -0,0 +1,105 @@
++"""``--audio-loudness-lufs``: BS.1770 loudness, the true-peak ceiling, and an untouched default path."""
++from __future__ import annotations
++
++import math
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++import mlx.core as mx
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx.audio_vae import AudioVAE, AudioVAEConfig
++from minimax_h3_mlx.loudness import integrated_loudness, loudness_gain, true_peak_db
++from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++
++RATE = 32000
++
++
++def sine(amplitude: float, seconds: float = 5.0, hz: float = 997.0) -> np.ndarray:
++    t = np.arange(int(RATE * seconds)) / RATE
++    s = amplitude * np.sin(2 * np.pi * hz * t)
++    return np.stack([s, s]).astype(np.float32)
++
++
++def test_sine_reads_its_level() -> None:
++    # BS.1770: a 997 Hz sine at A dBFS in both channels reads A LUFS; in one channel A - 3.01
++    for amplitude in (1.0, 0.1, 0.01):
++        expected = 20 * math.log10(amplitude)
++        both = integrated_loudness(sine(amplitude), RATE)
++        one = integrated_loudness(sine(amplitude) * np.array([[1.0], [0.0]], np.float32), RATE)
++        assert abs(both - expected) < 0.1, (amplitude, both)
++        assert abs(one - (expected - 3.01)) < 0.1, (amplitude, one)
++
++
++def test_gain_lands_on_target() -> None:
++    audio = sine(0.05)  # about -26 LUFS
++    gain = loudness_gain(audio, RATE, target_lufs=-16.0, ceiling_db=-1.0)
++    assert not gain.peak_limited
++    out = audio * np.float32(gain.gain)
++    assert abs(integrated_loudness(out, RATE) - (-16.0)) < 0.5
++
++
++def test_true_peak_ceiling_holds() -> None:
++    rng = np.random.default_rng(0)
++    audio = (0.01 * rng.standard_normal((2, RATE * 4))).astype(np.float32)
++    audio[:, RATE] = 0.9  # one spike: loud peak, quiet programme
++    gain = loudness_gain(audio, RATE, target_lufs=-10.0, ceiling_db=-1.0)
++    assert gain.peak_limited
++    out = audio * np.float32(gain.gain)
++    assert true_peak_db(out) <= -1.0 + 1e-3, true_peak_db(out)
++    assert integrated_loudness(out, RATE) < -10.0
++    # silence: no blocks pass the gates, so no gain
++    assert loudness_gain(np.zeros((2, RATE), np.float32), RATE, -16.0).gain_db == 0.0
++
++
++def tiny_audio_vae() -> AudioVAE:
++    cfg = AudioVAEConfig(
++        encoder_dim=8, encoder_rates=(4, 4), latent_dim=64, latent_channels=8, num_attention_heads=2,
++        decoder_dim=32, decoder_rates=(4, 4), decoder_kernel_sizes=(8, 8), resblock_kernel_sizes=(3, 7),
++        resblock_dilation_sizes=((1, 3), (1, 3)), sampling_rate=RATE,
++        latents_mean=(0.0,) * 8, latents_std=(1.0,) * 8,
++    )
++    mx.random.seed(0)
++    vae = AudioVAE(cfg)
++    mx.eval(vae.parameters())
++    return vae
++
++
++def test_switch_off_is_bit_identical_and_on_scales_before_the_clamp() -> None:
++    vae = tiny_audio_vae()
++    pipe = MiniMaxH3Pipeline(None, None, None, vae)
++    pipe._audio_config = vae.config
++    num_latents = RATE // 16  # 1 s of audio
++    rows = (mx.random.normal((2 * num_latents, 8)) * 4.0).astype(mx.float32)
++
++    latents = rows.reshape(2, num_latents, 8).transpose(0, 2, 1)
++    stock = np.array(vae.decode(latents))[:, 0, :].astype(np.float32)
++    off = pipe._decode_audio(rows, num_latents)
++    assert np.array_equal(off, stock)
++
++    raw = np.array(vae.decode(latents, clamp=False))[:, 0, :]
++    assert np.array_equal(np.clip(raw, -1.0, 1.0), stock)
++
++    pipe._audio_loudness_lufs = -30.0
++    pipe._audio_true_peak_db = -1.0
++    on = pipe._decode_audio(rows, num_latents)
++    gain = loudness_gain(raw, RATE, -30.0, -1.0)
++    assert np.allclose(on, np.clip(raw * np.float32(gain.gain), -1.0, 1.0))
++    assert not gain.peak_limited
++    assert abs(integrated_loudness(on, RATE) + 30.0) < 0.5
++
++
++def main() -> None:
++    test_sine_reads_its_level()
++    test_gain_lands_on_target()
++    test_true_peak_ceiling_holds()
++    test_switch_off_is_bit_identical_and_on_scales_before_the_clamp()
++    print("audio loudness: sine levels, target within 0.5 LU, true-peak ceiling, switch off bit-identical")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_draft_refine.py b/tests/test_draft_refine.py
+new file mode 100644
+index 0000000..87e02f4
+--- /dev/null
++++ b/tests/test_draft_refine.py
+@@ -0,0 +1,362 @@
++"""Draft-then-refine on a tiny random-weight pipeline: schedule, canvases, re-noise and audio.
++
++No weights are needed: the DiT is the tiny smoke config with seeded random parameters, the VAEs
++are config stubs, and decoding returns the latent rows untouched so they can be compared.
++Runs on the CPU device. ``python -I tests/test_draft_refine.py`` or pytest.
++"""
++
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++sys.path.insert(0, str(ROOT / "tests"))
++
++import mlx.core as mx
++import mlx.nn as nn
++import numpy as np
++
++mx.set_default_device(mx.cpu)
++
++from minimax_h3_mlx.config import TAG_TEXT, DiTConfig, PipelineConfig
++from minimax_h3_mlx.dit import MiniMaxH3DiT
++from minimax_h3_mlx.latent_resize import resize_video_latents, resize_video_rows, resize_weights
++from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++
++# Full canvas 96x64 -> 6x4 latents (3x2 patches); draft 64x32 -> 4x2 latents (2x1 patches).
++# 0.25 s -> 22 frames -> 7 latent frames; 37 audio latents -> 74 rows; 9 text rows.
++FULL_ROWS = 9 + 74 + 7 * 6
++DRAFT_ROWS = 9 + 74 + 7 * 2
++TURBO = dict(duration_seconds=0.25, num_inference_steps=5, seed=3, height=64, width=96, verbose=False)
++DRAFT = dict(draft_height=32, draft_width=64)
++
++
++def tiny_config() -> DiTConfig:
++    hidden = 64
++    return DiTConfig(
++        hidden_size=hidden, num_layers=2, token_refiner_num_layers=2, num_attention_heads=4,
++        attention_head_dim=16, ffn_hidden_size=32, latents_dim=4, audio_latents_dim=8, patch_size=(1, 2, 2),
++        text_dim=32, timestep_input_dim=16, time_embed_hidden_size=hidden, time_embed_dim=32,
++        adaln_out_features=6 * 3 * hidden, final_adaln_out_features=2 * hidden, rope_inv_freq_len=2,
++    )
++
++
++class FakeText:
++    def encode(self, prompt, images=None, references=None):
++        rng = np.random.default_rng(7)
++        embeds = mx.array(rng.standard_normal((1, 9, 32)).astype(np.float32)).astype(mx.bfloat16)
++        return embeds, np.full(9, TAG_TEXT, dtype=np.int64)
++
++
++class Spy:
++    """Wraps the DiT (or replaces it with zero velocity) and records every forward."""
++
++    def __init__(self, dit, zero_velocity=False):
++        self.dit, self.zero, self.calls = dit, zero_velocity, []
++
++    def __getattr__(self, name):
++        return getattr(self.dit, name)
++
++    def __call__(self, video, audio, text, table, indices, tags, positions, *rest, **kw):
++        row_t = np.array(table)[np.array(indices)]
++        tags_np = np.array(tags)
++        self.calls.append({
++            "seq": int(positions.shape[0]), "table": int(table.shape[0]),
++            "video": np.array(video[0].astype(mx.float32)),
++            "audio": np.array(audio[0].astype(mx.float32)),
++            "video_t": sorted({round(float(v), 6) for v in row_t[tags_np == 0]}),
++            "audio_t": sorted({round(float(v), 6) for v in row_t[tags_np == 2]}),
++        })
++        if self.zero:
++            return mx.zeros(video.shape), mx.zeros(audio.shape)
++        return self.dit(video, audio, text, table, indices, tags, positions, *rest, **kw)
++
++
++def build(zero_velocity=False) -> tuple[MiniMaxH3Pipeline, Spy]:
++    dit = MiniMaxH3DiT(tiny_config())
++    rng = np.random.default_rng(99)
++    flat = nn.utils.tree_flatten(dit.parameters())
++    dit.update(nn.utils.tree_unflatten(
++        [(k, mx.array((rng.standard_normal(v.shape) * 0.2).astype(np.float32)).astype(v.dtype)) for k, v in flat]
++    ))
++    video_cfg = SimpleNamespace(latent_channels=4, spatial_compression_ratio=16,
++                                latents_mean=[0.1, -0.2, 0.3, 0.0], latents_std=[1.0, 2.0, 0.5, 1.5])
++    audio_cfg = SimpleNamespace(latent_channels=8, sampling_rate=32000, hop_length=800,
++                                latents_mean=[0.0] * 8, latents_std=[1.0] * 8)
++    pipe = MiniMaxH3Pipeline(dit, FakeText(), SimpleNamespace(config=video_cfg), SimpleNamespace(config=audio_cfg),
++                             PipelineConfig(sigma_shift_video=6.0, sigma_shift_audio=3.0))
++    pipe._decode_video = lambda rows, f, h, w: np.array(rows.astype(mx.float32)).reshape(f, h // 2, w // 2, -1)
++    pipe._decode_audio = lambda rows, n: np.array(rows.astype(mx.float32))
++    spy = Spy(dit, zero_velocity)
++    pipe.dit = spy
++    return pipe, spy
++
++
++# Shift-6 video / shift-3 audio Turbo grid at --steps 5: video t 0, .0526, .1429, .3333 and audio t
++# 0, .1, .25, .5 (sigmas 1, .947, .857, .667 and 1, .9, .75, .5).
++VIDEO_T = [0.0, 0.052632, 0.142857, 0.333333]
++AUDIO_T = [0.0, 0.1, 0.25, 0.5]
++
++
++def forwards(spy):
++    return [(c["seq"], c["video_t"], c["audio_t"]) for c in spy.calls]
++
++
++def test_split_schedule_runs_draft_then_full_canvas_on_grid_timesteps():
++    for k in (1, 2, 3):
++        pipe, spy = build()
++        result = pipe("p", **TURBO, **DRAFT, draft_steps=k)
++        expected = [(DRAFT_ROWS if i < k else FULL_ROWS, [VIDEO_T[i]], [AUDIO_T[i]]) for i in range(4)]
++        assert forwards(spy) == expected, (k, forwards(spy))
++        assert result.video.shape == (7, 2, 3, 16), result.video.shape  # decoded on the full canvas
++        assert result.audio.shape == (74, 8)
++    pipe, spy = build()
++    pipe("p", **TURBO, **DRAFT)  # default: all but the last forward on the draft canvas
++    assert [c["seq"] for c in spy.calls] == [DRAFT_ROWS] * 3 + [FULL_ROWS]
++
++
++def test_refine_sigma_finishes_the_draft_then_refines_with_matched_or_held_audio():
++    pipe, spy = build()
++    pipe("p", **TURBO, **DRAFT, refine_sigma=0.5)
++    # sigma 0.5 on the shift-6 grid is u = 1/7, which shift 3 maps to audio sigma 1/3 (t = 2/3)
++    assert forwards(spy) == [(DRAFT_ROWS, [VIDEO_T[i]], [AUDIO_T[i]]) for i in range(4)] + [
++        (FULL_ROWS, [0.5], [0.666667])
++    ], forwards(spy)
++    # On the device's shift-12 / shift-3 grid, `0.8` is the grid's own last sigma once snapped to
++    # float32: the refine forward reuses the grid timesteps and the AdaLN table stays at 7 entries.
++    pipe, spy = build()
++    pipe.config = PipelineConfig(sigma_shift_video=12.0, sigma_shift_audio=3.0)
++    pipe("p", **TURBO, **DRAFT, refine_sigma=0.8)
++    assert spy.calls[-1]["table"] == 7 and forwards(spy)[-1] == (FULL_ROWS, [0.2], [0.5]), forwards(spy)
++    pipe, spy = build()
++    pipe("p", **TURBO, **DRAFT, refine_sigma=0.6, refine_steps=2, refine_audio="hold")
++    assert forwards(spy)[4:] == [(FULL_ROWS, [0.4], [1.0]), (FULL_ROWS, [0.7], [1.0])], forwards(spy)
++
++
++def test_audio_after_a_finished_draft_is_the_drafts_and_rides_along_renoised():
++    outputs = {}
++    for mode in ("renoise", "hold"):
++        pipe, spy = build()
++        outputs[mode] = pipe("p", **TURBO, **DRAFT, refine_sigma=0.5, refine_audio=mode).audio
++        refine_audio_in = spy.calls[-1]["audio"]
++        if mode == "hold":
++            # clean: exactly the (bf16-cast) final draft audio
++            assert np.array_equal(refine_audio_in, np.array(mx.array(outputs[mode]).astype(mx.bfloat16).astype(mx.float32)))
++        else:
++            assert not np.allclose(refine_audio_in, outputs[mode], atol=0.05)
++    assert np.array_equal(outputs["renoise"], outputs["hold"])
++
++
++def test_renoise_is_flow_interpolation_of_the_upsampled_draft_x0_with_a_normal_runs_noise():
++    pipe, spy = build(zero_velocity=True)
++    pipe("p", **TURBO)
++    normal_noise = spy.calls[0]["video"]  # a normal run's first input is its full-canvas noise
++    pipe, spy = build(zero_velocity=True)
++    pipe("p", **TURBO, **DRAFT, draft_steps=3)
++    # zero velocity: x0 = x_t, and every draft step keeps the draft noise, so x0 is the draft noise
++    draft_x0 = mx.array(spy.calls[2]["video"])
++    up = np.array(resize_video_rows(draft_x0, 7, 2, 4, 4, 6, 4, (1, 2, 2), "bilinear"))
++    sigma = 0.6666667  # the schedule's fourth sigma, where the full canvas takes over
++    expected = (1.0 - sigma) * up + sigma * normal_noise
++    got = spy.calls[3]["video"]
++    assert np.abs(got - expected).max() < 0.03, np.abs(got - expected).max()  # bf16 inputs
++    wrong_sigma = 0.1428571 * up + 0.8571429 * normal_noise
++    assert np.abs(got - wrong_sigma).max() > 0.1
++    # the audio noise is a normal run's too: identical first audio input
++    pipe2, spy2 = build(zero_velocity=True)
++    pipe2("p", **TURBO)
++    assert np.array_equal(spy.calls[0]["audio"], spy2.calls[0]["audio"])
++
++
++def test_switches_off_matches_an_explicit_normal_run_and_validation():
++    pipe, _ = build()
++    a = pipe("p", **TURBO)
++    pipe, _ = build()
++    b = pipe("p", **TURBO, draft_height=None, draft_width=None)
++    assert np.array_equal(a.video, b.video) and np.array_equal(a.audio, b.audio)
++    pipe, _ = build()
++    bad = [
++        dict(draft_steps=2),  # no draft canvas
++        dict(refine_sigma=0.5),
++        dict(**DRAFT, draft_steps=4),  # leaves nothing for the full canvas
++        dict(**DRAFT, draft_steps=0),
++        dict(**DRAFT, refine_sigma=0.5, draft_steps=3),
++        dict(**DRAFT, refine_sigma=1.0),
++        dict(**DRAFT, draft_steps=2, refine_steps=1),
++        dict(draft_height=48, draft_width=64),
++        dict(**DRAFT, draft_upsample="area"),
++        dict(**DRAFT, refine_audio="drop"),
++    ]
++    for kwargs in bad:
++        try:
++            pipe("p", **TURBO, **kwargs)
++        except ValueError:
++            continue
++        raise AssertionError(f"expected ValueError for {kwargs}")
++    # A bad draft split is refused before the text encoder (and in low-memory mode the DiT) loads.
++    pipe.text_encoder = None
++    try:
++        pipe("p", **TURBO, **DRAFT, draft_steps=4)
++    except ValueError:
++        pass
++    else:
++        raise AssertionError("draft_steps=4 on a 4-forward schedule must be refused")
++
++
++def test_streamed_blocks_take_both_canvases_in_one_run():
++    import tempfile
++
++    from minimax_h3_mlx.streaming import load_streaming_dit
++    from test_streaming_block import write_checkpoint
++
++    pipe, spy = build()
++    with tempfile.TemporaryDirectory() as directory:
++        write_checkpoint(Path(directory), spy.dit, tiny_config(), quantized=False)  # before adaln is dropped
++        resident = pipe("p", **TURBO, **DRAFT)
++        streamed_pipe, streamed_spy = build()
++        streamed_spy.dit, streamed_pipe._block_provider = load_streaming_dit(Path(directory), verbose=False)
++        streamed = streamed_pipe("p", **TURBO, **DRAFT)
++    assert [c["seq"] for c in streamed_spy.calls] == [DRAFT_ROWS] * 3 + [FULL_ROWS]
++    assert np.array_equal(streamed.video, resident.video) and np.array_equal(streamed.audio, resident.audio)
++
++
++class EagerLoRA:
++    """Resident DiT plus a Turbo adapter, served the way the streamed provider serves it."""
++
++    def __init__(self, model, adapter):
++        self.model, self.adapter = model, adapter
++        self.block_count = len(model.blocks)
++        self.current_lora = None
++        self.refiner_loras = adapter.load_refiners()
++        self.final_lora = adapter.load_final() if hasattr(adapter, "load_final") else None
++
++    def load_block(self, index, **kwargs):
++        self.current_lora = self.adapter.load_block(index)
++        return self.model.blocks[index]
++
++
++def write_native_lora(root: Path, model) -> None:
++    """A native MLX Turbo adapter directory for the tiny DiT: one shard per block / refiner / final."""
++    import json
++
++    shapes = dict(nn.utils.tree_flatten(model.parameters()))
++    rng = np.random.default_rng(5)
++    groups = {"block": [], "refiner": [], "final": []}
++    targets = ("attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2")
++    for i in range(len(model.blocks)):
++        groups["block"].append([f"blocks.{i}.{t}" for t in targets] + [f"blocks.{i}.adaln_proj.linear"])
++    for i in range(len(model.token_refiner.blocks)):
++        groups["refiner"].append([f"token_refiner.blocks.{i}.{t}" for t in targets])
++    groups["final"].append(["final_layer.adaln_proj.linear"])
++    (root / "shards").mkdir()
++    weight_map, mapping = {}, []
++    for family, entries in groups.items():
++        for index, prefixes in enumerate(entries):
++            arrays = {}
++            for prefix in prefixes:
++                out_dims, in_dims = shapes[f"{prefix}.weight"].shape
++                rank = 2 if "adaln" in prefix else 4
++                arrays[f"{prefix}.lora_A.weight"] = mx.array(rng.standard_normal((rank, in_dims)) * 0.05).astype(mx.bfloat16)
++                arrays[f"{prefix}.lora_B.weight"] = mx.array(rng.standard_normal((out_dims, rank)) * 0.05).astype(mx.bfloat16)
++            relative = f"shards/adapter-{family}-{index:03d}.safetensors"
++            mx.save_safetensors(str(root / relative), arrays)
++            for key, value in arrays.items():
++                weight_map[key] = relative
++                side_a = ".lora_A." in key
++                mapping.append({"mlx_key": key, "shape": list(value.shape), "dtype": "BF16",
++                                "rank": int(value.shape[0] if side_a else value.shape[-1])})
++    (root / "adapter.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
++    (root / "conversion_manifest.json").write_text(json.dumps({
++        "format": "minimax-h3-mlx-native-turbo-lora-v1",
++        "contract": {"alpha_policy": "alpha=rank", "runtime_multiplier": 1.0,
++                     "all_source_tensors_consumed": True, "post_write_tensor_values_exact": True},
++        "mapping": mapping,
++    }))
++
++
++def test_turbo_lora_file_and_native_dir_apply_on_both_canvases():
++    """A PEFT-file and a native-directory Turbo adapter, streamed, match the resident reference at
++    both canvases of one draft-then-refine run, and change its result."""
++    import tempfile
++
++    from minimax_h3_mlx.native_turbo_lora import NativeTurboLoRAProvider
++    from minimax_h3_mlx.streaming import load_streaming_dit
++    from minimax_h3_mlx.turbo_lora import TurboLoRAProvider
++    from test_streaming_block import write_checkpoint
++    from test_turbo_lora import write_lora
++
++    cfg = tiny_config()
++    pipe, spy = build()
++    with tempfile.TemporaryDirectory() as directory:
++        root = Path(directory)
++        (root / "base").mkdir()
++        write_checkpoint(root / "base", spy.dit, cfg, quantized=False)
++        plain = pipe("p", **TURBO, **DRAFT).video  # resident, no adapter (drops adaln afterwards)
++        mx.random.seed(11)
++        write_lora(root / "turbo.safetensors", cfg)
++        (root / "native").mkdir()
++        write_native_lora(root / "native", build()[1].dit)
++        cases = {
++            "peft-file": (root / "turbo.safetensors", 8.0, lambda: TurboLoRAProvider(
++                root / "turbo.safetensors", num_blocks=cfg.num_layers, num_refiner_blocks=cfg.token_refiner_num_layers,
++                hidden_size=cfg.hidden_size, inner_dim=cfg.inner_dim, ffn_hidden_size=cfg.ffn_hidden_size, alpha=8.0)),
++            "native-dir": (root / "native", None, lambda: NativeTurboLoRAProvider(
++                root / "native", num_blocks=cfg.num_layers, num_refiner_blocks=cfg.token_refiner_num_layers)),
++        }
++        for name, (path, alpha, adapter) in cases.items():
++            eager_pipe, eager_spy = build()
++            eager_pipe._block_provider = EagerLoRA(eager_spy.dit, adapter())
++            expected = eager_pipe("p", **TURBO, **DRAFT)
++            streamed_pipe, streamed_spy = build()
++            streamed_spy.dit, streamed_pipe._block_provider = load_streaming_dit(
++                root / "base", turbo_lora_path=path, turbo_lora_alpha=alpha, verbose=False
++            )
++            got = streamed_pipe("p", **TURBO, **DRAFT)
++            assert [c["seq"] for c in streamed_spy.calls] == [DRAFT_ROWS] * 3 + [FULL_ROWS], name
++            assert np.array_equal(got.video, expected.video) and np.array_equal(got.audio, expected.audio), name
++            assert not np.allclose(got.video, plain, atol=1e-3), name
++
++
++def test_resize_matches_pil_and_keeps_invariants():
++    from PIL import Image
++
++    rng = np.random.default_rng(0)
++    img = rng.standard_normal((22, 38)).astype(np.float32)
++    for kernel, pil in (("bilinear", Image.BILINEAR), ("bicubic", Image.BICUBIC), ("lanczos3", Image.LANCZOS)):
++        for out_h, out_w in ((30, 54), (20, 36), (11, 19)):
++            ref = np.asarray(Image.fromarray(img, mode="F").resize((out_w, out_h), pil))
++            mine = resize_weights(22, out_h, kernel) @ img @ resize_weights(38, out_w, kernel).T
++            assert np.abs(ref - mine).max() < 1e-5, (kernel, out_h, out_w)
++    latents = mx.array(rng.standard_normal((1, 3, 2, 22, 38)).astype(np.float32))
++    assert resize_video_latents(latents, 30, 54).shape == (1, 3, 2, 30, 54)
++    assert mx.array_equal(resize_video_latents(latents, 22, 38), latents)
++    assert float(mx.abs(resize_video_latents(mx.full((1, 2, 2, 22, 38), 2.5), 30, 54) - 2.5).max()) < 1e-5
++
++
++def test_cli_flags_default_off_and_reach_the_pipeline_arguments():
++    from minimax_h3_mlx.generate_cli import parse_args
++
++    base = ["p", "--checkpoint", "ckpt", "--steps", "5"]
++    off = parse_args(base, env={})
++    assert off.draft_resolution is None and off.draft_steps is None and off.refine_sigma is None
++    on = parse_args(base + ["--draft-resolution", "608x352", "--draft-steps", "3", "--draft-upsample", "bilinear"], env={})
++    assert on.draft_resolution == (608, 352) and on.draft_steps == 3 and on.draft_upsample == "bilinear"
++    for extra in (["--draft-steps", "3"], ["--draft-resolution", "600x352"],
++                  ["--draft-resolution", "608x352", "--block-cache"],
++                  ["--draft-resolution", "608x352", "--image", "x.png", "--anchor", "first"],
++                  ["--draft-resolution", "608x352", "--refine-sigma", "1.5"]):
++        try:
++            parse_args(base + extra, env={})
++        except SystemExit:
++            continue
++        raise AssertionError(f"expected a parser error for {extra}")
++
++
++if __name__ == "__main__":
++    for name, fn in list(globals().items()):
++        if name.startswith("test_") and callable(fn):
++            fn()
++            print(f"ok  {name}")
+diff --git a/tests/test_fast_linears.py b/tests/test_fast_linears.py
+new file mode 100644
+index 0000000..c57ac11
+--- /dev/null
++++ b/tests/test_fast_linears.py
+@@ -0,0 +1,264 @@
++"""Opt-in fast linear paths: fc2 split-K (--fc2-split-k) and W8A8 matrix-unit projections (--w8a8-weights).
++
++Run: python tests/test_fast_linears.py
++"""
++from __future__ import annotations
++
++import os
++import sys
++
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
++
++import mlx.core as mx
++import mlx.nn as nn
++import numpy as np
++
++from minimax_h3_mlx import dit as dit_module
++from minimax_h3_mlx.config import DiTConfig
++from minimax_h3_mlx.dit import MiniMaxH3DiT
++
++
++def small_config() -> DiTConfig:
++    hidden = 256
++    return DiTConfig(
++        hidden_size=hidden,
++        num_layers=2,
++        token_refiner_num_layers=2,
++        num_attention_heads=4,
++        attention_head_dim=64,
++        ffn_hidden_size=512,
++        latents_dim=4,
++        audio_latents_dim=8,
++        patch_size=(1, 2, 2),
++        text_dim=32,
++        timestep_input_dim=16,
++        time_embed_hidden_size=hidden,
++        time_embed_dim=32,
++        adaln_out_features=6 * 3 * hidden,
++        final_adaln_out_features=2 * hidden,
++        rope_inv_freq_len=2,
++    )
++
++
++def _quantized_block(seed: int = 7):
++    cfg = small_config()
++    mx.random.seed(seed)
++    dit = MiniMaxH3DiT(cfg)
++    mx.eval(dit.parameters())
++    block = dit.blocks[0]
++    for module in (block.attn, block.mlp):
++        nn.quantize(
++            module,
++            group_size=32,
++            bits=8,
++            class_predicate=lambda path, m: isinstance(m, nn.Linear)
++            and path.split(".")[-1] in ("qkv_proj", "out_proj", "fc1", "fc2"),
++        )
++    for layer in (block.attn.qkv_proj, block.attn.out_proj, block.mlp.fc1, block.mlp.fc2):
++        layer.scales = layer.scales.astype(mx.bfloat16)
++        layer.biases = layer.biases.astype(mx.bfloat16)
++    mx.eval(block.parameters())
++    return cfg, block
++
++
++def _rel(a: mx.array, b: mx.array) -> float:
++    a = a.astype(mx.float32)
++    b = b.astype(mx.float32)
++    return float((mx.linalg.norm((a - b).reshape(-1)) / mx.linalg.norm(b.reshape(-1))).item())
++
++
++class _FakeLoRA:
++    """Minimal LoRA stand-in for the MLP: apply() adds a fixed small delta of the target's width."""
++
++    def __init__(self, cfg: DiTConfig) -> None:
++        self.widths = {"mlp.fc1": 2 * cfg.ffn_hidden_size, "mlp.fc2": cfg.hidden_size,
++                       "attn.qkv_proj": 3 * cfg.inner_dim, "attn.out_proj": cfg.hidden_size}
++
++    def has(self, name: str) -> bool:
++        return name in self.widths
++
++    def apply(self, name: str, x: mx.array) -> mx.array:
++        return mx.zeros((*x.shape[:-1], self.widths[name]), dtype=x.dtype) + 0.25
++
++
++def test_fc2_split_k_off_is_identical_and_on_is_close_with_and_without_lora():
++    cfg, block = _quantized_block()
++    x = mx.random.normal((1, 37, cfg.hidden_size)).astype(mx.bfloat16)
++    previous = dit_module._fc2_split_k
++    try:
++        dit_module.set_fc2_split_k(0)
++        base = block.mlp(x)
++        base_lora = block.mlp(x, lora=_FakeLoRA(cfg))
++        mx.eval(base, base_lora)
++        dit_module.set_fc2_split_k(0)
++        again = block.mlp(x)
++        mx.eval(again)
++        assert mx.array_equal(again, base).item(), "switch off must be bit-identical"
++        for chunks in (2, 4):
++            dit_module.set_fc2_split_k(chunks)
++            hidden = block.mlp._swiglu_hidden(block.mlp._fc1_project(x), x=x)
++            split = block.mlp._fc2_project(hidden)
++            split_lora = block.mlp._fc2_project(hidden, lora=_FakeLoRA(cfg))
++            out = block.mlp(x)
++            out_lora = block.mlp(x, lora=_FakeLoRA(cfg))
++            mx.eval(split, split_lora, out, out_lora)
++            # the base projection takes the split path whether or not a LoRA is present
++            assert mx.array_equal(split, split_lora).item()
++            assert _rel(out, base) < 1e-2, _rel(out, base)
++            assert _rel(out_lora, base_lora) < 1e-2, _rel(out_lora, base_lora)
++            assert not mx.array_equal(out, base).item(), "split path did not engage"
++    finally:
++        dit_module.set_fc2_split_k(previous)
++
++
++def test_w8a8_projection_int_gemm_exact_and_close_to_affine_reference():
++    from minimax_h3_mlx import w8a8
++
++    mx.random.seed(3)
++    for k, n in ((256, 768), (512, 256)):
++        lin = nn.Linear(k, n, bias=False)
++        lin.weight = (mx.random.normal((n, k)) / k ** 0.5).astype(mx.bfloat16)
++        ql = nn.QuantizedLinear.from_linear(lin, group_size=32, bits=8)
++        codes, scale, hb = w8a8.convert_weight(ql.weight, ql.scales, ql.biases, group_size=32, bits=8)
++        proj = w8a8.W8A8Projection(codes, scale, hb)
++        ch = mx.exp(mx.random.normal((k,)) * 0.5)
++        rows = 300  # > one 256-row tile: covers the full-tile and the ragged-edge branches
++        x = (mx.random.normal((1, rows, k)) * ch).astype(mx.bfloat16)
++        # int GEMM plumbing: unit scales, float32 output is exact here (|sum| < 2^24)
++        q, sx = w8a8.quant_rows_int8_hadamard(x.reshape(-1, k), hb)
++        y_int = w8a8.int8_gemm(q, codes, mx.ones((rows,), mx.float32), mx.ones((n,), mx.float32),
++                               out_dtype=mx.float32, **proj.tile)
++        mx.eval(y_int, q, sx)
++        want = np.array(q).astype(np.int64) @ np.array(codes).astype(np.int64).T
++        assert (np.array(y_int).astype(np.int64) == want).all(), "int8 GEMM is not exact"
++        # epilogue: per-token x per-channel scales
++        y = proj(x)
++        ref_scaled = want * np.array(sx)[:, None] * np.array(scale)[None, :]
++        got = np.array(y.astype(mx.float32)).reshape(-1, n)
++        assert np.linalg.norm(got - ref_scaled) / np.linalg.norm(ref_scaled) < 5e-3
++        # accuracy against a bf16-dequant reference of the SAME affine weights
++        w_ref = mx.dequantize(ql.weight, ql.scales, ql.biases, group_size=32, bits=8)
++        ref = x.astype(mx.float32) @ w_ref.astype(mx.float32).T
++        assert y.shape == ref.shape and y.dtype == x.dtype
++        err = _rel(y, ref)
++        assert err < 0.03, err
++        try:
++            proj(x[..., : k // 2])
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("shape mismatch must raise")
++
++
++def test_w8a8_base_projection_ignores_lora_and_lora_delta_still_applies():
++    from minimax_h3_mlx import w8a8
++
++    cfg, block = _quantized_block()
++    projections = {}
++    for path, layer in (("attn.qkv_proj", block.attn.qkv_proj), ("attn.out_proj", block.attn.out_proj),
++                        ("mlp.fc1", block.mlp.fc1), ("mlp.fc2", block.mlp.fc2)):
++        codes, scale, hb = w8a8.convert_weight(layer.weight, layer.scales, layer.biases, group_size=32, bits=8)
++        projections[path] = w8a8.W8A8Projection(codes, scale, hb)
++    x = mx.random.normal((1, 29, cfg.hidden_size)).astype(mx.bfloat16)
++    base = block.mlp(x)
++    base_lora = block.mlp(x, lora=_FakeLoRA(cfg))
++    w8a8.attach_block(block, projections)
++    hidden = block.mlp._swiglu_hidden(block.mlp._fc1_project(x), x=x)
++    a = block.mlp._fc2_project(hidden)
++    b = block.mlp._fc2_project(hidden, lora=_FakeLoRA(cfg))
++    on = block.mlp(x)
++    on_lora = block.mlp(x, lora=_FakeLoRA(cfg))
++    w8a8.attach_block(block, None)
++    off = block.mlp(x)
++    mx.eval(base, base_lora, a, b, on, on_lora, off)
++    assert mx.array_equal(a, b).item()
++    assert mx.array_equal(off, base).item(), "detached block must be bit-identical"
++    assert not mx.array_equal(on, base).item()
++    assert _rel(on, base) < 0.05, _rel(on, base)
++    assert _rel(on_lora, base_lora) < 0.05, _rel(on_lora, base_lora)
++    assert _rel(on_lora - on, base_lora - base) < 0.05  # the bf16 LoRA delta is unchanged
++
++
++def test_w8a8_streaming_switch_off_exact_on_close_and_converter_manifest():
++    import importlib.util
++    import json
++    import tempfile
++    from pathlib import Path
++
++    from minimax_h3_mlx import w8a8
++    from minimax_h3_mlx.quantize import QuantConfig, quantize_dit
++    from minimax_h3_mlx.streaming import load_streaming_dit
++
++    here = Path(__file__).resolve().parent
++    spec = importlib.util.spec_from_file_location("sb", here / "test_streaming_block.py")
++    sb = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(sb)
++    spec = importlib.util.spec_from_file_location("conv", here.parent / "scripts" / "convert_int8_w8a8.py")
++    conv = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(conv)
++
++    mx.random.seed(0)
++    cfg = sb.config()
++    eager = MiniMaxH3DiT(cfg)
++    quantize_dit(eager, QuantConfig(bits=8, group_size=32, quantize_adaln=True, adaln_bits=8))
++    args = sb.inputs(cfg)
++    want_v, want_a = eager(*args)
++    mx.eval(want_v, want_a)
++    from minimax_h3_mlx.adaln import ModulationCache
++
++    def run(root, group=1):
++        streamed, provider = load_streaming_dit(root, stream_block_group_size=group)
++        cache = ModulationCache.build_streaming(streamed, provider, args[3], dtype=mx.float32)
++        v, a = streamed(*args, modulation_cache=cache, block_provider=provider)
++        mx.eval(v, a)
++        return v, a, provider
++
++    previous = w8a8.active_w8a8_dir()
++    with tempfile.TemporaryDirectory() as directory:
++        root = Path(directory) / "dit"
++        root.mkdir()
++        sb.write_checkpoint(root, eager, cfg)
++        (root / "quant_config.json").write_text(json.dumps(
++            {"bits": 8, "group_size": 32, "quantize_adaln": True, "adaln_bits": 8}))
++        out = Path(directory) / "w8a8"
++        assert conv.main(["--transformer", str(root), "--out", str(out), "--blocks", "1"]) == 0
++        manifest = json.loads((out / w8a8.MANIFEST_NAME).read_text())
++        assert sorted(manifest["blocks"]) == ["1"] and manifest["source_shards"]
++        entry = manifest["blocks"]["1"]
++        assert entry["sha256"] == conv.sha256_file(out / entry["file"])
++        try:
++            w8a8.set_w8a8_weights(None)
++            off_v, off_a, off_provider = run(root)
++            assert mx.array_equal(off_v, want_v).item() and mx.array_equal(off_a, want_a).item()
++            w8a8.set_w8a8_weights(out)
++            on_v, on_a, provider = run(root)
++            assert provider.w8a8_blocks_loaded > 0
++            # the converted block's checkpoint copy of the four projections is not read
++            assert provider.logical_bytes_loaded < off_provider.logical_bytes_loaded
++            grouped_v, grouped_a, _ = run(root, group=2)
++            assert mx.array_equal(grouped_v, on_v).item() and mx.array_equal(grouped_a, on_a).item()
++            assert not mx.array_equal(on_v, want_v).item()
++            assert _rel(on_v, want_v) < 0.05, _rel(on_v, want_v)
++            assert _rel(on_a, want_a) < 0.05, _rel(on_a, want_a)
++            # capture mode: records rows + metrics for the selected block and leaves the output unchanged
++            w8a8.set_w8a8_weights(None)
++            cap_dir = Path(directory) / "acts"
++            w8a8.set_linear_capture(w8a8.LinearCapture(cap_dir, blocks=[1], calls=[0], rows=8))
++            cap_v, cap_a, _ = run(root)
++            assert mx.array_equal(cap_v, want_v).item() and mx.array_equal(cap_a, want_a).item()
++            records = [json.loads(line) for line in (cap_dir / "metrics.jsonl").read_text().splitlines()]
++            assert sorted(r["layer"] for r in records) == ["attn.out_proj", "attn.qkv_proj", "mlp.fc1", "mlp.fc2"]
++            for r in records:
++                assert (cap_dir / r["file"]).is_file() and r["rows_saved"] == 8
++                assert r["rel_err_current_q8g32"] < 0.02 and r["rel_err_w8a8_hadamard"] < 0.1, r
++        finally:
++            w8a8.set_w8a8_weights(previous)
++            w8a8.set_linear_capture(None)
++
++
++if __name__ == "__main__":
++    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
++    for t in tests:
++        t()
++        print(f"ok {t.__name__}")
++    print(f"all {len(tests)} fast-linear tests passed")
+diff --git a/tests/test_generate_cli.py b/tests/test_generate_cli.py
+index 1bef22e..616aed4 100644
+--- a/tests/test_generate_cli.py
++++ b/tests/test_generate_cli.py
+@@ -105,6 +105,26 @@ def test_profile_presets_parse_and_explicit_flags_win() -> None:
+         env={},
+     )
+     assert_case("bfloat16 video VAE can be requested", bf16_vae.video_vae_dtype == "bfloat16")
++    assert_case("video VAE decode cache is off by default", memory_guard.video_vae_cache_mb == 0.0)
++    assert_case("video VAE fast q/k norm is off by default", memory_guard.video_vae_fast_qk_norm is False)
++    vae_speed = module.parse_args(
++        ["a safe prompt", "--checkpoint", "models/upstream", "--video-vae-cache-mb", "256", "--video-vae-fast-qk-norm"],
++        env={},
++    )
++    assert_case("video VAE decode cache can be requested", vae_speed.video_vae_cache_mb == 256.0)
++    assert_case("video VAE fast q/k norm can be requested", vae_speed.video_vae_fast_qk_norm is True)
++    assert_case("released video VAE decoder by default", vae_speed.video_vae_decoder is None)
++    light = module.parse_args(
++        ["a safe prompt", "--checkpoint", "models/upstream", "--video-vae-decoder", "lightvae.safetensors"],
++        env={},
++    )
++    assert_case("pruned video VAE decoder can be requested", light.video_vae_decoder == "lightvae.safetensors")
++    assert_case("audio loudness normalization is off by default", light.audio_loudness_lufs is None)
++    loud = module.parse_args(
++        ["a safe prompt", "--checkpoint", "models/upstream", "--audio-loudness-lufs", "-16", "--audio-true-peak-db", "-1.5"],
++        env={},
++    )
++    assert_case("audio loudness target can be requested", loud.audio_loudness_lufs == -16.0 and loud.audio_true_peak_db == -1.5)
+     assert_case("vision encoder defaults to the checkpoint's", bf16_vae.vision_encoder is None)
+     keyframes = module.parse_args(
+         ["a safe prompt", "--checkpoint", "models/upstream", "--low-memory", "--image", "a.png", "--anchor", "first",
+diff --git a/tests/test_pruned_video_decoder.py b/tests/test_pruned_video_decoder.py
+new file mode 100644
+index 0000000..c564e28
+--- /dev/null
++++ b/tests/test_pruned_video_decoder.py
+@@ -0,0 +1,112 @@
++"""``--video-vae-decoder``: a pruned decoder in diffusers naming must load onto this port's layout.
++
++Round trip: a toy decoder is written out the way LightVAE-Lite stores the H3 decoder (separate
++q/k/v, ``to_out.0``, ``ff.net.0.proj`` = ``[value; gate]``, ``proj_in``, torch conv layout), with
++fewer blocks than the base config. Loaded back, it must decode bit-identically to the original.
++"""
++from __future__ import annotations
++
++import sys
++import tempfile
++from pathlib import Path
++
++import mlx.core as mx
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx.load import load_pruned_video_decoder
++from minimax_h3_mlx.video_vae import VideoVAE, VideoVAEConfig
++
++
++def config(layers: int) -> VideoVAEConfig:
++    return VideoVAEConfig(
++        latent_channels=4,
++        block_out_channels=(8,),
++        layers_per_block=1,
++        spatial_downsample_factors=(2,),
++        temporal_downsample_factors=(2,),
++        norm_num_groups=1,
++        decoder_num_layers=layers,
++        decoder_num_attention_heads=2,
++        decoder_attention_head_dim=12,
++        decoder_num_register_tokens=1,
++        decoder_ffn_mult=2,
++        decoder_rope_dim_ratio=0.5,
++        clip_length=5,
++        token_drop=1,
++    )
++
++
++def to_diffusers(vae: VideoVAE) -> dict[str, mx.array]:
++    cfg = vae.config
++    heads, dh = cfg.decoder_num_attention_heads, cfg.decoder_attention_head_dim
++    dec = vae.decoder
++    out = {
++        "decoder.proj_in.weight": dec.x_embedder.weight,
++        "decoder.proj_in.bias": dec.x_embedder.bias,
++        "decoder.register_tokens": dec.register_tokens,
++        "decoder.norm_out.weight": dec.norm_out.weight,
++        "decoder.norm_out.bias": dec.norm_out.bias,
++        "decoder.proj_out.weight": dec.proj_out.weight,
++        "decoder.proj_out.bias": dec.proj_out.bias,
++        "post_quant_conv.weight": vae.post_quant_conv.weight.transpose(0, 4, 1, 2, 3),
++        "post_quant_conv.bias": vae.post_quant_conv.bias,
++        "latents_mean": mx.zeros((cfg.latent_channels,)),
++        "latents_std": mx.ones((cfg.latent_channels,)),
++    }
++    for i, block in enumerate(dec.transformer_blocks):
++        p = f"decoder.transformer_blocks.{i}."
++        for kind in ("weight", "bias"):
++            qkv = getattr(block.attn.to_qkv, kind)
++            qkv = qkv.reshape(heads, 3, dh, *qkv.shape[1:])
++            for j, name in enumerate("qkv"):
++                out[f"{p}attn.to_{name}.{kind}"] = qkv[:, j].reshape(heads * dh, *qkv.shape[3:])
++            out[f"{p}attn.to_out.0.{kind}"] = getattr(block.attn.to_out, kind)
++            gate, up = mx.split(getattr(block.ff.w1, kind), 2, axis=0)
++            out[f"{p}ff.net.0.proj.{kind}"] = mx.concatenate([up, gate], axis=0)
++            out[f"{p}ff.net.2.{kind}"] = getattr(block.ff.w2, kind)
++        out[f"{p}norm1.weight"] = block.norm1.weight
++        out[f"{p}norm2.weight"] = block.norm2.weight
++        out[f"{p}scale1"] = block.scale1
++        out[f"{p}scale2"] = block.scale2
++    return {k: mx.contiguous(v) for k, v in out.items()}
++
++
++def test_pruned_decoder_round_trip() -> None:
++    mx.random.seed(0)
++    pruned = VideoVAE(config(2))
++    for block in pruned.decoder.transformer_blocks:
++        block.scale1 = mx.random.normal(block.scale1.shape)
++        block.scale2 = mx.random.normal(block.scale2.shape)
++    pruned.decoder.register_tokens = mx.random.normal(pruned.decoder.register_tokens.shape)
++    mx.eval(pruned.parameters())
++    pruned.tile_sample_min_height = pruned.tile_sample_min_width = 8
++    pruned.tile_sample_min_overlap_height = pruned.tile_sample_min_overlap_width = 4
++
++    base = VideoVAE(config(5))  # the released decoder is deeper than the pruned file
++    mx.eval(base.parameters())
++    base.tile_sample_min_height = base.tile_sample_min_width = 8
++    base.tile_sample_min_overlap_height = base.tile_sample_min_overlap_width = 4
++
++    with tempfile.TemporaryDirectory() as tmp:
++        path = Path(tmp) / "pruned.safetensors"
++        mx.save_safetensors(str(path), to_diffusers(pruned))
++        loaded = load_pruned_video_decoder(base, path)
++    assert loaded.config.decoder_num_layers == 2
++    assert len(loaded.decoder.transformer_blocks) == 2
++    latents = mx.random.normal((1, 4, 5, 8, 8))
++    expected, got = pruned.decode(latents), loaded.decode(latents)
++    mx.eval(expected, got)
++    assert float(mx.max(mx.abs(expected)).item()) > 0.0
++    assert mx.array_equal(expected, got).item(), float(mx.max(mx.abs(expected - got)).item())
++
++
++def main() -> None:
++    mx.set_default_device(mx.cpu)
++    test_pruned_decoder_round_trip()
++    print("pruned video decoder: diffusers-named file loads and decodes bit-identically")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_video_vae_decode_cache.py b/tests/test_video_vae_decode_cache.py
+new file mode 100644
+index 0000000..d03c808
+--- /dev/null
++++ b/tests/test_video_vae_decode_cache.py
+@@ -0,0 +1,155 @@
++"""``--video-vae-cache-mb`` must change where decode buffers come from, never the decoded values.
++
++Also checks that the previous cache limit comes back (and is never lowered), and that
++``--video-vae-fast-qk-norm`` is off by default and stays close to the reference when on.
++"""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import mlx.core as mx
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++
++from minimax_h3_mlx.video_vae import VideoVAE, VideoVAEConfig, decode_buffer_cache
++
++
++def config() -> VideoVAEConfig:
++    return VideoVAEConfig(
++        latent_channels=4,
++        block_out_channels=(8,),
++        layers_per_block=1,
++        spatial_downsample_factors=(2,),
++        temporal_downsample_factors=(2,),
++        norm_num_groups=1,
++        decoder_num_layers=2,
++        decoder_num_attention_heads=2,
++        decoder_attention_head_dim=12,
++        decoder_num_register_tokens=1,
++        decoder_ffn_mult=2,
++        decoder_rope_dim_ratio=0.5,
++        clip_length=5,
++        token_drop=1,
++    )
++
++
++def model() -> VideoVAE:
++    mx.random.seed(0)
++    vae = VideoVAE(config())
++    # scale1/scale2 and the register tokens initialise to zero, which would make every block the
++    # identity and the comparison vacuous
++    for block in vae.decoder.transformer_blocks:
++        block.scale1 = mx.random.normal(block.scale1.shape)
++        block.scale2 = mx.random.normal(block.scale2.shape)
++    vae.decoder.register_tokens = mx.random.normal(vae.decoder.register_tokens.shape)
++    mx.eval(vae.parameters())
++    vae.tile_sample_min_height = vae.tile_sample_min_width = 8
++    vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 4
++    return vae
++
++
++def current_cache_limit() -> int:
++    limit = mx.set_cache_limit(0)
++    mx.set_cache_limit(limit)
++    return limit
++
++
++def test_decode_cache_is_bit_identical_and_restores_the_limit() -> None:
++    vae = model()
++    latents = mx.random.normal((1, 4, 5, 8, 8))
++    mx.eval(latents)
++    previous = mx.set_cache_limit(0)
++    try:
++        stock = vae.decode(latents)
++        mx.eval(stock)
++        with decode_buffer_cache(256):
++            assert current_cache_limit() == 256 * 2**20
++            cached = vae.decode(latents)
++            mx.eval(cached)
++        assert current_cache_limit() == 0, current_cache_limit()
++        assert mx.get_cache_memory() == 0, mx.get_cache_memory()
++        assert stock.shape == (1, 3, 8, 16, 16), stock.shape
++        assert float(mx.max(mx.abs(stock)).item()) > 0.0
++        assert mx.array_equal(stock, cached).item(), float(mx.max(mx.abs(stock - cached)).item())
++
++        # a larger existing limit is kept, and nothing is cleared on the way out
++        mx.set_cache_limit(1 << 30)
++        with decode_buffer_cache(256):
++            assert current_cache_limit() == 1 << 30
++        assert current_cache_limit() == 1 << 30
++        with decode_buffer_cache(0):
++            assert current_cache_limit() == 1 << 30
++    finally:
++        mx.set_cache_limit(previous)
++
++
++def test_fast_qk_norm_is_off_by_default_and_close() -> None:
++    vae = model()
++    assert not any(block.attn.fast_qk_norm for block in vae.decoder.transformer_blocks)
++    latents = mx.random.normal((1, 4, 5, 8, 8))
++    stock = vae.decode(latents)
++    vae.set_fast_qk_norm(True)
++    assert all(block.attn.fast_qk_norm for block in vae.decoder.transformer_blocks)
++    fast = vae.decode(latents)
++    vae.set_fast_qk_norm(False)
++    again = vae.decode(latents)
++    mx.eval(stock, fast, again)
++    assert mx.array_equal(stock, again).item()
++    assert mx.allclose(stock, fast, rtol=1e-3, atol=1e-3).item(), float(mx.max(mx.abs(stock - fast)).item())
++
++
++def test_pipeline_decode_applies_both_switches() -> None:
++    """The integrator's path: ``MiniMaxH3Pipeline._decode_video`` with the switches set."""
++    from types import SimpleNamespace
++
++    from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++
++    class StubVAE:
++        config = None
++
++        def __init__(self):
++            self.seen_limit = None
++            self.fast_qk_norm = None
++
++        def set_fast_qk_norm(self, enabled):
++            self.fast_qk_norm = enabled
++
++        def decode(self, latents):
++            self.seen_limit = current_cache_limit()
++            b, _, f, h, w = latents.shape
++            return mx.zeros((b, 3, f, h, w), latents.dtype)
++
++    cfg = config()
++    cfg.latents_mean = (0.0,) * cfg.latent_channels
++    cfg.latents_std = (1.0,) * cfg.latent_channels
++    pipe = MiniMaxH3Pipeline(None, None, None, None)
++    pipe._video_config = cfg
++    pipe._dit_config = SimpleNamespace(patch_size=(1, 1, 1))
++    rows = mx.random.normal((1, 2 * 4 * 4, cfg.latent_channels))
++    previous = mx.set_cache_limit(0)
++    try:
++        for cache_mb, fast in ((0.0, False), (256.0, True)):
++            stub = StubVAE()
++            pipe.video_vae = stub
++            pipe._video_vae_cache_mb = cache_mb
++            pipe._video_vae_fast_qk_norm = fast
++            frames = pipe._decode_video(rows, 2, 4, 4)
++            assert frames.shape == (2, 4, 4, 3), frames.shape
++            assert stub.seen_limit == int(cache_mb * 2**20), stub.seen_limit
++            assert stub.fast_qk_norm is fast
++            assert current_cache_limit() == 0
++    finally:
++        mx.set_cache_limit(previous)
++
++
++def main() -> None:
++    test_decode_cache_is_bit_identical_and_restores_the_limit()
++    test_fast_qk_norm_is_off_by_default_and_close()
++    test_pipeline_decode_applies_both_switches()
++    print("video VAE decode cache: bit-identical, limit restored, applied by the pipeline; fast q/k norm off by default and close")
++
++
++if __name__ == "__main__":
++    main()

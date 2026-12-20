@@ -95,6 +95,26 @@ MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_
 # Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
 # language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
 # (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
+# Fast path for the preview profile (measured 2026-12-20 on the M6 24 GB, 864x480 5 s, interleaved n=3: 113 s vs
+# 443 s for the 4-NFE preview, 3.91-3.93x; about 104 s with --video-vae-w8a8 fused and --dit-cache-mb 6144). The
+# two-step pDMD LoRA, the first forward on a 448x256 draft, W8A8 projections, one audio-only extra forward, and the
+# bit-identical speed switches. Only for text jobs on the 480P canvases it was measured on, up to 5.5 s; anything
+# else (keyframes, references, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
+# W8A8 store is missing (setup does not fetch them yet), or with H3MAC_FAST_PATH=0.
+FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
+FAST_W8A8 = "H3-W8A8-hadamard"
+FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
+FAST_MAX_S = 5.5
+FAST_EST_S = 115.0
+FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
+CACHE = HOME / "cache"
+
+
+def fast_path_ready():
+    return (os.environ.get("H3MAC_FAST_PATH", "1") != "0" and (MODELS / FAST_LORA).is_file()
+            and (MODELS / FAST_W8A8).is_dir())
+
+
 KEYFRAME_TE = "4bit"
 KEYFRAME_FIXED_S = 25.0
 # references: vision tower, float32 VAE encode of each picture, audio VAE, and the BF16 DiT's larger blocks
@@ -560,6 +580,9 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
+    if (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and mode == "text" and task == "T2VA"
+            and (width, height) in FAST_DRAFT and seconds <= FAST_MAX_S and fast_path_ready()):
+        plan.update(fast_path=True, steps=3, estimate_s=FAST_EST_S)
     if refs is not None:
         extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
         extra += sum(2 * round(min(seconds, probe(a)[1] or seconds) * 40) for a in refs["audios"])
@@ -614,6 +637,19 @@ def engine_cmd(plan, output, profile_json):
            "--output", str(output)]
     if p["guard"]:
         cmd.append("--memory-pressure-guard")
+    if plan.get("fast_path"):
+        cmd[cmd.index("--turbo-lora") + 1] = str(MODELS / FAST_LORA)
+        cmd += ["--turbo-lora-alpha", "128", "--sigma-shift-video", "12", "--sigma-shift-audio", "6",
+                "--draft-resolution", FAST_DRAFT[(plan["width"], plan["height"])], "--draft-upsample", "bilinear",
+                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", "--audio-loudness-lufs", "-16",
+                "--audio-extra-steps", "1", "--audio-extra-context", "none",
+                "--video-vae-cache-mb", "256", "--video-vae-fast-qk-norm", "--video-vae-rope-cache",
+                "--video-vae-decode-overlap", "32", "--video-vae-tight-tiles", "--video-vae-w8a8", "fused",
+                "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
+                "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
+                "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
+                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144"]
+        return cmd
     if plan.get("task") == "Ref2VA":
         cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
         cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
@@ -982,7 +1018,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": REF_WEIGHTS if plan["task"] == "Ref2VA" else WEIGHTS,
+           "peak_memory_gb": peak_memory_gb(log), "weights": REF_WEIGHTS if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else WEIGHTS,
+           "path": "fast" if plan.get("fast_path") else "standard",
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]

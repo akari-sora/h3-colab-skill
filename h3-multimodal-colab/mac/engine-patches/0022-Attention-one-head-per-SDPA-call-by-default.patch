@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:46:17 +0800
+Subject: [PATCH 22/46] Attention: one head per SDPA call by default
+
+On-device A/B on an Apple M6 (864x480 5 s, one DiT step, n=3 per setting,
+interleaved): DiT step 94.7 -> 84.9 s median (-10.3 %), attention per run
+33.0 -> 23.5 s, wall clock 214.0 -> 203.8 s, identical video and audio
+hashes in all six clips, peak memory within run-to-run noise.
+--sdpa-serial-heads 0 restores one call over all heads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/apple-m6-24gb.md          | 29 +++++++++++++++++++++++++++++
+ minimax_h3_mlx/dit.py          |  6 +++---
+ minimax_h3_mlx/generate_cli.py |  4 ++--
+ 3 files changed, 34 insertions(+), 5 deletions(-)
+
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index 6d7d27b..211c28e 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -39,6 +39,35 @@ Screened with `--steps 3` (2 NFE): these change nothing measurable.
+ Where the time goes (profile of a 2-NFE run): linear projections 55 % of the DiT (INT8 qmm + LoRA), attention 28 %,
+ block loading ~1 %; the float32 video VAE decode is 74 s (53 s in bfloat16), the text encoder 8 s.
+ 
++## Attention: one head per SDPA call (default since 2026-12-19)
++
++One SDPA call over all 56 heads runs the heads side by side, and their K/V compete for the GPU's cache. `--sdpa-serial-heads N`
++(default 1) issues the heads N at a time, each group's q depending on the previous group's output (`mx.depends`) so the
++groups do not overlap. Each head runs the same kernel, so the output is bit-identical. Issued without that dependency
++chain the split is slower than one call (557 ms against 440 ms at 13,707 rows with 8 heads per call), which is why the
++older head-group candidate never helped. `--sdpa-serial-heads 0` restores one call.
++
++SDPA alone per block, bf16, q/k/v in the pipeline's layout:
++
++| rows | one call | 1 head per call | 2 | 4 |
++|---:|---:|---:|---:|---:|
++| 8,000 | 145 ms | 122 | 114 | 126 |
++| 13,707 | 499 | 344 | 341 | 367 |
++| 16,410 | 761 | 480 | 490 | 629 |
++| 20,140 | 1,173 | 721 | 761 | 1,015 |
++| 34,454 | 3,768 | 2,235 | 2,631 | 3,346 |
++
++Full runs, 864x480 5 s text (15,476 rows), `--steps 2` (one DiT step), bf16 VAE, seed 42, the two settings interleaved,
++n=3 each (median, max):
++
++| setting | DiT step | wall clock | attention per run | peak |
++|---|---:|---:|---:|---:|
++| one call | 94.7 s (96.1) | 214.0 s (214.4) | 33.0 s | 8.08 GB (8.34) |
++| 1 head per call | 84.9 s (85.1) | 203.8 s (204.5) | 23.5 s | 8.05 GB (8.56) |
++
++All six clips have the same video and audio hashes. Peak memory varies by about 0.6 GB between runs of the same setting.
++The gain is per DiT step, so a 4-step run saves about 40 s at this size.
++
+ ## 864x480 (the skill's 480P), 5 s
+ 
+ `--steps 3`: 92.5 s / NFE, 341 s total, 14.1 GB peak (float32 VAE).
+diff --git a/minimax_h3_mlx/dit.py b/minimax_h3_mlx/dit.py
+index ca5df1c..ba4cb5f 100644
+--- a/minimax_h3_mlx/dit.py
++++ b/minimax_h3_mlx/dit.py
+@@ -1068,9 +1068,9 @@ def sdpa_headgroup_split_rank4(
+ # Heads per SDPA call for the default attention path (0 = one call over all heads). Apple GPUs run
+ # the 56 heads of one call side by side, so every head's K/V competes for the same cache; one head at
+ # a time keeps its K/V resident. Apple M6, bf16, per block: 13.7k rows 499 -> 344 ms, 16.4k rows
+-# 761 -> 480 ms, 34.5k rows 3768 -> 2235 ms; bit-identical output. Set from --sdpa-serial-heads;
+-# off (0) until the on-device A/B adopts it.
+-SDPA_SERIAL_HEADS_DEFAULT = 0
++# 761 -> 480 ms, 34.5k rows 3768 -> 2235 ms; bit-identical output. Set from --sdpa-serial-heads.
++# Adopted after an on-device A/B (864x480, n=3 per arm): DiT step -10.3 %, attention -28.7 %, same output.
++SDPA_SERIAL_HEADS_DEFAULT = 1
+ _sdpa_serial_heads = SDPA_SERIAL_HEADS_DEFAULT
+ 
+ 
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 793907b..732a9ce 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -391,10 +391,10 @@ def build_parser() -> argparse.ArgumentParser:
+     parser.add_argument(
+         "--sdpa-serial-heads",
+         type=int,
+-        default=0,
++        default=1,
+         help=(
+             "attention heads per SDPA call, run one group after another so each group's K/V stays in "
+-            "the GPU cache (same output; 0 = one call over all heads, the default; 1 is fastest on M6)"
++            "the GPU cache (same output; default 1, fastest on Apple M6; 0 = one call over all heads)"
+         ),
+     )
+     parser.add_argument(

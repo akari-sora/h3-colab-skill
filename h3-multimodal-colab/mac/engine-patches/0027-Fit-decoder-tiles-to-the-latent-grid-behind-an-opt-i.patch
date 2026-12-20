@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 05:08:38 +0800
+Subject: [PATCH 27/46] Fit decoder tiles to the latent grid behind an opt-in
+ flag
+
+---
+ minimax_h3_mlx/generate_cli.py      |  5 ++
+ minimax_h3_mlx/pipeline.py          | 12 +++-
+ minimax_h3_mlx/video_vae.py         | 23 ++++---
+ tests/test_video_vae_tight_tiles.py | 97 +++++++++++++++++++++++++++++
+ 4 files changed, 128 insertions(+), 9 deletions(-)
+ create mode 100644 tests/test_video_vae_tight_tiles.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 903b682..2844290 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -439,6 +439,10 @@ def build_parser() -> argparse.ArgumentParser:
+             "load/DiT component/VAE/media timings as JSON"
+         ),
+     )
++    parser.add_argument(
++        "--video-vae-tight-tiles", action="store_true",
++        help="experimental decoder-only tile fitting with the same tile count and minimum overlap",
++    )
+     parser.add_argument(
+         "--video-vae-decode-overlap", type=int, default=None, metavar="PIXELS",
+         help="experimental decoder tile overlap in pixels, a multiple of 16 from 16 to 240 (default 64)",
+@@ -706,6 +710,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             video_vae_fast_qk_norm=args.video_vae_fast_qk_norm,
+             video_vae_rope_cache=args.video_vae_rope_cache,
+             video_vae_decode_overlap=args.video_vae_decode_overlap,
++            video_vae_tight_tiles=args.video_vae_tight_tiles,
+             video_vae_decoder=args.video_vae_decoder,
+             audio_loudness_lufs=args.audio_loudness_lufs,
+             audio_true_peak_db=args.audio_true_peak_db,
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index b8f3e9b..551efa6 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -166,6 +166,7 @@ class MiniMaxH3Pipeline:
+         self._video_vae_fast_qk_norm = False
+         self._video_vae_rope_cache = False
+         self._video_vae_decode_overlap = None
++        self._video_vae_tight_tiles = False
+         self._video_vae_decoder_path: Path | None = None
+         self._audio_loudness_lufs: float | None = None
+         self._audio_true_peak_db = -1.0
+@@ -203,6 +204,7 @@ class MiniMaxH3Pipeline:
+         audio_true_peak_db: float = -1.0,
+         vision_encoder_dir: str | Path | None = None,
+         verbose: bool = True,
++        video_vae_tight_tiles: bool = False,
+     ) -> "MiniMaxH3Pipeline":
+         """Load a released ``FL2VA/`` (or ``Ref2VA/``) directory.
+ 
+@@ -271,6 +273,7 @@ class MiniMaxH3Pipeline:
+             pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
+             pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+             pipeline._video_vae_decode_overlap = video_vae_decode_overlap
++            pipeline._video_vae_tight_tiles = bool(video_vae_tight_tiles)
+             pipeline._video_vae_decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
+             pipeline._audio_loudness_lufs = audio_loudness_lufs
+             pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -344,6 +347,7 @@ class MiniMaxH3Pipeline:
+         pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
+         pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+         pipeline._video_vae_decode_overlap = video_vae_decode_overlap
++        pipeline._video_vae_tight_tiles = bool(video_vae_tight_tiles)
+         pipeline._video_vae_decoder_path = decoder_path
+         pipeline._audio_loudness_lufs = audio_loudness_lufs
+         pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -1408,8 +1412,12 @@ class MiniMaxH3Pipeline:
+         # by np.array below, after it has been emptied, so the final assembly peaks as before.
+         with decode_buffer_cache(self._video_vae_cache_mb), decoder_rope_cache(self._video_vae_rope_cache):
+             decode_latents = latents.astype(self._video_vae_dtype)
+-            decoded = (self.video_vae.decode(decode_latents) if self._video_vae_decode_overlap is None
+-                       else self.video_vae.decode(decode_latents, decode_overlap=self._video_vae_decode_overlap))
++            tile_options = {}
++            if self._video_vae_decode_overlap is not None:
++                tile_options["decode_overlap"] = self._video_vae_decode_overlap
++            if self._video_vae_tight_tiles:
++                tile_options["tight_tiles"] = True
++            decoded = self.video_vae.decode(decode_latents, **tile_options)
+         frames = np.array(decoded.astype(mx.float32))
+         del decoded
+         # The VAE decodes into ImageNet-normalized RGB over a [0, 1] base range.
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 0749caf..226cff3 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -553,7 +553,7 @@ class VideoVAE(nn.Module):
+ 
+     # -- tiling -----------------------------------------------------------------------------
+ 
+-    def _split_tiles(self, length: int, tile_size: int, min_overlap: int):
++    def _split_tiles(self, length: int, tile_size: int, min_overlap: int, *, tight: bool = False):
+         """Lay ``tile_size``-wide tiles over ``length`` pixels.
+ 
+         The tile count is the smallest whose union covers ``length`` while keeping every overlap at
+@@ -566,6 +566,11 @@ class VideoVAE(nn.Module):
+         num_tiles = math.ceil(length / tile_size)
+         while tile_size * num_tiles - min_overlap * (num_tiles - 1) - length < 0:
+             num_tiles += 1
++        if tight:
++            # Keep the grid count and minimum context. Round the smallest uniform
++            # tile up to whole latent cells before distributing any remaining slack.
++            covered = length + min_overlap * (num_tiles - 1)
++            tile_size = math.ceil(covered / (num_tiles * ratio)) * ratio
+         overlaps = [min_overlap] * (num_tiles - 1)
+         remaining = tile_size * num_tiles - sum(overlaps) - length
+         for i in range(remaining // ratio):
+@@ -634,15 +639,15 @@ class VideoVAE(nn.Module):
+         ratio = self.config.spatial_compression_ratio
+         return self._stitch_tiles(rows, [o // ratio for o in y_ov], [o // ratio for o in x_ov], 2, 3)
+ 
+-    def _decode_clip(self, z: mx.array, decode_overlap: int | None = None) -> mx.array:
++    def _decode_clip(self, z: mx.array, decode_overlap: int | None = None, *, tight_tiles: bool = False) -> mx.array:
+         if not self.use_tiling:
+             return self.decoder(self.post_quant_conv(z))
+         ratio = self.config.spatial_compression_ratio
+         h, w = z.shape[2] * ratio, z.shape[3] * ratio
+         height_overlap = self.tile_sample_min_overlap_height if decode_overlap is None else decode_overlap
+         width_overlap = self.tile_sample_min_overlap_width if decode_overlap is None else decode_overlap
+-        y_idx, y_len, y_ov = self._split_tiles(h, self.tile_sample_min_height, height_overlap)
+-        x_idx, x_len, x_ov = self._split_tiles(w, self.tile_sample_min_width, width_overlap)
++        y_idx, y_len, y_ov = self._split_tiles(h, self.tile_sample_min_height, height_overlap, tight=tight_tiles)
++        x_idx, x_len, x_ov = self._split_tiles(w, self.tile_sample_min_width, width_overlap, tight=tight_tiles)
+ 
+         rows = []
+         for i_pos, i_len in zip(y_idx, y_len):
+@@ -688,7 +693,7 @@ class VideoVAE(nn.Module):
+             moments = moments[:, : -self.config.token_drop]
+         return moments.transpose(0, 4, 1, 2, 3)
+ 
+-    def decode(self, z: mx.array, *, decode_overlap: int | None = None) -> mx.array:
++    def decode(self, z: mx.array, *, decode_overlap: int | None = None, tight_tiles: bool = False) -> mx.array:
+         """Decode ``(B, latent_channels, F, H, W)`` latents into ``(B, C, F', H', W')`` pixels.
+ 
+         Mirrors the chunking ``encode`` applied: ``token_drop`` removed the tail of every encoded
+@@ -724,12 +729,16 @@ class VideoVAE(nn.Module):
+             tail = mx.broadcast_to(z[:, -1:], (z.shape[0], pad_tokens, *z.shape[2:]))
+             z = mx.concatenate([z, tail], axis=1)
+ 
++        tile_options = {}
++        if decode_overlap is not None:
++            tile_options["decode_overlap"] = decode_overlap
++        if tight_tiles:
++            tile_options["tight_tiles"] = True
+         decoded, overlap = [], None
+         for i in range(num_chunks):
+             start = i * chunk_tokens
+             chunk_latents = z[:, start : start + chunk_tokens + self.token_overlap]
+-            clip = (self._decode_clip(chunk_latents) if decode_overlap is None
+-                    else self._decode_clip(chunk_latents, decode_overlap=decode_overlap))
++            clip = self._decode_clip(chunk_latents, **tile_options)
+             for j in range(int(token_drop > 0) + 1):
+                 frame_start = j * chunk_num_frames
+                 chunk = clip[:, frame_start : frame_start + chunk_num_frames]
+diff --git a/tests/test_video_vae_tight_tiles.py b/tests/test_video_vae_tight_tiles.py
+new file mode 100644
+index 0000000..cc12aed
+--- /dev/null
++++ b/tests/test_video_vae_tight_tiles.py
+@@ -0,0 +1,97 @@
++"""Tiny CPU-only decoding checks, with the real planner and CLI."""
++from pathlib import Path
++import sys
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
++import mlx.core as mx
++mx.set_default_device(mx.cpu)
++from minimax_h3_mlx.video_vae import VideoVAEConfig, ViTDecoder3d
++from minimax_h3_mlx.generate_cli import main, parse_args
++from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++from test_video_vae_decode_cache import model
++
++
++class TightTileTests(unittest.TestCase):
++    def test_real_geometry(self):
++        vae = model()
++        vae.config = VideoVAEConfig()
++        for size, expected in [
++            (480, ([0, 224], [256]*2, [32])),
++            (864, ([0, 208, 416, 624], [240]*4, [32]*3)),
++        ]:
++            self.assertEqual(vae._split_tiles(size, 256, 32, tight=True), expected)
++        self.assertEqual(vae._split_tiles(864, 256, 32)[1], [256]*4)
++
++    def test_all_aligned_sizes(self):
++        vae = model()
++        vae.config = VideoVAEConfig()
++        for overlap in range(16, 256, 16):
++            for size in range(16, 2561, 16):
++                original = vae._split_tiles(size, 256, overlap)
++                starts, widths, overlaps = vae._split_tiles(size, 256, overlap, tight=True)
++                self.assertEqual(len(starts), len(original[0]))
++                self.assertEqual(starts[0], 0)
++                self.assertEqual(starts[-1] + widths[-1], size)
++                self.assertLessEqual(sum(widths), sum(original[1]))
++                self.assertTrue(all(x%16 == 0 for x in starts+widths+overlaps))
++                self.assertTrue(all(y > x for x,y in zip(starts,starts[1:])))
++                for j,o in enumerate(overlaps):
++                    self.assertGreaterEqual(o,overlap)
++                    self.assertEqual(starts[j]+widths[j]-starts[j+1],o)
++                if len(starts)>1:
++                    self.assertLess(sum(widths)-len(widths)*16-overlap*len(overlaps),size)
++
++    def test_real_decode_isolation(self):
++        vae = model()
++        x = mx.random.normal((1,4,8,7,5))
++        image = mx.random.normal((1,3,5,16,16))
++        enc0 = vae.encode(image)
++        base = vae.decode(x,decode_overlap=2)
++        mx.eval(enc0,base)
++        calls=[]
++        original=ViTDecoder3d.__call__
++        def capture(obj,z):
++            calls.append(tuple(z.shape[2:4]))
++            return original(obj,z)
++        with patch.object(ViTDecoder3d,"__call__",capture):
++            out=vae.decode(x,decode_overlap=2,tight_tiles=True)
++            mx.eval(out)
++        self.assertTrue(calls)
++        self.assertEqual(set(calls),{(4,3)})
++        self.assertEqual(out.shape,base.shape)
++        self.assertEqual(tuple(out.shape[-2:]),(14,10))
++        self.assertTrue(mx.isfinite(out).all().item())
++        self.assertTrue(mx.array_equal(base,vae.decode(x,decode_overlap=2)).item())
++        self.assertTrue(mx.array_equal(enc0,vae.encode(image)).item())
++        self.assertEqual(vae.tile_sample_min_width,8)
++        small=mx.random.normal((1,4,5,4,3))
++        self.assertTrue(mx.array_equal(vae.decode(small,tight_tiles=True),vae.decode(small)).item())
++
++    def test_cli_and_pipeline(self):
++        base=["prompt","--checkpoint","unused"]
++        self.assertIs(parse_args(base,env={}).video_vae_tight_tiles,False)
++        class Captured(Exception):pass
++        for flags,expected in [([],False),(["--video-vae-tight-tiles"],True)]:
++            with patch.object(MiniMaxH3Pipeline,"from_pretrained",side_effect=Captured) as loader:
++                with self.assertRaises(Captured):main(base+flags)
++                self.assertIs(loader.call_args.kwargs["video_vae_tight_tiles"],expected)
++        class Stub:
++            def set_fast_qk_norm(self,enabled):pass
++            def decode(self,z,**kwargs):
++                self.last=kwargs
++                return mx.zeros((1,3,2,4,4))
++        p=MiniMaxH3Pipeline(None,None,None,None)
++        p._video_config=SimpleNamespace(latents_mean=[0]*4,latents_std=[1]*4,latent_channels=4)
++        p._dit_config=SimpleNamespace(patch_size=(1,1,1))
++        p.video_vae=Stub()
++        p._video_vae_tight_tiles=True
++        p._video_vae_decode_overlap=32
++        p._decode_video(mx.zeros((1,32,4)),2,4,4)
++        self.assertEqual(p.video_vae.last,{"decode_overlap":32,"tight_tiles":True})
++
++if __name__=="__main__":
++    unittest.main()

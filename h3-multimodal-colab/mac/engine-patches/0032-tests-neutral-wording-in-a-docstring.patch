@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:41:55 +0800
+Subject: [PATCH 32/46] tests: neutral wording in a docstring
+
+---
+ tests/test_video_vae_decode_cache.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/test_video_vae_decode_cache.py b/tests/test_video_vae_decode_cache.py
+index d03c808..329ccd4 100644
+--- a/tests/test_video_vae_decode_cache.py
++++ b/tests/test_video_vae_decode_cache.py
+@@ -101,7 +101,7 @@ def test_fast_qk_norm_is_off_by_default_and_close() -> None:
+ 
+ 
+ def test_pipeline_decode_applies_both_switches() -> None:
+-    """The integrator's path: ``MiniMaxH3Pipeline._decode_video`` with the switches set."""
++    """The pipeline's decode path: ``MiniMaxH3Pipeline._decode_video`` with the switches set."""
+     from types import SimpleNamespace
+ 
+     from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline

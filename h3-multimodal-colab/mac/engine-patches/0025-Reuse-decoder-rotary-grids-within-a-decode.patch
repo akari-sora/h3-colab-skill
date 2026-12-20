@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:51:10 +0800
+Subject: [PATCH 25/46] Reuse decoder rotary grids within a decode
+
+---
+ minimax_h3_mlx/generate_cli.py     |  5 ++
+ minimax_h3_mlx/pipeline.py         |  8 ++-
+ minimax_h3_mlx/video_vae.py        | 41 +++++++++++---
+ tests/test_video_vae_rope_cache.py | 90 ++++++++++++++++++++++++++++++
+ 4 files changed, 133 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test_video_vae_rope_cache.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 62f6f6e..4942fbb 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -439,6 +439,10 @@ def build_parser() -> argparse.ArgumentParser:
+             "load/DiT component/VAE/media timings as JSON"
+         ),
+     )
++    parser.add_argument(
++        "--video-vae-rope-cache", action="store_true",
++        help="reuse decoder rotary embeddings for matching tile shapes within one decode (default off)",
++    )
+     parser.add_argument(
+         "--video-vae-stage-profile", action="store_true",
+         help="diagnostic decoder stage timings; requires --forward-profile-json; synchronizes and is not headline timing",
+@@ -692,6 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             video_vae_dtype=args.video_vae_dtype,
+             video_vae_cache_mb=args.video_vae_cache_mb,
+             video_vae_fast_qk_norm=args.video_vae_fast_qk_norm,
++            video_vae_rope_cache=args.video_vae_rope_cache,
+             video_vae_decoder=args.video_vae_decoder,
+             audio_loudness_lufs=args.audio_loudness_lufs,
+             audio_true_peak_db=args.audio_true_peak_db,
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 6d99d98..e8ba578 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -164,6 +164,7 @@ class MiniMaxH3Pipeline:
+         self._video_vae_dtype = mx.float32
+         self._video_vae_cache_mb = 0.0
+         self._video_vae_fast_qk_norm = False
++        self._video_vae_rope_cache = False
+         self._video_vae_decoder_path: Path | None = None
+         self._audio_loudness_lufs: float | None = None
+         self._audio_true_peak_db = -1.0
+@@ -194,6 +195,7 @@ class MiniMaxH3Pipeline:
+         video_vae_dtype: str = "float32",
+         video_vae_cache_mb: float = 0.0,
+         video_vae_fast_qk_norm: bool = False,
++        video_vae_rope_cache: bool = False,
+         video_vae_decoder: str | Path | None = None,
+         audio_loudness_lufs: float | None = None,
+         audio_true_peak_db: float = -1.0,
+@@ -259,6 +261,7 @@ class MiniMaxH3Pipeline:
+             pipeline._video_vae_dtype = _video_vae_dtype(video_vae_dtype)
+             pipeline._video_vae_cache_mb = float(video_vae_cache_mb)
+             pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
++            pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+             pipeline._video_vae_decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
+             pipeline._audio_loudness_lufs = audio_loudness_lufs
+             pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -330,6 +333,7 @@ class MiniMaxH3Pipeline:
+         pipeline._video_vae_dtype = vae_dtype
+         pipeline._video_vae_cache_mb = float(video_vae_cache_mb)
+         pipeline._video_vae_fast_qk_norm = bool(video_vae_fast_qk_norm)
++        pipeline._video_vae_rope_cache = bool(video_vae_rope_cache)
+         pipeline._video_vae_decoder_path = decoder_path
+         pipeline._audio_loudness_lufs = audio_loudness_lufs
+         pipeline._audio_true_peak_db = float(audio_true_peak_db)
+@@ -1387,12 +1391,12 @@ class MiniMaxH3Pipeline:
+         std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
+         latents = latents * std + mean
+ 
+-        from .video_vae import decode_buffer_cache
++        from .video_vae import decode_buffer_cache, decoder_rope_cache
+ 
+         self.video_vae.set_fast_qk_norm(self._video_vae_fast_qk_norm)
+         # Only the tile decodes run with the buffer cache: the lazily stitched frames are evaluated
+         # by np.array below, after it has been emptied, so the final assembly peaks as before.
+-        with decode_buffer_cache(self._video_vae_cache_mb):
++        with decode_buffer_cache(self._video_vae_cache_mb), decoder_rope_cache(self._video_vae_rope_cache):
+             decoded = self.video_vae.decode(latents.astype(self._video_vae_dtype))
+         frames = np.array(decoded.astype(mx.float32))
+         del decoded
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 116f069..ab6abbb 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -22,6 +22,7 @@ from __future__ import annotations
+ 
+ import math
+ from contextlib import contextmanager
++from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ 
+ import mlx.core as mx
+@@ -282,6 +283,22 @@ class Encoder3d(nn.Module):
+         return self.conv_out(nn.silu(self.norm_out(x)))
+ 
+ 
++_decoder_rope_cache = ContextVar("video_vae_decoder_rope_cache", default=None)
++
++
++@contextmanager
++def decoder_rope_cache(enabled: bool):
++    """Reuse identical decoder rotary arrays only within this decode context."""
++    if not enabled:
++        yield
++        return
++    token = _decoder_rope_cache.set({})
++    try:
++        yield
++    finally:
++        _decoder_rope_cache.reset(token)
++
++
+ class ViTRotaryPosEmbed:
+     """3-axis rotary embedding for the ViT decoder.
+ 
+@@ -455,15 +472,21 @@ class ViTDecoder3d(nn.Module):
+         cls_token = mx.zeros((b, 1, tokens.shape[-1]), dtype=tokens.dtype)
+         tokens = mx.concatenate([tokens, registers.astype(tokens.dtype), cls_token], axis=1)
+ 
+-        grids = [2.0 * ((mx.arange(size, dtype=mx.float32) + 0.5) / size) - 1.0 for size in (d, h, w)]
+-        tt = mx.broadcast_to(grids[0].reshape(d, 1, 1), (d, h, w))
+-        hh = mx.broadcast_to(grids[1].reshape(1, h, 1), (d, h, w))
+-        ww = mx.broadcast_to(grids[2].reshape(1, 1, w), (d, h, w))
+-        position_ids = mx.stack([tt, hh, ww], axis=-1).reshape(1, d * h * w, 3)
+-        position_ids = mx.broadcast_to(position_ids, (b, d * h * w, 3))
+-        suffix = mx.zeros((b, self.num_register_tokens + 1, 3), dtype=mx.float32)
+-        position_ids = mx.concatenate([position_ids, suffix], axis=1)
+-        rotary = self.rope(position_ids)
++        cache = _decoder_rope_cache.get()
++        key = (id(self.rope), b, d, h, w)
++        rotary = None if cache is None else cache.get(key)
++        if rotary is None:
++            grids = [2.0 * ((mx.arange(size, dtype=mx.float32) + 0.5) / size) - 1.0 for size in (d, h, w)]
++            tt = mx.broadcast_to(grids[0].reshape(d, 1, 1), (d, h, w))
++            hh = mx.broadcast_to(grids[1].reshape(1, h, 1), (d, h, w))
++            ww = mx.broadcast_to(grids[2].reshape(1, 1, w), (d, h, w))
++            position_ids = mx.stack([tt, hh, ww], axis=-1).reshape(1, d * h * w, 3)
++            position_ids = mx.broadcast_to(position_ids, (b, d * h * w, 3))
++            suffix = mx.zeros((b, self.num_register_tokens + 1, 3), dtype=mx.float32)
++            position_ids = mx.concatenate([position_ids, suffix], axis=1)
++            rotary = self.rope(position_ids)
++            if cache is not None:
++                cache[key] = rotary
+ 
+         # Profiling forces extra evaluation boundaries; these numbers are diagnostic only.
+         from .forward_profile import current_profiler
+diff --git a/tests/test_video_vae_rope_cache.py b/tests/test_video_vae_rope_cache.py
+new file mode 100644
+index 0000000..73f6004
+--- /dev/null
++++ b/tests/test_video_vae_rope_cache.py
+@@ -0,0 +1,90 @@
++"""Small real-MLX CPU checks, no model weights and no GPU."""
++import sys
++from pathlib import Path
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
++import mlx.core as mx
++mx.set_default_device(mx.cpu)
++from minimax_h3_mlx.video_vae import decoder_rope_cache, ViTRotaryPosEmbed
++from minimax_h3_mlx.generate_cli import parse_args
++from test_video_vae_decode_cache import model
++
++
++def test_tiled_chunked_decode_matches_and_reuses():
++    vae = model()
++    count = [0]
++    original = ViTRotaryPosEmbed.__call__
++    def counted(self, positions):
++        count[0] += 1
++        return original(self, positions)
++    ViTRotaryPosEmbed.__call__ = counted
++    try:
++        # Multiple chunks, nine equal spatial tiles per chunk.
++        z = mx.random.normal((1, 4, 5, 8, 8))
++        stock = vae.decode(z); mx.eval(stock); stock_calls = count[0]
++        count[0] = 0
++        with decoder_rope_cache(True):
++            fast = vae.decode(z); mx.eval(fast); fast_calls = count[0]
++        assert stock_calls > 1 and fast_calls == 1, (stock_calls, fast_calls)
++        assert mx.array_equal(stock, fast).item()
++        # Different batch and spatial tile sizes must not collide. Context ends on exception.
++        count[0] = 0
++        with decoder_rope_cache(True):
++            vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++            vae.decoder(mx.random.normal((2, 3, 2, 2, 4)))
++            vae.decoder(mx.random.normal((1, 3, 2, 3, 4)))
++            vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++        assert count[0] == 3, count[0]
++        try:
++            with decoder_rope_cache(True):
++                vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++                raise RuntimeError("check cleanup")
++        except RuntimeError:
++            pass
++        before = count[0]
++        vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++        assert count[0] == before + 1
++        with decoder_rope_cache(False):
++            vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++            vae.decoder(mx.random.normal((1, 3, 2, 2, 4)))
++        assert count[0] == before + 3
++        print(f"PASS real tiled/chunked decode identical; rotary constructions {stock_calls} -> {fast_calls}; shape and cleanup checks")
++    finally:
++        ViTRotaryPosEmbed.__call__ = original
++
++
++def test_cli_default_and_flag():
++    base = ["prompt", "--checkpoint", "unused"]
++    assert not parse_args(base, env={}).video_vae_rope_cache
++    assert parse_args(base + ["--video-vae-rope-cache"], env={}).video_vae_rope_cache
++    print("PASS CLI default and explicit flag")
++
++
++def test_pipeline_wraps_only_opted_in_decode():
++    from types import SimpleNamespace
++    from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++    from minimax_h3_mlx.video_vae import _decoder_rope_cache
++    class StubVAE:
++        config = None
++        def set_fast_qk_norm(self, enabled): pass
++        def decode(self, z):
++            self.cache_seen = _decoder_rope_cache.get()
++            return mx.zeros((1, 3, 2, 4, 4))
++    pipe = MiniMaxH3Pipeline(None, None, None, None)
++    pipe._video_config = SimpleNamespace(latents_mean=[0]*4, latents_std=[1]*4, latent_channels=4)
++    pipe._dit_config = SimpleNamespace(patch_size=(1, 1, 1))
++    pipe.video_vae = StubVAE()
++    rows = mx.zeros((1, 2 * 4 * 4, 4))
++    pipe._decode_video(rows, 2, 4, 4)
++    assert pipe.video_vae.cache_seen is None
++    pipe._video_vae_rope_cache = True
++    pipe._decode_video(rows, 2, 4, 4)
++    assert isinstance(pipe.video_vae.cache_seen, dict)
++    assert _decoder_rope_cache.get() is None
++    print("PASS pipeline enables context only around opted-in decode")
++
++
++if __name__ == "__main__":
++    test_tiled_chunked_decode_matches_and_reuses()
++    test_cli_default_and_flag()
++    test_pipeline_wraps_only_opted_in_decode()

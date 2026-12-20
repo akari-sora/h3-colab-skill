@@ -421,9 +421,18 @@ class Pins(unittest.TestCase):
         m = h3mac.read_manifest(h3mac.ENGINE_MANIFEST)
         self.assertIn("scripts/generate.py", m)
         self.assertIn("uv.lock", m)  # the lock decides the MLX build; it must be part of what is verified
-        patched = {line[len("+++ b/"):].split("\t")[0] for p in h3mac.PATCHES.glob("*.patch")
-                   for line in p.read_text(encoding="utf-8").splitlines() if line.startswith("+++ b/")}
-        self.assertTrue(patched <= set(m), patched - set(m))
+        patched, deleted = set(), set()
+        for p in sorted(h3mac.PATCHES.glob("*.patch")):  # in order: a later patch may delete an earlier file
+            lines = p.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith("+++ b/"):
+                    name = line[len("+++ b/"):].split("\t")[0]
+                    patched.add(name)
+                    deleted.discard(name)
+                elif line == "+++ /dev/null" and i and lines[i - 1].startswith("--- a/"):
+                    deleted.add(lines[i - 1][len("--- a/"):].split("\t")[0])
+        self.assertTrue(patched - deleted <= set(m), patched - deleted - set(m))
+        self.assertFalse(deleted & set(m), deleted & set(m))
 
 
 class Check(unittest.TestCase):
@@ -514,6 +523,31 @@ class Media(unittest.TestCase):
         self.assertTrue(err)
         shutil.rmtree(d)
 
+
+
+class FastPath(unittest.TestCase):
+    def test_preview_text_480p_uses_the_fast_path(self):
+        job = {"id": "f1", "type": "video", "mode": "text", "prompt": "a fox", "seconds": 5, "aspect": "16:9",
+               "resolution": "480P", "seed": 43}
+        orig = h3mac.fast_path_ready
+        try:
+            h3mac.fast_path_ready = lambda: True
+            p = h3mac.plan_job(job, "preview", rng=random.Random(1))
+            self.assertTrue(p.get("fast_path"), p)
+            self.assertEqual(p["steps"], 3)
+            cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+            for flag in ("--audio-extra-steps", "--w8a8-weights", "--lora-fused-qkv", "--dit-cache-mb"):
+                self.assertIn(flag, cmd)
+            self.assertEqual(cmd[cmd.index("--draft-resolution") + 1], "448x256")
+            self.assertTrue(cmd[cmd.index("--turbo-lora") + 1].endswith(h3mac.FAST_LORA))
+            q = h3mac.plan_job(dict(job, seconds=10), "preview", rng=random.Random(1))
+            self.assertFalse(q.get("fast_path"))  # longer than measured: stays on the 4-NFE preview
+            r = h3mac.plan_job(job, "quality", rng=random.Random(1))
+            self.assertFalse(r.get("fast_path"))
+            h3mac.fast_path_ready = lambda: False
+            self.assertFalse(h3mac.plan_job(job, "preview", rng=random.Random(1)).get("fast_path"))
+        finally:
+            h3mac.fast_path_ready = orig
 
 if __name__ == "__main__":
     unittest.main()

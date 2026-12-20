@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:39:31 +0800
+Subject: [PATCH 41/46] docs: final claim round in the data file; per-pair
+ range, cold-cache cost, determinism
+
+Final runs and interleaved controls (n=3 per prompt, /usr/bin/time real), the
+median run's stage times, control peaks. Text: per-pair speedup range, the
+older 480 s baseline mentioned once, cold first run about 6.5 s slower, md5-
+identical repeats, quality also checked at a second seed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                   |  2 +-
+ README.zh-CN.md             |  2 +-
+ README.zh-TW.md             |  2 +-
+ docs/data/m6-fast-path.json | 78 +++++++++++++++++++++++++++----------
+ docs/performance.en.md      | 21 ++++++----
+ docs/performance.zh-CN.md   | 17 ++++----
+ docs/performance.zh-TW.md   | 17 ++++----
+ 7 files changed, 94 insertions(+), 45 deletions(-)
+
+diff --git a/README.md b/README.md
+index b46558c..40be443 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,7 @@ machine, not at the same time. Each timer replays that run's measured wall clock
+ On a Mac mini with an Apple M6 and 24 GB, an 864x480, 5-second clip with stereo audio takes **{{CLAIM_FOX_MEDIAN}} s
+ instead of {{CTRL_FOX_MEDIAN}} s** for the fox prompt and **{{CLAIM_SPEECH_MEDIAN}} s instead of
+ {{CTRL_SPEECH_MEDIAN}} s** for a speech prompt. Each figure is the median of {{CLAIM_FOX_N}} interleaved runs per
+-prompt. Peak memory falls from 8.5 GB to 6.1 GB.
++prompt. Peak memory falls from 7.9-8.5 GB to 6.1 GB.
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](docs/img/perf-walltime.svg)
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 6068d35..3641e21 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -16,7 +16,7 @@
+ 
+ 在一台 Apple M6、24GB 内存的 Mac mini 上，生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+ **{{CLAIM_FOX_MEDIAN}} s，而不是 {{CTRL_FOX_MEDIAN}} s**；语音提示词用时 **{{CLAIM_SPEECH_MEDIAN}} s，而不是
+-{{CTRL_SPEECH_MEDIAN}} s**。每个数字都是每个提示词 {{CLAIM_FOX_N}} 次交替运行的中位数。峰值内存从 8.5 GB 降到 6.1 GB。
++{{CTRL_SPEECH_MEDIAN}} s**。每个数字都是每个提示词 {{CLAIM_FOX_N}} 次交替运行的中位数。峰值内存从 7.9-8.5 GB 降到 6.1 GB。
+ 
+ ![耗时：原版、早期快速路径与快速路径](docs/img/perf-walltime.svg)
+ 
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 9c467f5..597b94e 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -16,7 +16,7 @@
+ 
+ 在搭載 Apple M6、24GB 記憶體的 Mac mini 上，一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+ **只要 {{CLAIM_FOX_MEDIAN}} s，原本需 {{CTRL_FOX_MEDIAN}} s**；語音提示詞 **只要 {{CLAIM_SPEECH_MEDIAN}} s，原本需
+-{{CTRL_SPEECH_MEDIAN}} s**。每個數字是每個提示詞 {{CLAIM_FOX_N}} 次交錯執行的中位數。峰值記憶體從 8.5 GB 降到
++{{CTRL_SPEECH_MEDIAN}} s**。每個數字是每個提示詞 {{CLAIM_FOX_N}} 次交錯執行的中位數。峰值記憶體從 7.9-8.5 GB 降到
+ 6.1 GB。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](docs/img/perf-walltime.svg)
+diff --git a/docs/data/m6-fast-path.json b/docs/data/m6-fast-path.json
+index 8aecd01..603a81a 100644
+--- a/docs/data/m6-fast-path.json
++++ b/docs/data/m6-fast-path.json
+@@ -38,19 +38,19 @@
+         ]
+       },
+       "stages_fox_s": {
+-        "text": 8.7,
+-        "adaln": 3.04,
++        "text": 8.72,
++        "adaln": 3.05,
+         "dit_draft": 0,
+         "dit_audio_extra": 0,
+-        "dit_refine": 327.39,
+-        "vae": 99.87,
++        "dit_refine": 324.68,
++        "vae": 99.98,
+         "audio_dec": 2.38,
+-        "wall": 445.65
++        "wall": 443.1
+       },
+       "note": "Earlier session, same flags. The claim compares the fast path with the stock runs interleaved with it (final.controls_s, peak 8.0-8.5 GB); the wall-clock chart draws the stock bar from those.",
+       "short": "Stock",
+       "sub": "Turbo-v4 LoRA, 4 steps",
+-      "stages_fox_note": "from the first interleaved control run"
++      "stages_fox_note": "from the median interleaved control run (run 2)"
+     },
+     {
+       "id": "earlier",
+@@ -89,51 +89,80 @@
+     {
+       "id": "final",
+       "label": "Fast path: + bit-identical switches, VAE W8A8, audio step",
+-      "status": "provisional",
++      "status": "final",
+       "nfe": 2,
+       "runs_s": {
+         "fox": [
+-          113.3
++          113.3,
++          113.24,
++          113.22
+         ],
+         "speech": [
+-          112.82
++          112.82,
++          113.02,
++          113.12
+         ]
+       },
+       "controls_s": {
+         "fox": [
+-          445.65
++          445.65,
++          443.1,
++          442.94
+         ],
+         "speech": [
+-          448.13
++          448.13,
++          443.13,
++          443.9
+         ]
+       },
+       "peak_gb": {
+         "fox": [
++          6.12,
++          6.12,
+           6.12
+         ],
+         "speech": [
++          6.12,
++          6.12,
+           6.12
+         ]
+       },
+       "stages_fox_s": {
+-        "text": 2.07,
++        "text": 2.06,
+         "adaln": 0.01,
+-        "dit_draft": 15.77,
+-        "dit_audio_extra": 4.89,
+-        "dit_refine": 57.24,
+-        "vae": 27.78,
++        "dit_draft": 15.85,
++        "dit_audio_extra": 4.91,
++        "dit_refine": 57.05,
++        "vae": 27.81,
+         "audio_dec": 2.52,
+-        "wall": 113.3
++        "wall": 113.24
+       },
+-      "note": "Claim round: control and fast path interleaved, 3 runs per prompt. Runs 2-3 pending.",
++      "note": "Claim round: stock control and fast path interleaved in one session, 3 runs each per prompt. Repeats of each arm gave md5-identical outputs.",
+       "short": "Fast path",
+       "sub": "+ switches, VAE W8A8, audio step",
+       "controls_peak_gb": {
+         "fox": [
+-          8.52
++          8.52,
++          8.08,
++          8.01
+         ],
+         "speech": [
+-          8.04
++          8.04,
++          7.93,
++          8.24
++        ]
++      },
++      "stages_fox_note": "from the median fox run (run 2)",
++      "per_pair_speedup": {
++        "fox": [
++          3.933,
++          3.913,
++          3.912
++        ],
++        "speech": [
++          3.972,
++          3.921,
++          3.924
+         ]
+       }
+     }
+@@ -253,5 +282,14 @@
+     "seed_spread_same_model": "fox sharpness 0.29x and flow motion 3.18x between seed 43 and seed 44 of the stock model",
+     "audio_step_video_psnr_db": 28.8,
+     "audio_step_video_note": "fox: fast path with vs without the extra audio step, same seed; the audio-only step also nudges the joint video latent"
++  },
++  "older_reference": {
++    "label": "stock 4-NFE text run in docs/apple-m6-24gb.md (older engine, seed 42)",
++    "wall_s": 480,
++    "speedup_vs_final_fox": 4.24
++  },
++  "cold_cache_cost_s": {
++    "adaln_disk_cache": 3.0,
++    "video_vae_param_cache": 3.5
+   }
+ }
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 0779af7..c1e616e 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -3,7 +3,7 @@
+ On an Apple M6 Mac mini with 24 GB, the fast path makes a 864x480, 5-second clip with stereo audio in
+ **{{CLAIM_FOX_MEDIAN}} s instead of {{CTRL_FOX_MEDIAN}} s ({{CLAIM_FOX_SPEEDUP}}x)** for the fox prompt and in
+ **{{CLAIM_SPEECH_MEDIAN}} s instead of {{CTRL_SPEECH_MEDIAN}} s ({{CLAIM_SPEECH_SPEEDUP}}x)** for a speech prompt.
+-Peak memory drops from 8.5 GB to 6.1 GB. Every switch is a command-line flag and is off by default, so the stock
++Peak memory drops from 7.9-8.5 GB to 6.1 GB. Every switch is a command-line flag and is off by default, so the stock
+ path is unchanged.
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](img/perf-walltime.svg)
+@@ -29,11 +29,13 @@ The fast path has three layers:
+ | Stock: Turbo-v4 LoRA, 4 NFE, INT8 DiT (earlier session) | 442.5 s | 443.2 s | 8.3 GB |
+ | Earlier fast path: pDMD 2 NFE + W8A8 + 448x256 draft + tight VAE tiles | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | Fast path: the row above + all switches + audio-only step | {{CLAIM_FOX_RUNS}} s | {{CLAIM_SPEECH_RUNS}} s | 6.1 GB |
+-| Stock runs interleaved with the fast path (claim control) | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 8.0-8.5 GB |
++| Stock runs interleaved with the fast path (claim control) | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 7.9-8.5 GB |
+ 
+ The claim compares the fast path with stock runs interleaved with it in the same session: n = {{CLAIM_FOX_N}} per
+-prompt, median shown in the summary. The other rows are single runs from earlier sessions on the same machine,
+-with the same engine flags.
++prompt, median shown in the summary. Per pair, the speedup ranged from 3.91x to 3.93x (fox) and 3.92x to 3.97x
++(speech). The other rows are single runs from earlier sessions on the same machine, with the same engine flags.
++Against the older 480 s stock 4-NFE run in [apple-m6-24gb.md](apple-m6-24gb.md) (earlier engine, seed 42) the fast
++path would be 4.24x; the same-session control above is the fairer comparison.
+ 
+ ## Where the time goes
+ 
+@@ -100,7 +102,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+   --output out/fox-fast.mp4
+ ```
+ 
+-The two cache directories are filled on the first run, which is about 3 s slower; the timings above are warm.
++The two cache directories are filled on the first run, which is about 6.5 s slower (about 3 s to build the AdaLN
++cache, about 3.5 s for the VAE parameter cache); the timings above are warm.
+ `--forward-profile-json FILE` writes the stage profile used for the charts.
+ 
+ ## The switches
+@@ -181,14 +184,16 @@ the speech prompt only.
+   around each profiled call, so absolute times include that overhead on both sides. The stage charts come from
+   these profiles.
+ - **Claim round:** stock and fast-path runs alternate in one session, {{CLAIM_FOX_N}} of each per prompt. The ratio
+-  is median(stock) / median(fast path).
++  is median(stock) / median(fast path). Repeats of each arm gave md5-identical outputs, so the spread between runs is
++  timing only.
+ 
+ ## Limits
+ 
+ - **One device, one seed for timing, two prompts.** The switch A/B is one run per switch. The claim is
+-  n = {{CLAIM_FOX_N}} per prompt. Other Macs, resolutions and durations will differ.
++  n = {{CLAIM_FOX_N}} per prompt. Quality was also checked at a second seed. Other Macs,
++  resolutions and durations will differ.
+ - **Warm caches.** The AdaLN and VAE parameter caches are warm in the fast-path timings. A cold first run is about
+-  3 s slower.
++  6.5 s slower: about 3 s for the AdaLN cache and 3.5 s for the VAE parameter cache.
+ - **Profiled timing.** Both sides ran with the profiler on. Unprofiled runs may be slightly faster or slower in
+   absolute terms.
+ - **Model scores at n = 1.** The audio scores come from one speech clip at one seed. The fox audio changes
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index 763a55b..dd4def8 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -3,7 +3,7 @@
+ 在一台 24GB 内存的 Apple M6 Mac mini 上，快速路径生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+ **{{CLAIM_FOX_MEDIAN}} s，而不是 {{CTRL_FOX_MEDIAN}} s（{{CLAIM_FOX_SPEEDUP}}x）**；语音提示词用时
+ **{{CLAIM_SPEECH_MEDIAN}} s，而不是 {{CTRL_SPEECH_MEDIAN}} s（{{CLAIM_SPEECH_SPEEDUP}}x）**。
+-峰值内存从 8.5 GB 降到 6.1 GB。每个开关都是命令行参数，默认关闭，所以原版路径保持不变。
++峰值内存从 7.9-8.5 GB 降到 6.1 GB。每个开关都是命令行参数，默认关闭，所以原版路径保持不变。
+ 
+ ![耗时：原版、早期快速路径与快速路径](img/perf-walltime.svg)
+ 
+@@ -26,10 +26,12 @@
+ | 原版：Turbo-v4 LoRA，4 NFE，INT8 DiT（较早的会话） | 442.5 s | 443.2 s | 8.3 GB |
+ | 早期快速路径：pDMD 2 NFE + W8A8 + 448x256 草稿 + 紧凑 VAE 分块 | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | 快速路径：上一行 + 全部开关 + 仅音频的一步 | {{CLAIM_FOX_RUNS}} s | {{CLAIM_SPEECH_RUNS}} s | 6.1 GB |
+-| 与快速路径交替运行的原版（对照组） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 8.0-8.5 GB |
++| 与快速路径交替运行的原版（对照组） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 7.9-8.5 GB |
+ 
+ 结论比较的是快速路径与同一会话中与之交替运行的原版：每个提示词 n = {{CLAIM_FOX_N}}，开头摘要给出的是中位数。
+-其他各行是同一台机器上较早会话的单次运行，引擎参数相同。
++逐对比较的倍数为 3.91x 到 3.93x（狐狸）和 3.92x 到 3.97x（语音）。
++其他各行是同一台机器上较早会话的单次运行，引擎参数相同。若对比 [apple-m6-24gb.md](apple-m6-24gb.md) 中较旧的
++480 s 原版 4-NFE 运行（较早的引擎、种子 42），快速路径是 4.24x；上面同一会话的对照才是更公平的比较。
+ 
+ ## 时间花在哪里
+ 
+@@ -95,7 +97,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+   --output out/fox-fast.mp4
+ ```
+ 
+-两个缓存目录在第一次运行时写入，这次运行约慢 3 秒；上面的耗时都是缓存命中后的结果。
++两个缓存目录在第一次运行时写入，这次运行约慢 6.5 秒（构建 AdaLN 缓存约 3 秒，VAE 参数缓存约 3.5 秒）；
++上面的耗时都是缓存命中后的结果。
+ `--forward-profile-json FILE` 会写出图表所用的阶段剖析数据。
+ 
+ ## 各个开关
+@@ -166,13 +169,13 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+ - **剖析：** 每次运行（对照组与候选一样）都开启了 `--forward-profile-json`。它会在每个被剖析的调用前后同步 GPU，
+   所以两边的绝对时间都包含这部分开销。阶段图表来自这些剖析数据。
+ - **结论轮次：** 原版与快速路径在同一会话中交替运行，每个提示词各 {{CLAIM_FOX_N}} 次。比值为
+-  median(原版) / median(快速路径)。
++  median(原版) / median(快速路径)。每组重复运行的输出 md5 都相同，所以各次之间的差异只来自计时。
+ 
+ ## 局限
+ 
+ - **一台设备、计时只用一个种子、两个提示词。** 开关 A/B 每个开关只运行一次。结论为每个提示词
+-  n = {{CLAIM_FOX_N}}。其他 Mac、分辨率和时长的结果会不同。
+-- **缓存命中。** 快速路径的计时中，AdaLN 缓存和 VAE 参数缓存都已命中。冷启动的第一次运行约慢 3 秒。
++  n = {{CLAIM_FOX_N}}。质量也在第二个种子上检查过。其他 Mac、分辨率和时长的结果会不同。
++- **缓存命中。** 快速路径的计时中，AdaLN 缓存和 VAE 参数缓存都已命中。冷启动的第一次运行约慢 6.5 秒：AdaLN 缓存约 3 秒，VAE 参数缓存约 3.5 秒。
+ - **带剖析的计时。** 两边都开启了剖析器。不开剖析时，绝对时间可能略快或略慢。
+ - **n = 1 的模型评分。** 音频评分来自一个种子下的一段语音。加入音频步后，狐狸的音频特征会改变。pDMD 与 Turbo-v4
+   是不同的蒸馏，所以视频不仅细节不同，构图也不同。
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index cdbe73e..ba6d2a7 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -3,7 +3,7 @@
+ 在 24GB 記憶體的 Apple M6 Mac mini 上，快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+ **只要 {{CLAIM_FOX_MEDIAN}} s，原本需 {{CTRL_FOX_MEDIAN}} s（{{CLAIM_FOX_SPEEDUP}}x）**；語音提示詞
+ **只要 {{CLAIM_SPEECH_MEDIAN}} s，原本需 {{CTRL_SPEECH_MEDIAN}} s（{{CLAIM_SPEECH_SPEEDUP}}x）**。
+-峰值記憶體從 8.5 GB 降到 6.1 GB。每個開關都是命令列參數，預設關閉，所以原本的路徑完全不變。
++峰值記憶體從 7.9-8.5 GB 降到 6.1 GB。每個開關都是命令列參數，預設關閉，所以原本的路徑完全不變。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](img/perf-walltime.svg)
+ 
+@@ -26,10 +26,12 @@
+ | 原始設定：Turbo-v4 LoRA、4 NFE、INT8 DiT（較早的工作階段） | 442.5 s | 443.2 s | 8.3 GB |
+ | 先前的快速路徑：pDMD 2 NFE + W8A8 + 448x256 草稿 + 緊湊 VAE 分塊 | 144.3 s | 144.8 s | 8.2-8.4 GB |
+ | 快速路徑：上一列 + 全部開關 + 純音訊去噪步 | {{CLAIM_FOX_RUNS}} s | {{CLAIM_SPEECH_RUNS}} s | 6.1 GB |
+-| 與快速路徑交錯執行的原始設定（對照組） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 8.0-8.5 GB |
++| 與快速路徑交錯執行的原始設定（對照組） | {{CTRL_FOX_RUNS}} s | {{CTRL_SPEECH_RUNS}} s | 7.9-8.5 GB |
+ 
+ 加速倍數比較的是快速路徑與在同一工作階段中交錯執行的原始設定：每個提示詞 n = {{CLAIM_FOX_N}}，摘要中列出中位數。
+-其餘各列是同一台機器上先前工作階段的單次執行，引擎參數相同。
++逐對比較的倍數為 3.91x 到 3.93x（狐狸）與 3.92x 到 3.97x（語音）。
++其餘各列是同一台機器上先前工作階段的單次執行，引擎參數相同。若對比 [apple-m6-24gb.md](apple-m6-24gb.md) 中較舊的
++480 s 原始 4-NFE 執行（較早的引擎、seed 42），快速路徑是 4.24x；上面同一工作階段的對照組才是較公平的比較。
+ 
+ ## 時間花在哪裡
+ 
+@@ -95,7 +97,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+   --output out/fox-fast.mp4
+ ```
+ 
+-兩個快取資料夾在第一次執行時建立，那次約慢 3 秒；上面的耗時都是快取已暖的結果。
++兩個快取資料夾在第一次執行時建立，那次約慢 6.5 秒（建立 AdaLN 快取約 3 秒，VAE 參數快取約 3.5 秒）；
++上面的耗時都是快取已暖的結果。
+ `--forward-profile-json FILE` 會寫出圖表所用的階段剖析資料。
+ 
+ ## 開關
+@@ -167,13 +170,13 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+ - **剖析：** 每次執行（對照組與候選組都一樣）都開啟 `--forward-profile-json`。它在每個被剖析的呼叫前後同步 GPU，
+   所以兩邊的絕對時間都包含這項開銷。階段圖表來自這些剖析資料。
+ - **加速倍數量測：** 原始設定與快速路徑在同一工作階段中交錯執行，每個提示詞各 {{CLAIM_FOX_N}} 次。倍數為
+-  median(原始設定) / median(快速路徑)。
++  median(原始設定) / median(快速路徑)。每組重複執行的輸出 md5 都相同，所以各次之間的差異只來自計時。
+ 
+ ## 限制
+ 
+ - **一台裝置、計時只用一個 seed、兩個提示詞。** 逐一開關的 A/B 每個開關只執行一次。加速倍數為每個提示詞
+-  n = {{CLAIM_FOX_N}}。其他 Mac、解析度與長度的結果會不同。
+-- **快取已暖。** 快速路徑的耗時中，AdaLN 與 VAE 參數快取都已暖。冷啟動的第一次執行約慢 3 秒。
++  n = {{CLAIM_FOX_N}}。品質也在第二個 seed 上檢查過。其他 Mac、解析度與長度的結果會不同。
++- **快取已暖。** 快速路徑的耗時中，AdaLN 與 VAE 參數快取都已暖。冷啟動的第一次執行約慢 6.5 秒：AdaLN 快取約 3 秒，VAE 參數快取約 3.5 秒。
+ - **開啟剖析的計時。** 兩邊都開著剖析器執行。不開剖析時，絕對時間可能略快或略慢。
+ - **模型評分只有 n = 1。** 音訊評分來自一個 seed 的一段語音影片。狐狸的音訊會因純音訊去噪步而改變特性。pDMD 是
+   與 Turbo-v4 不同的蒸餾模型，所以影片的差異在構圖，而不只是細節。
