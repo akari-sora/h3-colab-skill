@@ -98,13 +98,13 @@ MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_
 # Fast path for the preview profile (measured 2026-12-20 on the M6 24 GB, 864x480 5 s, interleaved n=3: 113 s vs
 # 443 s for the 4-NFE preview, 3.91-3.93x; about 104 s with --video-vae-w8a8 fused and --dit-cache-mb 6144). The
 # two-step pDMD LoRA, the first forward on a 448x256 draft, W8A8 projections, one audio-only extra forward, and the
-# bit-identical speed switches. Only for text jobs on the 480P canvases it was measured on, up to 5.5 s; anything
-# else (keyframes, references, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
+# bit-identical speed switches. Only for what was measured: text jobs at 864x480 (16:9 480P), 124 frames (5 s);
+# anything else (keyframes, references, portrait, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
 # W8A8 store is missing (setup does not fetch them yet), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_W8A8 = "H3-W8A8-hadamard"
-FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
-FAST_MAX_S = 5.5
+FAST_DRAFT = {(864, 480): "448x256"}
+FAST_FRAMES = 124
 FAST_EST_S = 115.0
 FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
 CACHE = HOME / "cache"
@@ -581,7 +581,7 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
     if (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and mode == "text" and task == "T2VA"
-            and (width, height) in FAST_DRAFT and seconds <= FAST_MAX_S and fast_path_ready()):
+            and (width, height) in FAST_DRAFT and frames == FAST_FRAMES and fast_path_ready()):
         plan.update(fast_path=True, steps=3, estimate_s=FAST_EST_S)
     if refs is not None:
         extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
@@ -1020,6 +1020,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
            "peak_memory_gb": peak_memory_gb(log), "weights": REF_WEIGHTS if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else WEIGHTS,
            "path": "fast" if plan.get("fast_path") else "standard",
+           "audio_only_forwards": 1 if plan.get("fast_path") else 0,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]

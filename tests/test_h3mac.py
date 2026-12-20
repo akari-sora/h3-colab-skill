@@ -542,6 +542,8 @@ class FastPath(unittest.TestCase):
             self.assertTrue(cmd[cmd.index("--turbo-lora") + 1].endswith(h3mac.FAST_LORA))
             q = h3mac.plan_job(dict(job, seconds=10), "preview", rng=random.Random(1))
             self.assertFalse(q.get("fast_path"))  # longer than measured: stays on the 4-NFE preview
+            self.assertFalse(h3mac.plan_job(dict(job, seconds=5.4), "preview", rng=random.Random(1)).get("fast_path"))
+            self.assertFalse(h3mac.plan_job(dict(job, aspect="9:16"), "preview", rng=random.Random(1)).get("fast_path"))
             r = h3mac.plan_job(job, "quality", rng=random.Random(1))
             self.assertFalse(r.get("fast_path"))
             h3mac.fast_path_ready = lambda: False
