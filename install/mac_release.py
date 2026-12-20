@@ -50,8 +50,12 @@ def engine(checkout):
     shutil.rmtree(patches, ignore_errors=True)
     patches.mkdir(parents=True)
     git(checkout, "format-patch", "--quiet", "--no-signature", "--zero-commit", "-o", str(patches), f"{pin['base']}..{head}")
+    # media files (doc pictures, example clips) are binary: format-patch only records "Binary files differ" and
+    # `patch` cannot rebuild them, and the engine never reads them, so the manifest leaves them out
+    media = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".wav", ".mp3")
     files = [(rel, git(checkout, "show", f"{head}:{rel}", binary=True))
-             for rel in git(checkout, "ls-tree", "-r", "--name-only", head).splitlines()]
+             for rel in git(checkout, "ls-tree", "-r", "--name-only", head).splitlines()
+             if not rel.lower().endswith(media)]
     (MAC / "engine-manifest.sha256").write_text(manifest_lines(files), encoding="utf-8")
     pin["fork_commit"] = head
     (MAC / "engine.json").write_text(json.dumps(pin, indent=1) + "\n", encoding="utf-8")
