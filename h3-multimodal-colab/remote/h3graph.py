@@ -505,7 +505,7 @@ def level_curve(wav, hop_s=0.01):
     return out
 
 
-def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_lead=None):
+def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_lead=None, max_click=None):
     """End of the silence after the lead-in, from a level curve (dB per hop).
 
     The lead is the first stretch of sound lasting >= min_lead s that starts min_start–1.2 s in (a click or breath
@@ -513,7 +513,8 @@ def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_l
     >= 0.08 s. The cut is 40 ms before the line resumes, which must be by max_resume s. With max_lead, a first sound
     longer than that is a phrase, not the lead (it was eaten): no cut; and a sound of >= min_lead that is already there
     in the first min_start s is the line itself starting at once (no cut). The defaults are the Colab graph's; another
-    model stack times the lead differently and passes its own (scripts/h3mac.py).
+    model stack times the lead differently and passes its own (scripts/h3mac.py). With max_click, a sound of at most
+    that long followed by >= 0.25 s of quiet does not end the pause after the lead (a click, not the line resuming).
     None when there is no such pattern (the lead was eaten, or ran into the line): listen to the head."""
     if len(db) < 20:
         return None
@@ -545,8 +546,14 @@ def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_l
         if is_on and (e0 - s0) * hop_s >= min_lead and s0 * hop_s >= min_start:   # a sound already there at 0.00 s is an onset artifact
             if max_lead is not None and (e0 - s0) * hop_s > max_lead:
                 return None                            # a phrase, not the lead: the lead was eaten
-            for ps, pe, p_on in runs[n + 1:]:          # the first real pause after the lead
+            for k, (ps, pe, p_on) in enumerate(runs[n + 1:], n + 1):    # the first real pause after the lead
                 if not p_on and (pe - ps) * hop_s >= 0.08 and pe < len(on):
+                    # a click of <= max_click s, then >= 0.25 s of quiet: the pause goes on (measured 2026-12-21: a
+                    # 30 ms click 0.44 s after the 嗯 and 0.63 s before the line; 1 voice line of 63 has one)
+                    while (max_click is not None and k + 2 < len(runs) and (runs[k + 1][1] - runs[k + 1][0]) * hop_s <= max_click
+                           and (runs[k + 2][1] - runs[k + 2][0]) * hop_s >= 0.25 and runs[k + 2][1] < len(on)):
+                        k += 2
+                        pe = runs[k][1]
                     return max(0.0, pe * hop_s - 0.04) if pe * hop_s <= max_resume else None
                 if p_on and (pe - ps) * hop_s >= 0.5:  # ran into a long phrase without a pause: lead glued on
                     return None

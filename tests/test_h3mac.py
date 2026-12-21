@@ -400,6 +400,16 @@ class TTS(unittest.TestCase):
         self.assertAlmostEqual(h3mac.G.lead_cut(early, **h3mac.TTS_LEAD_CUT), 1.03, places=6)
         click = [q] * 9 + [l] * 17 + [q] + [l] + [q] * 81 + [l] * 41 + [q] * 2 + [l] * 120 + [q] * 50  # 10 ms click
         self.assertAlmostEqual(h3mac.G.lead_cut(click, **h3mac.TTS_LEAD_CUT), 1.05, places=6)
+        # a 30 ms click inside the pause after the lead (the regression line: 嗯 0.50-0.88 s, click 1.32 s, line
+        # 1.98 s) does not end the pause; a 40 ms sound does, and so does a click with < 0.25 s of quiet after it
+        mid = [q] * 50 + [l] * 38 + [q] * 44 + [l] * 3 + [q] * 63 + [l] * 150 + [q] * 50
+        self.assertAlmostEqual(h3mac.G.lead_cut(mid, **h3mac.TTS_LEAD_CUT), 1.94, places=6)
+        no_rule = {k: v for k, v in h3mac.TTS_LEAD_CUT.items() if k != "max_click"}
+        self.assertAlmostEqual(h3mac.G.lead_cut(mid, **no_rule), 1.28, places=6)
+        word = [q] * 50 + [l] * 38 + [q] * 44 + [l] * 4 + [q] * 63 + [l] * 150 + [q] * 50
+        self.assertAlmostEqual(h3mac.G.lead_cut(word, **h3mac.TTS_LEAD_CUT), 1.28, places=6)
+        close = [q] * 50 + [l] * 38 + [q] * 44 + [l] * 3 + [q] * 20 + [l] * 150 + [q] * 50
+        self.assertAlmostEqual(h3mac.G.lead_cut(close, **h3mac.TTS_LEAD_CUT), 1.28, places=6)
 
 
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")

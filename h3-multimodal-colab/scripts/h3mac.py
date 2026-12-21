@@ -175,7 +175,7 @@ EXTEND_AUDIO_FRAMES = int(G.EXTEND["audio_context_length"])
 # over 0.5 s is taken as an eaten lead: no cut (without max_lead those would have lost their first phrase).
 TTS_SIZE = (32, 32)
 TTS_STEPS = 5                      # 4 NFE: what the Ref2V turbo LoRA is made for
-TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lead": 0.5}
+TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lead": 0.5, "max_click": 0.03}
 # Voice lines run a 4-bit build of the Ref2VA DiT, made here by setup from the BF16 one (the engine's
 # scripts/build_stream_quant.py: attention / FFN at 4 bits, group 64, AdaLN at 8; every file checked against
 # mac/ref2va-4bit.sha256): 32x32 forwards are short, so reading the BF16 weights (35 GB per forward) was the whole
