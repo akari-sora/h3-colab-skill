@@ -49,10 +49,13 @@ def engine(checkout):
     patches = MAC / "engine-patches"
     shutil.rmtree(patches, ignore_errors=True)
     patches.mkdir(parents=True)
-    git(checkout, "format-patch", "--quiet", "--no-signature", "--zero-commit", "-o", str(patches), f"{pin['base']}..{head}")
-    # media files (doc pictures, example clips) are binary: format-patch only records "Binary files differ" and
-    # `patch` cannot rebuild them, and the engine never reads them, so the manifest leaves them out
+    # media files (doc pictures, example clips) are binary: `patch` cannot rebuild them from a git binary hunk and the
+    # engine never reads them, so the patches and the manifest both leave them out (a commit that only touched media
+    # yields no patch at all)
     media = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".wav", ".mp3")
+    no_media = [f":(exclude,glob,icase)**/*{suffix}" for suffix in media]
+    git(checkout, "format-patch", "--quiet", "--no-signature", "--zero-commit", "-o", str(patches), f"{pin['base']}..{head}",
+        "--", ".", *no_media)
     files = [(rel, git(checkout, "show", f"{head}:{rel}", binary=True))
              for rel in git(checkout, "ls-tree", "-r", "--name-only", head).splitlines()
              if not rel.lower().endswith(media)]
