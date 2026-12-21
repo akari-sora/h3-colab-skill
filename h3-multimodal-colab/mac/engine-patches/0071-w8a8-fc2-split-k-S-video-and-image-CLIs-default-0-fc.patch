@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:13:41 +0800
-Subject: [PATCH 71/80] --w8a8-fc2-split-k S (video and image CLIs, default 0):
+Subject: [PATCH 71/81] --w8a8-fc2-split-k S (video and image CLIs, default 0):
  fc2 as S K-slices plus one exact reduction, same bits
 
 Apple M6, fc2 GEMM alone: 15,476 rows 129.6 ms -> 80.7 ms (S=2, tile 128/64/4/2), 4,133 rows 34.0 -> 22.1 ms. The

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:19:36 +0800
+Subject: [PATCH 81/81] tests/test_worker.py: each test starts from the plain
+ FakePipe.from_pretrained and puts it back
+
+Worker replaces from_pretrained on the pipeline class with a wrapper that caches its pipe. The fixture reset
+FakePipe.built but left that wrapper in place, so with the tests reversed the next Worker wrapped the earlier one,
+got its cached pipe, and FakePipe.built stayed 0. The fixture now sets the plain method through monkeypatch, which
+restores it after each test. Test only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/test_worker.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/tests/test_worker.py b/tests/test_worker.py
+index 8adab06..5460c42 100644
+--- a/tests/test_worker.py
++++ b/tests/test_worker.py
+@@ -105,11 +105,18 @@ class FakePipe:
+         return pipeline_module.GenerationResult(video=None, audio=audio, sample_rate=32000)
+ 
+ 
++_PLAIN_FROM_PRETRAINED = FakePipe.__dict__["from_pretrained"]
++
++
+ @pytest.fixture
+ def fake(monkeypatch):
+     import minimax_h3_mlx.media as media
+ 
+     FakePipe.built = 0
++    # Worker replaces from_pretrained on the pipeline class with a wrapper that caches its pipe. Start each test from
++    # the plain method and put it back afterwards (monkeypatch), or the next test's Worker wraps this test's wrapper
++    # and gets its cached pipe (in reversed order FakePipe.built stayed 0)
++    monkeypatch.setattr(FakePipe, "from_pretrained", _PLAIN_FROM_PRETRAINED)
+     monkeypatch.setattr(pipeline_module, "MiniMaxH3Pipeline", FakePipe)
+     saved = {}
+     monkeypatch.setattr(media, "save_wav", lambda path, audio, rate: saved.__setitem__(str(path), float(audio[0, 0])))

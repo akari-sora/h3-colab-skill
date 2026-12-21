@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 02:50:48 +0800
-Subject: [PATCH 04/80] Fix the keyframe vision-row merge: mx.where cannot
+Subject: [PATCH 04/81] Fix the keyframe vision-row merge: mx.where cannot
  broadcast it
 
 MiniMaxH3TextEncoder.encode put the vision tower's rows into the prompt
