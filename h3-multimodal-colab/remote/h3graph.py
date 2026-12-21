@@ -529,7 +529,19 @@ def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_l
         if s0 * hop_s > 1.2:
             break
         if max_lead is not None and is_on and s0 * hop_s < min_start and (e0 - s0) * hop_s >= min_lead:
-            return None                                # speech from the first frames: the line, not a lead, starts here
+            # sound from the first frames: a lead only if it is lead-sized and a clear pause follows it (measured
+            # 2026-12-21: 0.17-0.20 s of 嗯 from 0.08 s, then 0.8 s of silence); words running on are the line
+            gap = None
+            for ps, pe, p_on in runs[n + 1:]:              # a click of <= 30 ms inside the first 0.1 s is not speech
+                if (ps - e0) * hop_s > 0.1 or (p_on and (pe - ps) * hop_s > 0.03):
+                    break
+                if not p_on and (pe - ps) * hop_s >= 0.25:
+                    gap = (ps, pe)
+                    break
+            if ((e0 - s0) * hop_s <= max_lead and gap is not None and gap[1] < len(on)
+                    and gap[1] * hop_s <= max_resume):
+                return max(0.0, gap[1] * hop_s - 0.04)
+            return None
         if is_on and (e0 - s0) * hop_s >= min_lead and s0 * hop_s >= min_start:   # a sound already there at 0.00 s is an onset artifact
             if max_lead is not None and (e0 - s0) * hop_s > max_lead:
                 return None                            # a phrase, not the lead: the lead was eaten

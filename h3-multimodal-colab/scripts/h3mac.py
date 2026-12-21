@@ -195,6 +195,7 @@ DRIVE_FAST_VAE = ["--video-vae-fast-qk-norm", "--video-vae-rope-cache", "--video
 # VAE decode, peak 48 GB; the largest case at that size (15 s with a picture, 45,268 rows) 330 s, peak 57.1 GB, no swap.
 # Only measured up to 480P: larger canvases stay streamed
 DRIVE_RESIDENT = {"min_total_gb": 128, "resident_gb": 40, "memory_limit_gb": 64, "max_pixels": 480 * 864}
+TTS_SPARE_WARN = 1.25  # an explicit tts seconds above 1.25x the text's own need gets a warning (spare time -> garble)
 TTS_EST_S = {True: 15.5, False: 40.0}  # 4-bit / BF16, M6 24 GB, 5 s line, warm (measured 15.45 / 39.6 s)
 OPENCC = "opencc"                  # imported by the engine's own Python (engine dependency opencc-python-reimplemented)
 # drive_audio: the recording is locked into the clip's audio (--drive-audio: clean, never denoised) and also given as
@@ -634,6 +635,11 @@ def plan_tts(job, base, profile, rng=None, batch_ids=()):
         plan["warnings"].append("沒有 OpenCC：台詞照原文送出（繁體比較容易讀錯字）")
     if job.get("model_set") or job.get("intensity", "off") != "off":
         plan["warnings"].append("model_set／intensity 對配音沒有作用")
+    need = G.tts_seconds(chars, None, lead)
+    if job.get("seconds") and chars and seconds > need * TTS_SPARE_WARN:
+        # measured 2026-12-21: a 47-character line needing 11.6 s, given 15 s: invented speech in 5 of 6 clips
+        plan["warnings"].append(f"seconds {seconds:g} 比台詞需要的 {need:g} 秒多很多：模型容易自己補上聽不懂的話，"
+                                "建議不要寫 seconds（讓它依台詞長度算）")
     return plan
 
 
@@ -748,25 +754,33 @@ def image_merged_ready():
             _merged_ok[key] = False
     return _merged_ok[key]
 IMAGE_SIGMAS = 8  # DiT forwards: the checkpoint's own 8-step grid
-# Wall clock, measured 2026-12-21, 8 forwards, warm. Seconds per forward = a + b*r + c*r^2 (r = packed rows / 1000),
-# fitted on the 24 GB M6 (blocks streamed): 1,061 rows 5.41 s, 4,135 rows 12.76 s, 7,262 rows 22.39 s -> totals 48.8 /
-# 112.8 / 193.7 s (the fit gives 48 / 112 / 194). A Mac that keeps every block loaded (M5 Ultra, 256 GB, merged store)
-# has its own fit: 1,061 / 4,133 / 7,262 / 9,193 / 14,267 rows took 0.52 / 1.56 / 3.09 / 4.23 / 8.09 s per forward.
-# Fixed part: text encoder, loads and the decode (grows with the canvas), plus per edit picture its VAE encode and
-# vision tower.
-IMAGE_STEP_FIT = (3.36, 1.814, 0.111)
+# Wall clock, measured 2026-12-21, 8 forwards, warm. Seconds per forward = a + b*r + c*r^2 (r = packed rows / 1000).
+# The 24 GB M6 (blocks streamed) with the engine's prefetch overlapping the reads (the engine's prefetch-overlap fix): 1,061 rows 2.91 s
+# (n=4, totals 27.4-27.5 s), 4,135 rows 8.84 s (n=3, totals 79.6-80.4 s) measured; 16,993 rows 59.4 s inferred (66.9 s
+# measured before that fix, x0.93 as at 2K, less the 2.86 s read stall per forward). Before the fix: 4.94 / 11.91 s at
+# 1,061 / 4,135 rows. A Mac that keeps every block loaded (M5 Ultra, 256 GB, merged store) has its own fit: 1,061 /
+# 4,133 / 7,262 / 9,193 / 14,267 rows took 0.52 / 1.56 / 3.09 / 4.23 / 8.09 s per forward. Fixed part: text encoder,
+# loads and the decode (grows with the canvas), plus per edit picture its VAE encode and vision tower.
+IMAGE_STEP_FIT = (1.422, 1.2737, 0.1258)
 IMAGE_STEP_FIT_RESIDENT = (0.255, 0.2257, 0.02267)
-# (base s, s per canvas megapixel, s per edit-picture megapixel: its VAE encode + vision tower). M6: 2K single edit
-# (9,193 rows) 281.7 s, 30.18 s per forward (fit 29.4), encode 25.9 s for 4.2 MP; eight 1 MP pictures (16,993 rows)
-# 66.9 s per forward (fit 66.2), encode 42.5 s + text 11.6 s. M5 Ultra resident: 2K T2I 16.6 s, 2.7K 30.8 s, 2K single
+# the M6 with 10 GB of blocks kept loaded (up to IMAGE_STREAM_RESIDENT_ROWS): 1,061 rows 2.49 s per forward (total
+# 24.0 s, n=1); the streamed fit, 0.425 s lower
+IMAGE_STEP_FIT_STREAM_RESIDENT = (0.997, 1.2737, 0.1258)
+# (base s, s per canvas megapixel, s per edit-picture megapixel: its VAE encode + vision tower). M6 before the prefetch fix: 2K
+# single edit (9,193 rows) 281.7 s, 30.18 s per forward, encode 25.9 s for 4.2 MP; eight 1 MP pictures (16,993 rows)
+# 66.9 s per forward, encode 42.5 s + text 11.6 s. M5 Ultra resident: 2K T2I 16.6 s, 2.7K 30.8 s, 2K single
 # edit 46.0-47.9 s, 2K two-picture edit 84.7 s.
 IMAGE_FIXED = {"m6": (3.0, 1.6, 6.5), "resident": (1.2, 0.65, 2.0)}
-IMAGE_MAX_ROWS = 40000  # the 24 GB Mac's row budget (REF_VIDEO_MAX_ROWS, the largest sequence measured here)
+# Row budget, measured on the 24 GB M6 (16 GB MLX limit): peak 9.6 GB at 9,193 rows, 11.7 GB at 16,993, 14.4 GB at
+# 29,395 (2.7K canvas + 8 pictures, the largest job the planner can make with 1 MP references; 144 s per forward).
+# About 0.22 GB per 1,000 rows, so 32,000 rows is about 15 GB (inferred); 40,000 would pass the MLX limit.
+IMAGE_MAX_ROWS = 32000
 IMAGE_VISION_PIXELS = 1_000_000
 # Pictures 2..N (the references; picture 1 is the one edited and keeps the canvas area) enter the VAE at up to 1 MP,
-# the size the vision tower already sees them at (engine --extra-ref-max-pixels). M5 Ultra, 2K two-picture edit:
-# 84.7 s -> 59.3 s (14,267 -> 11,195 rows), the hat, face and scarf identical to the eye at 1:1. The Colab graph uses
-# the canvas area for every picture.
+# the size the vision tower already sees them at (engine --extra-ref-max-pixels). Eye-checked at 1:1 in three 2K edits:
+# a hat (M5 Ultra 84.7 -> 59.3 s), a person seated into a scene (85.3 -> 59.4 s) and a background swap where picture 2
+# fills the whole frame (M6 467.6 -> 336.9 s): same identity, same detail. A four-picture edit (M6, 496 s, 10.2 GB)
+# placed all four. The Colab graph uses the canvas area for every picture.
 IMAGE_EXTRA_REF_PIXELS = 1_048_576
 # bit-identical speed switches of the engine (the fast path's), the W8A8 block prefetch and the DiT buffer cache, and
 # the W8A8 image decoder with 16 tiles per batch (2K latent on the M5 Ultra, n=3: 2.94 s vs 9.85 s, 54.2 dB vs the
@@ -799,14 +813,26 @@ def image_sdpa_heads(rows, chip=None):
 # of being read again for each block of each step; on the 24 GB Mac they stream one at a time under a 16 GB MLX limit.
 IMAGE_RESIDENT_MIN_GB = 96
 IMAGE_RESIDENT_LIMIT_GB = 120
+# Where the blocks stream (24 GB M6, 16 GB MLX limit), engine --dit-resident-gb 10 keeps the first 10 GB of streamed
+# blocks loaded after their first forward; output md5-equal to off. With the prefetch overlapping the reads (the engine's
+# prefetch fix) it only pays while a block's work is shorter than its ~55 ms read: M6 1,061 rows 2.91 -> 2.49 s per forward
+# (27.4 -> 24.0 s, peak 8.1 -> 12.5 GB). Larger pictures hide the read behind their work (inferred from the block
+# times: about 45 ms at 1,061 rows, 180 ms at 4,135), so they keep streaming. The engine's --w8a8-tile 128/64/4/2 is
+# not used: with the prefetch fix it was slower at 2K (8.84 -> 9.6 s per forward) and equal at 1K.
+IMAGE_STREAM_RESIDENT_GB = "10"
+IMAGE_STREAM_RESIDENT_ROWS = 1600
+IMAGE_STREAM_RESIDENT_MIN_GB = 24
 
 
-def image_memory_flags(total_gb=None):
+def image_memory_flags(total_gb=None, rows=0):
     total_gb = total_memory_gb() if total_gb is None else total_gb
     if total_gb and total_gb >= IMAGE_RESIDENT_MIN_GB:
         return ["--stream-block-group-size", "50", "--memory-limit-gb",
                 str(min(IMAGE_RESIDENT_LIMIT_GB, int(total_gb * 0.5))), "--block-async-eval"]
-    return ["--memory-limit-gb", "16"]
+    flags = ["--memory-limit-gb", "16"]
+    if total_gb and total_gb >= IMAGE_STREAM_RESIDENT_MIN_GB and rows <= IMAGE_STREAM_RESIDENT_ROWS:
+        flags += ["--dit-resident-gb", IMAGE_STREAM_RESIDENT_GB]
+    return flags
 
 
 def image_engine_ready():
@@ -815,7 +841,8 @@ def image_engine_ready():
 
 
 def image_ready():
-    """The P-Image-OSS files (every text-encoder shard its index names), the converted LoRA and the W8A8 store."""
+    """The P-Image-OSS files (every text-encoder shard its index names) and one DiT route: the merged W8A8 store when
+    it verifies, else the converted LoRA with the FL2VA W8A8 store. The merged route needs no LoRA files at all."""
     if not image_engine_ready():
         return False
     for folder, _, _, _, need in IMAGE_ASSETS:
@@ -823,8 +850,9 @@ def image_ready():
             return False
     index = IMAGE_DIR / "text_encoder" / "model.safetensors.index.json"
     shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
-    return (all((index.parent / s).is_file() for s in shards) and IMAGE_LORA.is_file()
-            and (MODELS / FAST_W8A8).is_dir())
+    if not all((index.parent / s).is_file() for s in shards):
+        return False
+    return image_merged_ready() or (IMAGE_LORA.is_file() and (MODELS / FAST_W8A8).is_dir())
 
 
 def size_within_area(width, height, pixels):
@@ -845,10 +873,15 @@ def image_rows(prompt, ref_sizes, width, height):
     return rows
 
 
-def image_estimate_s(rows, steps=IMAGE_SIGMAS, pixels=2048 * 2048, picture_pixels=0, resident=None):
-    """Wall clock from the measured fit (see IMAGE_STEP_FIT); resident = every block loaded (a Mac with 96 GB+)."""
-    resident = "--block-async-eval" in image_memory_flags() if resident is None else resident
-    a, b, c = IMAGE_STEP_FIT_RESIDENT if resident else IMAGE_STEP_FIT
+def image_estimate_s(rows, steps=IMAGE_SIGMAS, pixels=2048 * 2048, picture_pixels=0, resident=None,
+                     stream_resident=None):
+    """Wall clock from the measured fit (see IMAGE_STEP_FIT); resident = every block loaded (a Mac with 96 GB+),
+    stream_resident = blocks streamed with 10 GB of them kept loaded (the 24 GB Mac, small jobs)."""
+    flags = image_memory_flags(rows=rows) if resident is None or stream_resident is None else []
+    resident = "--block-async-eval" in flags if resident is None else resident
+    stream_resident = "--dit-resident-gb" in flags if stream_resident is None else stream_resident
+    a, b, c = (IMAGE_STEP_FIT_RESIDENT if resident else
+               IMAGE_STEP_FIT_STREAM_RESIDENT if stream_resident else IMAGE_STEP_FIT)
     r = rows / 1000
     per_step = a + b * r + c * r * r
     base, per_mp, per_picture_mp = IMAGE_FIXED["resident" if resident else "m6"]
@@ -890,8 +923,8 @@ def plan_image(job, base, rng=None, batch_ids=()):
     width, height = g["width"], g["height"]
     rows = image_rows(g["final_prompt"], [(i["width"], i["height"]) for i in g["refs"]], width, height)
     if rows > IMAGE_MAX_ROWS:
-        return {"skip": f"這張圖約 {rows:,} 列（畫布 {width}×{height}、{len(g['refs'])} 張參考圖），超過這台 24 GB Mac "
-                        f"的上限 {IMAGE_MAX_ROWS:,} 列：size 改小（例如 1.3K）或少放幾張參考圖再試，或改用 Colab。"}
+        return {"skip": f"這張圖約 {rows:,} 列（畫布 {width}×{height}、{len(g['refs'])} 張參考圖），超過 Mac 版量過的"
+                        f"上限 {IMAGE_MAX_ROWS:,} 列：size 改小（例如 1.3K）或少放幾張參考圖再試，或改用 Colab。"}
     warnings = []
     if ignored:
         warnings.append("inputs 裡不是圖片的素材沒有用到（生圖只吃圖片）：" + "、".join(ignored))
@@ -907,13 +940,9 @@ def plan_image(job, base, rng=None, batch_ids=()):
                                    for n, i in enumerate(g["refs"]))))}
 
 
-def image_engine_cmd(plan, output, report, prompt_file):
-    """The image engine command line: the same DiT, W8A8 store and bit-identical speed switches as the fast path."""
-    cmd = [str(PY), str(ENGINE / "scripts" / "generate_image.py"),
-           "--prompt-file", str(prompt_file),
-           "--width", str(plan["width"]), "--height", str(plan["height"]), "--seed", str(plan["seed"]),
-           "--out", str(output), "--json", str(report),
-           "--p-image", str(IMAGE_DIR),
+def image_shared_flags(rows):
+    """Engine flags every picture of a run shares (weights, caches, speed switches); rows = the largest picture."""
+    cmd = ["--p-image", str(IMAGE_DIR),
            "--checkpoint", str(MODELS / "MiniMax-H3" / "FL2VA"),
            "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
            *(["--w8a8-weights", str(IMAGE_MERGED)] if image_merged_ready()
@@ -922,11 +951,133 @@ def image_engine_cmd(plan, output, report, prompt_file):
            "--max-rows", str(IMAGE_MAX_ROWS),
            "--adaln-disk-cache", str(CACHE / "adaln"), "--video-vae-param-cache", str(CACHE / "vae-param"),
            "--image-vae-cache", str(CACHE / "image-vae")]
-    cmd += image_memory_flags() + IMAGE_SPEED + ["--sdpa-serial-heads", image_sdpa_heads(plan["rows"]),
-                                                 "--extra-ref-max-pixels", str(IMAGE_EXTRA_REF_PIXELS)]
+    return cmd + image_memory_flags(rows=rows) + IMAGE_SPEED + ["--sdpa-serial-heads", image_sdpa_heads(rows),
+                                                       "--extra-ref-max-pixels", str(IMAGE_EXTRA_REF_PIXELS)]
+
+
+def image_engine_cmd(plan, output, report, prompt_file):
+    """The image engine command line: the same DiT, W8A8 store and bit-identical speed switches as the fast path."""
+    cmd = [str(PY), str(ENGINE / "scripts" / "generate_image.py"),
+           "--prompt-file", str(prompt_file),
+           "--width", str(plan["width"]), "--height", str(plan["height"]), "--seed", str(plan["seed"]),
+           "--out", str(output), "--json", str(report)]
+    cmd += image_shared_flags(plan["rows"])
     for path in plan["images"]:
         cmd += ["--image", str(Path(path).resolve())]
     return cmd
+
+
+# Consecutive picture jobs of a batch run in one engine process (engine --batch): the text encoder, the DiT and the
+# decoder load once, stage by stage, so only one is resident at a time (the single-picture peak). Each picture
+# reseeds before its own draws: its PNG is byte-identical to a run of that job alone (M5 Ultra, 1K/2K/2K edit/2K,
+# two batches). Four pictures: 91.2 s as separate runs, 80.8 s as one batch; a 1K picture inside a batch 3.7 s.
+IMAGE_BATCH_MAX = 8
+
+
+def image_batch_engine_cmd(plans, batch_file):
+    return [str(PY), str(ENGINE / "scripts" / "generate_image.py"), "--batch", str(batch_file)] + image_shared_flags(
+        max(p["rows"] for p in plans))
+
+
+def image_result(plan, started, seconds_used, log):
+    return {"type": "image", "started": started, "seconds_used": seconds_used, "seed": plan["seed"],
+            "final_prompt": plan["prompt"][:4000], "task": plan["task"], "width": plan["width"],
+            "height": plan["height"], "size": plan["size"], "pictures": len(plan["images"]), "rows": plan["rows"],
+            "steps": IMAGE_SIGMAS, "peak_memory_gb": peak_memory_gb(log),
+            "weights": IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS,
+            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
+
+
+def finish_image(jid, plan, res, tmp, report, out_dir):
+    """A picture the engine wrote: size-checked, its stage timings attached, copied into out/<id>.png."""
+    size = image_size(tmp)
+    if size != (plan["width"], plan["height"]):
+        return dict(res, status="error", error=f"圖片大小 {size} 和計畫的 {plan['width']}×{plan['height']} 不一樣")
+    try:
+        res["timings"] = json.loads(report.read_text(encoding="utf-8")).get("seconds")
+    except (OSError, ValueError):
+        pass
+    dst = out_dir / f"{jid}.png"
+    shutil.copy(tmp, dst)
+    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
+    if plan["warnings"]:
+        res["warning"] = "；".join(plan["warnings"])
+    return res
+
+
+def run_image_batch(jobs, plans, work, out_dir, t_batch, lock_fd=None, on_done=None):
+    """Several pictures in one engine process (--batch). Each one is finished as soon as its PNG and report exist;
+    on_done(job_id, result) is called right then. Returns {job_id: result}."""
+    first = jobs[0]["id"]
+    log, batch_file = work / f"{first}.batch.log", work / f"{first}.batch.json"
+    items, files = [], {}
+    for j in jobs:
+        jid, plan = j["id"], plans[j["id"]]
+        tmp, report, prompt_file = work / f"{jid}.png", work / f"{jid}.image.json", work / f"{jid}.prompt.txt"
+        prompt_file.write_text(plan["prompt"], encoding="utf-8")
+        tmp.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+        items.append({"prompt_file": str(prompt_file), "width": plan["width"], "height": plan["height"],
+                      "seed": plan["seed"], "images": [str(Path(x).resolve()) for x in plan["images"]],
+                      "out": str(tmp), "json": str(report)})
+        files[jid] = (tmp, report)
+    batch_file.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    cmd = ["/usr/bin/time", "-l"] + image_batch_engine_cmd([plans[j["id"]] for j in jobs], batch_file)
+    (work / f"{first}.batch.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
+    results, t0 = {}, time.time()
+    mark = t0
+
+    def collect():
+        nonlocal mark
+        for j in jobs:
+            jid = j["id"]
+            tmp, report = files[jid]
+            if jid not in results and report.is_file() and tmp.is_file():
+                now = time.time()
+                res = image_result(plans[jid], mark, round(now - mark, 1), log)
+                res["batch"] = {"with": [x["id"] for x in jobs], "process_seconds": None}
+                results[jid] = finish_image(jid, plans[jid], res, tmp, report, out_dir)
+                mark = now
+                if on_done:
+                    on_done(jid, results[jid])
+
+    with open(log, "w", encoding="utf-8") as lf:
+        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                pass_fds=(lock_fd,) if lock_fd is not None else (), start_new_session=True,
+                                env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    collect()
+                    current = next((j["id"] for j in jobs if j["id"] not in results), first)
+                    say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{current}（"
+                        f"{last_status(log, skip_time=True) or '載入中'}）")
+        except BaseException:
+            for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+                try:
+                    os.killpg(proc.pid, sig)
+                    proc.wait(wait)
+                    break
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    continue
+            raise
+    collect()
+    peak, total = peak_memory_gb(log), round(time.time() - t0, 1)
+    tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
+    for j in jobs:
+        jid = j["id"]
+        if jid in results:
+            results[jid]["peak_memory_gb"] = peak
+            results[jid]["batch"]["process_seconds"] = total
+        else:
+            results[jid] = dict(image_result(plans[jid], mark, 0.0, log), status="error",
+                                 error=f"引擎結束碼 {proc.returncode}（同一批的 {len(jobs)} 張一起跑）：{tail}")
+            if on_done:
+                on_done(jid, results[jid])
+    return results
 
 
 def run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
@@ -944,9 +1095,12 @@ def run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                                 pass_fds=(lock_fd,) if lock_fd is not None else (), start_new_session=True,
                                 env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
         try:
-            while proc.poll() is None:
-                time.sleep(10)
-                say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
+            while True:  # wake when the engine exits (a picture takes seconds), report every 10 s meanwhile
+                try:
+                    proc.wait(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log, skip_time=True) or '載入中'}）")
         except BaseException:
             for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
                 try:
@@ -956,28 +1110,11 @@ def run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                 except (ProcessLookupError, subprocess.TimeoutExpired):
                     continue
             raise
-    res = {"type": "image", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
-           "final_prompt": plan["prompt"][:4000], "task": plan["task"], "width": plan["width"],
-           "height": plan["height"], "size": plan["size"], "pictures": len(plan["images"]), "rows": plan["rows"],
-           "steps": IMAGE_SIGMAS, "peak_memory_gb": peak_memory_gb(log),
-           "weights": IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS,
-           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
+    res = image_result(plan, t0, round(time.time() - t0, 1), log)
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
         return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
-    size = image_size(tmp)
-    if size != (plan["width"], plan["height"]):
-        return dict(res, status="error", error=f"圖片大小 {size} 和計畫的 {plan['width']}×{plan['height']} 不一樣")
-    try:
-        res["timings"] = json.loads(report.read_text(encoding="utf-8")).get("seconds")
-    except (OSError, ValueError):
-        pass
-    dst = out_dir / f"{jid}.png"
-    shutil.copy(tmp, dst)
-    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
-    if plan["warnings"]:
-        res["warning"] = "；".join(plan["warnings"])
-    return res
+    return finish_image(jid, plan, res, tmp, report, out_dir)
 
 
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
@@ -1165,8 +1302,15 @@ def engine_cmd(plan, output, profile_json):
                 "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144"]
         return cmd
     if plan.get("kind") == "tts":
-        cmd[cmd.index("--transformer") + 1] = str(TTS_Q4 if plan.get("q4") else REF_TRANSFORMER)
-        if plan.get("q4"):
+        import h3mac_audio as A
+        me = sys.modules[__name__]
+        if A.ref_w8a8_on(me) and A.big_mac(me):  # W8A8 projections on the BF16 DiT, all blocks kept
+            cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
+            cmd[cmd.index("--memory-limit-gb") + 1] = f"{A.REF_W8A8_RESIDENT['memory_limit_gb']:g}"
+            cmd += A.w8a8_args(me) + ["--dit-resident-gb", f"{A.REF_W8A8_RESIDENT['resident_gb']:g}"]
+        else:
+            cmd[cmd.index("--transformer") + 1] = str(TTS_Q4 if plan.get("q4") else REF_TRANSFORMER)
+        if plan.get("q4") and "--w8a8-weights" not in cmd:
             cmd += ["--dit-resident-gb", str(TTS_Q4_RESIDENT_GB)]
         cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
         cmd.remove("--require-muxed-mp4")
@@ -1198,13 +1342,19 @@ def engine_cmd(plan, output, profile_json):
             # picture; then the fast path's video VAE decode (PSNR 44.5 dB against the exact decode): 397 s
             cmd += DRIVE_SAME_OUTPUT + DRIVE_FAST_VAE + ["--adaln-disk-cache", str(CACHE / "adaln"),
                                                          "--video-vae-param-cache", str(CACHE / "vae-param")]
+            import h3mac_audio as A
+            w8 = A.ref_w8a8_on(sys.modules[__name__])
             if ((total_memory_gb() or 0) >= DRIVE_RESIDENT["min_total_gb"]  # keep the BF16 blocks after their first forward
                     and plan["width"] * plan["height"] <= DRIVE_RESIDENT["max_pixels"]):
-                cmd[cmd.index("--memory-limit-gb") + 1] = f"{DRIVE_RESIDENT['memory_limit_gb']:g}"
-                cmd += ["--dit-resident-gb", f"{DRIVE_RESIDENT['resident_gb']:g}"]
+                res = A.REF_W8A8_RESIDENT if w8 else DRIVE_RESIDENT
+                cmd[cmd.index("--memory-limit-gb") + 1] = f"{res['memory_limit_gb']:g}"
+                cmd += ["--dit-resident-gb", f"{res['resident_gb']:g}"]
         if plan.get("tail"):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
+        import h3mac_audio as A
+        if A.ref_w8a8_on(sys.modules[__name__]):  # H3MAC_REF_W8A8=1 and the store is there (off by default)
+            cmd += A.w8a8_args(sys.modules[__name__])
         return cmd
     if plan.get("images"):
         # the vision tower lives in the BF16 text encoder (the 4-bit build drops it)
@@ -1339,7 +1489,8 @@ def check(args=None, quiet=False):
     probe_cc = subprocess.run([str(PY), "-I", "-c", "import opencc"], capture_output=True) if PY.is_file() else None
     if probe_cc is not None and probe_cc.returncode != 0:
         out.append("⚠️ 引擎的 Python 沒有 OpenCC：配音的中文台詞不會先轉簡體（跑 setup）")
-    out.append("✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了" if image_ready() else
+    out.append(("✅ 生圖（P-Image-OSS：合併好的 W8A8 store＋文字編碼器＋圖片 VAE）也裝好了" if image_merged_ready() else
+                "✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了") if image_ready() else
                "⚠️ 裝好的引擎還沒有生圖：image 工作會跳過（換成含生圖的引擎版本後再跑 setup）" if not image_engine_ready()
                else "⚠️ 沒有生圖的權重：image 工作會跳過（setup 會下載約 17 GB）")
     ff = ffmpeg_exe()
@@ -1492,12 +1643,15 @@ def setup(args):
             "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
     say(f"⑥ 配音用的 4-bit Ref2VA → {TTS_Q4}")
     build_tts_q4()
+    import h3mac_audio
+    say(f"⑦ Ref2VA 的 W8A8 區塊（ref／extend／鎖音用）→ {h3mac_audio.ref_w8a8_dir(sys.modules[__name__])}")
+    h3mac_audio.build_ref_w8a8(sys.modules[__name__])
     if not image_engine_ready():
-        say("⑦ 生圖：這版引擎還沒有生圖路徑，略過（skill 釘住含生圖的引擎後再跑一次 setup）")
+        say("⑧ 生圖：這版引擎還沒有生圖路徑，略過（skill 釘住含生圖的引擎後再跑一次 setup）")
         say("✅ setup 完成")
         check()
         return
-    say(f"⑦ 生圖：P-Image-OSS 文字編碼器、圖片 VAE（約 15 GB）與 LoRA → {MODELS}")
+    say(f"⑧ 生圖：P-Image-OSS 文字編碼器、圖片 VAE（約 15 GB）與 LoRA → {MODELS}")
     for asset in IMAGE_ASSETS:
         for attempt in (1, 2):
             try:
@@ -1507,7 +1661,9 @@ def setup(args):
                 if attempt == 2:
                     sys.exit(f"❌ {asset[1]} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
                 say("   下載中斷，再試一次")
-    if IMAGE_LORA.is_file() and sha256_file(IMAGE_LORA) == IMAGE_LORA_SHA256:
+    if image_merged_ready():
+        say(f"   合併好的 W8A8 store（{IMAGE_MERGED.name}）核對過了：不用 LoRA")
+    elif IMAGE_LORA.is_file() and sha256_file(IMAGE_LORA) == IMAGE_LORA_SHA256:
         say("   P-Image-OSS LoRA 已經轉好了")
     else:
         src_dir = MODELS / "P-Image-OSS-Comfy"
@@ -1547,8 +1703,9 @@ def build_tts_q4():
 
 
 # ---------------------------------------------------------------- run
-def last_status(log):
-    """The newest engine progress line worth showing (steps, stages)."""
+def last_status(log, skip_time=False):
+    """The newest engine progress line worth showing (steps, stages). skip_time: pass over the /usr/bin/time -l
+    counters printed after the engine exits (the image runner; the video runner keeps its old output)."""
     try:
         with open(log, "rb") as f:
             f.seek(max(0, f.seek(0, 2) - 8192))
@@ -1559,9 +1716,15 @@ def last_status(log):
         line = line.strip()
         if re.match(r"step \d+/\d+", line):
             return line
+        if skip_time and (re.match(r"^\d+(\.\d+)?\s+real\b", line) or re.match(r"^\d+\s+[a-z][a-z ]*$", line)):
+            continue
         if line and not line.startswith(("[transformers]", "Fetching")):
             return line[:80]
     return ""
+
+
+def fmt_estimate(seconds):
+    return f"{seconds:.0f} 秒" if seconds < 120 else f"{seconds / 60:.0f} 分鐘"
 
 
 def peak_memory_gb(log):
@@ -1790,9 +1953,33 @@ def run(args):
         results_path.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
 
     t_batch = time.time()
+    import h3mac_audio  # two or more voice lines in a row share one engine process
+    tts_worker = h3mac_audio.TTSWorker(sys.modules[__name__])
+    handled = set()
+
+    def announce(k, plan):
+        say(f"▶ {k['id']}：圖 {plan['task']}、{plan['width']}x{plan['height']}、{len(plan['images'])} 張參考圖、"
+            f"{plan['rows']:,} 列、{IMAGE_SIGMAS} 次 DiT、seed {plan['seed']}，估計 {fmt_estimate(plan['estimate_s'])}")
+
+    def record(kid, r):
+        res[kid] = r
+        save()
+        RUN_STATE["pending"].discard(kid)
+        if r["status"] != "done":
+            RUN_STATE["failed"].add(kid)
+        if r["status"] == "done":
+            say(f"✅ {kid} → out/{r['file']}（{r['seconds_used']} 秒，記憶體峰值 {r.get('peak_memory_gb')} GB）")
+            if r.get("warning"):
+                say(f"   ⚠️ {r['warning']}")
+        else:
+            say(f"❌ {kid}：{r['error'][-600:]}")
+            say(f"   完整紀錄：{work / (kid + '.log')}")
+
     try:
-        for j in m["jobs"]:
+        for idx, j in enumerate(m["jobs"]):
             jid, plan = j["id"], plans[j["id"]]
+            if jid in handled:
+                continue
             if plan.get("deferred"):  # its files come from an earlier job of this batch: plan it now
                 plan = plan_job(j, args.profile, base=base, batch_ids=ids)
                 if plan.pop("deferred", None):
@@ -1809,34 +1996,54 @@ def run(args):
                 RUN_STATE["failed"].add(jid)
                 continue
             if j["type"] == "image":
-                say(f"▶ {jid}：圖 {plan['task']}、{plan['width']}x{plan['height']}、{len(plan['images'])} 張參考圖、"
-                    f"{plan['rows']:,} 列、{IMAGE_SIGMAS} 次 DiT、seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
+                group = [j]
+                for k in m["jobs"][idx + 1:]:
+                    pk = plans[k["id"]]
+                    if (len(group) >= IMAGE_BATCH_MAX or k["type"] != "image" or pk.get("deferred")
+                            or "skip" in pk):
+                        break
+                    group.append(k)
+                if len(group) > 1:  # pictures ready to run together: one engine process (see IMAGE_BATCH_MAX)
+                    for k in group:
+                        announce(k, plans[k["id"]])
+                        res[k["id"]] = {"type": "image", "status": "running"}
+                    save()
+                    handled.update(k["id"] for k in group)
+                    try:
+                        tts_worker.close()  # the pictures need the memory a kept voice-line worker holds
+                        run_image_batch(group, plans, work, out_dir, t_batch, lock.fileno(), on_done=record)
+                    except BaseException as e:
+                        for k in group:
+                            if res[k["id"]].get("status") == "running":
+                                res[k["id"]] = {"type": "image", "status": "error",
+                                                "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一張沒有完成"}
+                        raise
+                    if m.get("stop_on_error") and any(res[k["id"]]["status"] != "done" for k in group):
+                        break
+                    continue
+                announce(j, plan)
             else:
                 say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
                     f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
             res[jid] = {"type": j["type"], "status": "running"}
             save()
             try:
-                runner = run_image_job if j["type"] == "image" else run_job
-                res[jid] = runner(j, plan, work, out_dir, t_batch, lock.fileno())
+                if j["type"] == "image":
+                    tts_worker.close()  # the image job needs the memory a kept voice-line worker holds
+                    res[jid] = run_image_job(j, plan, work, out_dir, t_batch, lock.fileno())
+                elif h3mac_audio.wants_worker(sys.modules[__name__], m["jobs"], j, plans, tts_worker):
+                    res[jid] = tts_worker.run(j, plan, work, out_dir, t_batch, lock.fileno())
+                else:
+                    tts_worker.close()
+                    res[jid] = run_job(j, plan, work, out_dir, t_batch, lock.fileno())
             except BaseException as e:
                 res[jid] = {"type": j["type"], "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
                 raise
-            save()
-            r = res[jid]
-            RUN_STATE["pending"].discard(jid)
-            if r["status"] != "done":
-                RUN_STATE["failed"].add(jid)
-            if r["status"] == "done":
-                say(f"✅ {jid} → out/{r['file']}（{r['seconds_used']} 秒，記憶體峰值 {r.get('peak_memory_gb')} GB）")
-                if r.get("warning"):
-                    say(f"   ⚠️ {r['warning']}")
-            else:
-                say(f"❌ {jid}：{r['error'][-600:]}")
-                say(f"   完整紀錄：{work / (jid + '.log')}")
-                if m.get("stop_on_error"):
-                    break
+            record(jid, res[jid])
+            if res[jid]["status"] != "done" and m.get("stop_on_error"):
+                break
     finally:
+        tts_worker.close()
         caffeinate.terminate()
         caffeinate.wait()
         save()
@@ -1904,6 +2111,7 @@ def main():
     sub.add_parser("check")
     sub.add_parser("caps")
     sub.add_parser("setup")
+    sub.add_parser("warm-cache", help="build the AdaLN cache entries of every tts / drive_audio job shape")
     r = sub.add_parser("run")
     r.add_argument("manifest")
     r.add_argument("--confirmed", action="store_true")
@@ -1915,6 +2123,9 @@ def main():
     if args.cmd == "caps":
         print(json.dumps(capabilities(), ensure_ascii=False, indent=1))
         return
+    if args.cmd == "warm-cache":
+        import h3mac_audio
+        sys.exit(h3mac_audio.warm_cache(sys.modules[__name__]))
     try:
         {"setup": setup, "run": run}[args.cmd](args)
     except KeyboardInterrupt as e:  # Ctrl-C, SIGTERM, SIGHUP: the engine is already stopped, results.json written

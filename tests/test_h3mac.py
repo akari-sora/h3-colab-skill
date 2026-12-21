@@ -337,6 +337,15 @@ class TTS(unittest.TestCase):
             with self.subTest(voices):
                 self.assertIn(why, h3mac.plan_job(self.job(voices=voices), "preview", base=self.dir)["skip"])
 
+    def test_seconds_far_above_the_lines_need_warns_of_invented_speech(self):
+        need = h3mac.plan_job(self.job(), "preview", base=self.dir)["seconds"]           # 5.1 s for 17 characters
+        self.assertFalse(any("seconds" in w for w in h3mac.plan_job(self.job(), "preview", base=self.dir)["warnings"]))
+        ok = h3mac.plan_job(self.job(seconds=round(need * 1.2, 2)), "preview", base=self.dir)
+        self.assertFalse(any("seconds" in w for w in ok["warnings"]))
+        long = h3mac.plan_job(self.job(seconds=15), "preview", base=self.dir)
+        self.assertEqual(long["seconds"], 15.0)                                             # still honoured
+        self.assertTrue(any("seconds 15" in w and "不要寫 seconds" in w for w in long["warnings"]))
+
     def test_without_opencc_the_line_goes_as_written_with_a_warning(self):
         h3mac.tw2s_batch = lambda texts: None
         p = h3mac.plan_job(self.job(), "preview", base=self.dir)
@@ -386,6 +395,11 @@ class TTS(unittest.TestCase):
         at_once = [q] * 5 + [l] * 34 + [q] * 4 + [l] * 30 + [q] * 10 + [l] * 120 + [q] * 50
         self.assertIsNone(h3mac.G.lead_cut(at_once, **h3mac.TTS_LEAD_CUT))
         self.assertIsNotNone(h3mac.G.lead_cut([q] * 50 + [l] * 15 + [q] * 130 + [l] * 200, **h3mac.TTS_LEAD_CUT))
+        # an early lead (a 0.17 s 嗯 from 0.09 s, then 0.8 s of silence) is still the lead: cut before the line
+        early = [q] * 9 + [l] * 17 + [q] * 81 + [l] * 41 + [q] * 2 + [l] * 120 + [q] * 50
+        self.assertAlmostEqual(h3mac.G.lead_cut(early, **h3mac.TTS_LEAD_CUT), 1.03, places=6)
+        click = [q] * 9 + [l] * 17 + [q] + [l] + [q] * 81 + [l] * 41 + [q] * 2 + [l] * 120 + [q] * 50  # 10 ms click
+        self.assertAlmostEqual(h3mac.G.lead_cut(click, **h3mac.TTS_LEAD_CUT), 1.05, places=6)
 
 
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
@@ -953,6 +967,14 @@ class Picture(unittest.TestCase):
             self.assertEqual(cmd[cmd.index(flag) + 1], str(value))
         self.assertNotIn(p["prompt"], cmd)  # the prompt goes through a file, never argv
 
+    def test_progress_ignores_the_time_counters_and_short_estimates_are_seconds(self):
+        log = self.dir / "e.log"
+        log.write_text("  step 8/8  1.5s\nwrote x.png\n        30.10 real         6.87 user\n"
+                       "         28812873768  peak memory footprint\n", encoding="utf-8")
+        self.assertEqual(h3mac.last_status(log, skip_time=True), "wrote x.png")
+        self.assertEqual(h3mac.fmt_estimate(17.4), "17 秒")
+        self.assertEqual(h3mac.fmt_estimate(272), "5 分鐘")
+
     def test_references_after_picture_1_are_counted_at_1_mp(self):
         p = h3mac.plan_job(self.job(inputs=["big.png", "big.png"], prompt="Put @圖片2 into @圖片1."), "preview",
                            base=self.dir)
@@ -974,6 +996,31 @@ class Picture(unittest.TestCase):
         p = h3mac.plan_job(self.job(size="1K"), "preview", base=self.dir)
         cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
         self.assertEqual(cmd[cmd.index("--sdpa-serial-heads") + 1], "0")
+
+    def test_the_merged_route_needs_no_lora_files(self):
+        h3mac.image_ready = self._ready[0]
+        saved = {k: getattr(h3mac, k) for k in ("MODELS", "IMAGE_DIR", "IMAGE_LORA", "image_engine_ready",
+                                                "image_merged_ready")}
+        models = self.dir / "models"
+        te = models / "P-Image-OSS" / "text_encoder"
+        for folder, _, _, _, need in h3mac.IMAGE_ASSETS:
+            for f in need:
+                (models / folder / f).parent.mkdir(parents=True, exist_ok=True)
+                (models / folder / f).write_text("{}")
+        (te / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-1.safetensors"}}))
+        (te / "model-1.safetensors").write_text("x")
+        try:
+            h3mac.MODELS, h3mac.IMAGE_DIR = models, models / "P-Image-OSS"
+            h3mac.IMAGE_LORA = models / "P-Image-OSS-LoRA-PEFT" / "p-image-oss-lora-peft.safetensors"  # absent
+            h3mac.image_engine_ready = lambda: True
+            h3mac.image_merged_ready = lambda: True
+            self.assertTrue(h3mac.image_ready())
+            h3mac.image_merged_ready = lambda: False  # no merged store and no LoRA: not ready
+            self.assertFalse(h3mac.image_ready())
+        finally:
+            for k, v in saved.items():
+                setattr(h3mac, k, v)
+            h3mac.image_ready = lambda: True
 
     def test_a_verified_merged_store_replaces_the_run_time_lora(self):
         p = h3mac.plan_job(self.job(size="1K"), "preview", base=self.dir)
@@ -1001,18 +1048,29 @@ class Picture(unittest.TestCase):
             h3mac._merged_ok.clear()
 
     def test_estimate_follows_the_measured_ladder(self):
-        for rows, px, measured in ((1061, 1024 ** 2, 48.8), (4135, 2048 ** 2, 112.8), (7262, 2720 ** 2, 193.7)):
-            self.assertAlmostEqual(h3mac.image_estimate_s(rows, pixels=px, resident=False), measured, delta=3.0)
+        streamed = dict(resident=False, stream_resident=False)
+        # M6, blocks streamed, engine with the prefetch fix (2026-12-21): 1K 27.4 s, 2K 79.8 s
+        for rows, px, measured in ((1061, 1024 ** 2, 27.4), (4135, 2048 ** 2, 79.8)):
+            self.assertAlmostEqual(h3mac.image_estimate_s(rows, pixels=px, **streamed), measured, delta=2.0)
+        self.assertAlmostEqual(h3mac.image_estimate_s(1061, pixels=1024 ** 2, resident=False, stream_resident=True),
+                               24.0, delta=1.5)
         self.assertAlmostEqual(h3mac.image_estimate_s(4133, pixels=2048 ** 2, resident=True), 16.6, delta=1.5)
         self.assertAlmostEqual(h3mac.image_estimate_s(14267, pixels=2048 ** 2, picture_pixels=2 * 2048 ** 2,
                                                       resident=True), 84.7, delta=5)
-        self.assertAlmostEqual(h3mac.image_estimate_s(9193, pixels=2048 ** 2, picture_pixels=2048 ** 2,
-                                                      resident=False), 281.7, delta=10)
-        self.assertGreater(h3mac.image_estimate_s(9300, pixels=2048 ** 2, picture_pixels=2048 ** 2, resident=False),
-                           h3mac.image_estimate_s(4135, pixels=2048 ** 2, resident=False))
+        self.assertGreater(h3mac.image_estimate_s(9300, pixels=2048 ** 2, picture_pixels=2048 ** 2, **streamed),
+                           h3mac.image_estimate_s(4135, pixels=2048 ** 2, **streamed))
+        # never above the times measured before the prefetch fix (2K edit 281.7 s, 2.7K 193.7 s)
+        self.assertLess(h3mac.image_estimate_s(9193, pixels=2048 ** 2, picture_pixels=2048 ** 2, **streamed), 281.7)
+        self.assertLess(h3mac.image_estimate_s(7262, pixels=2720 ** 2, **streamed), 193.7)
 
     def test_blocks_stay_loaded_only_on_a_mac_with_the_memory(self):
-        self.assertEqual(h3mac.image_memory_flags(24), ["--memory-limit-gb", "16"])
+        small = h3mac.image_memory_flags(24, rows=1061)
+        self.assertEqual(small[:2], ["--memory-limit-gb", "16"])
+        self.assertNotIn("--w8a8-tile", small)
+        self.assertEqual(small[small.index("--dit-resident-gb") + 1], "10")
+        self.assertNotIn("--dit-resident-gb", h3mac.image_memory_flags(24, rows=4135))  # the read hides behind the work
+        self.assertNotIn("--dit-resident-gb", h3mac.image_memory_flags(16, rows=1061))
+        self.assertNotIn("--stream-block-group-size", small)
         big = h3mac.image_memory_flags(256)
         self.assertEqual(big[big.index("--stream-block-group-size") + 1], "50")
         self.assertEqual(big[big.index("--memory-limit-gb") + 1], "120")
@@ -1153,6 +1211,89 @@ class Picture(unittest.TestCase):
         self.assertEqual(res["edit01"]["status"], "done")
         self.assertEqual(h3mac.image_size(seen["edit01"]["images"][0]), (300, 600))  # the new picture
 
+    FAKE_ENGINE = r"""
+import json, struct, sys, zlib
+from pathlib import Path
+def png(path, w, h):
+    raw = b"".join(b"\x00" + b"\x80\x40\x20" * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+args = sys.argv[1:]
+Path(Path(__file__).parent / "argv.json").write_text(json.dumps(args))
+items = json.loads(Path(args[args.index("--batch") + 1]).read_text())
+fail_after = int((Path(__file__).parent / "fail_after").read_text()) if (Path(__file__).parent / "fail_after").exists() else 99
+for n, it in enumerate(items):
+    if n >= fail_after:
+        print("boom"); sys.exit(3)
+    print(f"  step 8/8  0.1s", flush=True)
+    png(it["out"], it["width"], it["height"])
+    Path(it["json"]).write_text(json.dumps({"seconds": {"total": 1.5}}))
+    print(f"wrote {it['out']}", flush=True)
+"""
+
+    def fake_engine(self, fail_after=None):
+        engine = self.dir / "engine"
+        (engine / "scripts").mkdir(parents=True, exist_ok=True)
+        (engine / "scripts" / "generate_image.py").write_text(self.FAKE_ENGINE, encoding="utf-8")
+        if fail_after is not None:
+            (engine / "scripts" / "fail_after").write_text(str(fail_after))
+        return engine
+
+    def run_with_fake_engine(self, jobs, fail_after=None):
+        engine = self.fake_engine(fail_after)
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+        saved = (h3mac.ENGINE, h3mac.PY, h3mac.check, h3mac.run_image_job)
+        single = []
+        h3mac.ENGINE, h3mac.PY, h3mac.check = engine, Path(sys.executable), (lambda *a, **k: True)
+        def one(j, plan, work, out_dir, *a, **k):
+            single.append(j["id"])
+            shutil.copy(self.dir / "hat.png", out_dir / f"{j['id']}.png")
+            return {"type": "image", "status": "done", "file": f"{j['id']}.png", "seconds_used": 1.0}
+
+        h3mac.run_image_job = one
+        try:
+            h3mac.run(type("A", (), {"manifest": str(self.dir / "manifest.json"), "force": False, "confirmed": True,
+                                     "profile": "preview"})())
+        finally:
+            h3mac.ENGINE, h3mac.PY, h3mac.check, h3mac.run_image_job = saved
+        res = json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8"))
+        return res, single, engine
+
+    def test_consecutive_pictures_run_in_one_engine_process(self):
+        jobs = [self.job(size="1K"), self.job(id="img02", size="1K", seed=6),
+                self.job(id="edit01", size="1K", inputs=["cat.png"], prompt="Make @圖片1 a watercolor.")]
+        res, single, engine = self.run_with_fake_engine(jobs)
+        self.assertEqual(single, [])  # no picture went through the one-picture runner
+        self.assertEqual([res[k]["status"] for k in ("img01", "img02", "edit01")], ["done"] * 3)
+        for k in ("img01", "img02", "edit01"):
+            self.assertEqual(h3mac.image_size(self.dir / "out" / f"{k}.png"), (1024, 1024 if k != "edit01" else 768))
+            self.assertEqual(res[k]["batch"]["with"], ["img01", "img02", "edit01"])
+            self.assertEqual(res[k]["timings"], {"total": 1.5})
+        argv = json.loads((engine / "scripts" / "argv.json").read_text())
+        self.assertIn("--batch", argv)
+        self.assertNotIn("--prompt-file", argv)  # prompts go through the batch file, never argv
+        items = json.loads(Path(argv[argv.index("--batch") + 1]).read_text())
+        self.assertEqual([i["seed"] for i in items], [5, 6, 5])
+        self.assertEqual(len(items[2]["images"]), 1)
+
+    def test_a_failing_batch_keeps_the_pictures_already_made(self):
+        jobs = [self.job(size="1K"), self.job(id="img02", size="1K", seed=6)]
+        res, _, _ = self.run_with_fake_engine(jobs, fail_after=1)
+        self.assertEqual(res["img01"]["status"], "done")
+        self.assertEqual(res["img02"]["status"], "error")
+        self.assertIn("引擎結束碼 3", res["img02"]["error"])
+        self.assertIn("img02", h3mac.RUN_STATE["failed"] | {"img02"})
+
+    def test_a_picture_waiting_on_another_is_not_batched_with_it(self):
+        jobs = [self.job(size="1K"), self.job(id="edit01", size="1K", inputs=["@img01"], prompt="Make it night."),
+                self.job(id="img02", size="1K", seed=6)]
+        res, single, engine = self.run_with_fake_engine(jobs)
+        self.assertEqual(single, ["img01"])  # alone: edit01 waits for it
+        self.assertEqual([res[k]["status"] for k in ("img01", "edit01", "img02")], ["done"] * 3)
+        self.assertEqual(res["edit01"]["batch"]["with"], ["edit01", "img02"])  # planned once img01 existed
+
     def test_an_image_batch_runs_the_image_engine_and_records_the_picture(self):
         (self.dir / "manifest.json").write_text(json.dumps({"jobs": [self.job()]}), encoding="utf-8")
         calls = []
@@ -1177,3 +1318,175 @@ class Picture(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FAKE_WORKER = r'''
+import json, os, sys, wave
+# stands in for engine scripts/generate_worker.py: one request per line, a 3 s WAV at --output, a log, a reply
+for n, line in enumerate(sys.stdin, 1):
+    req = json.loads(line)
+    a = req["argv"]
+    out, seed = a[a.index("--output") + 1], int(a[a.index("--seed") + 1])
+    with open(req["log"], "w") as log:
+        log.write(f"pid {os.getpid()} request {n} refs {[a[i + 1] for i, x in enumerate(a) if x == '--ref-audio']}\n")
+        log.write("  step 4/4  0.1s  eta 0.0 min\n")
+        if seed == 666:
+            sys.exit(3)                      # the worker dies in the middle of this line
+        with wave.open(out, "wb") as w:
+            w.setnchannels(2), w.setsampwidth(2), w.setframerate(32000)
+            frames = bytearray()
+            for i in range(32000 * 3):
+                v = 8000 if (i // 40) % 2 and i > 16000 else 0   # 0.5 s quiet, then a 400 Hz square
+                frames += int(v).to_bytes(2, "little", signed=True) * 2
+            w.writeframes(bytes(frames))
+        log.write("        123456789  peak memory footprint\n")
+    print(json.dumps({"n": n, "rc": 0, "seconds": 0.1, "peak_bytes": 123456789}), flush=True)
+'''
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class Worker(unittest.TestCase):
+    """Two or more tts jobs in a row share one engine process; a one-line job keeps the single-run path."""
+
+    def setUp(self):
+        import h3mac_audio
+        self.A = h3mac_audio
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-worker-")).resolve()
+        eng = self.dir / "engine"
+        (eng / "scripts").mkdir(parents=True)
+        (eng / "scripts" / "generate_worker.py").write_text(FAKE_WORKER, encoding="utf-8")
+        self.saved = {k: getattr(h3mac, k) for k in ("PY", "ENGINE", "ref_ready", "tw2s_batch", "check",
+                                                    "tts_q4_ready", "total_memory_gb", "run_job")}
+        h3mac.PY, h3mac.ENGINE = Path(sys.executable), eng
+        h3mac.ref_ready = h3mac.tts_q4_ready = h3mac.check = lambda *a, **k: True
+        h3mac.tw2s_batch = lambda texts: list(texts)
+        h3mac.total_memory_gb = lambda: 24
+        self.single = []
+        h3mac.run_job = lambda j, *a, **k: self.single.append(j["id"]) or {"type": j["type"], "status": "done",
+                                                                          "file": j["id"], "seconds_used": 0}
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(h3mac, k, v)
+        shutil.rmtree(self.dir)
+
+    def run_manifest(self, jobs):
+        import argparse
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": jobs}, ensure_ascii=False), encoding="utf-8")
+        h3mac.run(argparse.Namespace(manifest=str(self.dir / "manifest.json"), confirmed=True, force=True,
+                                     profile="preview"))
+        return json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def line(jid, seed=5, **kw):
+        return dict({"id": jid, "type": "tts", "seed": seed, "prompt": TTS_PROMPT}, **kw)
+
+    def test_lines_in_a_row_share_one_process_and_chain_voices(self):
+        res = self.run_manifest([self.line("line01"), self.line("line02", voices=["@line01"]), self.line("line03")])
+        self.assertEqual([res[k]["status"] for k in ("line01", "line02", "line03")], ["done"] * 3)
+        logs = {k: (self.dir / ".h3mac" / f"{k}.log").read_text(encoding="utf-8") for k in res}
+        pids = {log.split()[1] for log in logs.values()}
+        self.assertEqual(len(pids), 1, logs)                                   # one engine process for the three
+        self.assertIn(str((self.dir / "out" / "line01.wav").resolve()), logs["line02"])  # the cut line01 as voice
+        self.assertEqual(res["line02"]["peak_memory_gb"], 0.12)
+        self.assertEqual(res["line03"]["engine_process"], "worker line 3")
+        cmd = json.loads((self.dir / ".h3mac" / "line01.cmd.json").read_text(encoding="utf-8"))
+        self.assertEqual(Path(cmd[3]).name, "generate.py")                     # what a single run executes
+        self.assertEqual(cmd[4:], self.A.TTSWorker(h3mac).argv(h3mac.plan_job(self.line("line01"), "preview",
+                                                                             base=self.dir),
+                                                              self.dir / ".h3mac" / "line01.wav"))
+        self.assertEqual(self.single, [])
+
+    def test_a_line_that_kills_the_worker_does_not_take_the_next_ones(self):
+        res = self.run_manifest([self.line("a"), self.line("b", seed=666), self.line("c"), self.line("d")])
+        self.assertEqual([res[k]["status"] for k in "abcd"], ["done", "error", "done", "done"])
+        pid = lambda k: (self.dir / ".h3mac" / f"{k}.log").read_text(encoding="utf-8").split()[1]  # noqa: E731
+        self.assertNotEqual(pid("a"), pid("c"))                                # a new worker for the rest
+        self.assertEqual(pid("c"), pid("d"))
+
+    def test_one_line_or_a_line_before_a_video_runs_alone(self):
+        self.run_manifest([self.line("solo")])
+        self.assertEqual(self.single, ["solo"])
+        self.single.clear()
+        self.run_manifest([self.line("x"), text_job(id="vid")])
+        self.assertEqual(self.single, ["x", "vid"])
+
+    def test_each_request_is_exactly_the_single_run_argv(self):
+        w = self.A.TTSWorker(h3mac)
+        plan = h3mac.plan_job(self.line("l"), "preview", base=self.dir)
+        for total in (24, 256):          # the text encoder is never kept (measured no faster), on any Mac
+            h3mac.total_memory_gb = lambda: total
+            self.assertFalse(w.keep_text_encoder())
+            self.assertEqual(w.argv(plan, self.dir / "l.wav"), h3mac.engine_cmd(plan, self.dir / "l.wav", None)[2:])
+
+
+class RefW8A8(unittest.TestCase):
+    """H3MAC_REF_W8A8=1 with the store present adds the W8A8 projections to Ref2VA jobs; off, nothing changes."""
+
+    def setUp(self):
+        import h3mac_audio
+        self.A = h3mac_audio
+        self.models = Path(tempfile.mkdtemp(prefix="h3mac-models-"))
+        self.saved = {k: getattr(h3mac, k) for k in ("MODELS", "ref_ready", "tts_q4_ready", "tw2s_batch",
+                                                    "total_memory_gb")}
+        self.env = os.environ.pop("H3MAC_REF_W8A8", None)
+        h3mac.MODELS = self.models
+        h3mac.ref_ready = h3mac.tts_q4_ready = lambda: True
+        h3mac.tw2s_batch = lambda texts: list(texts)
+        store = self.models / self.A.REF_W8A8_NAME
+        store.mkdir()
+        (store / "w8a8_manifest.json").write_text("{}")
+        for rel in h3mac.read_manifest(self.A.ref_w8a8_manifest(h3mac)):
+            (store / rel).write_bytes(b"")
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-w8-"))
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=3.4",
+                        str(self.dir / "rec.wav")], check=True)
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=1",
+                        "-frames:v", "1", str(self.dir / "face.png")], check=True)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(h3mac, k, v)
+        os.environ.pop("H3MAC_REF_W8A8", None)
+        if self.env is not None:
+            os.environ["H3MAC_REF_W8A8"] = self.env
+        shutil.rmtree(self.models), shutil.rmtree(self.dir)
+
+    def cmds(self, total):
+        h3mac.total_memory_gb = lambda: total
+        ref = h3mac.plan_job({"id": "r", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P",
+                              "seed": 1, "inputs": ["face.png"], "prompt": "@圖片1 waves."}, "preview", base=self.dir)
+        drive = h3mac.plan_job({"id": "d", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P",
+                                "seed": 1, "inputs": ["face.png"], "drive_audio": "rec.wav",
+                                "prompt": "@圖片1 sings @音訊1."}, "preview", base=self.dir)
+        tts = h3mac.plan_job({"id": "t", "type": "tts", "seed": 1, "prompt": TTS_PROMPT}, "preview", base=self.dir)
+        return [h3mac.engine_cmd(p, Path("/x/o"), Path("/x/p.json")) for p in (ref, drive, tts)]
+
+    def test_on_by_default_when_the_store_is_there_off_with_the_switch(self):
+        os.environ["H3MAC_REF_W8A8"] = "0"
+        off = self.cmds(256)
+        self.assertTrue(all("--w8a8-weights" not in c for c in off))
+        os.environ.pop("H3MAC_REF_W8A8")
+        ref, drive, tts = self.cmds(256)
+        store = str(self.models / self.A.REF_W8A8_NAME)
+        for c in (ref, drive, tts):
+            self.assertEqual(c[c.index("--w8a8-weights") + 1], store)
+            self.assertIn("--w8a8-prefetch", c)
+        self.assertEqual(ref[:ref.index("--w8a8-weights")], off[0])          # a plain ref job: only the store added
+        self.assertEqual(drive[drive.index("--dit-resident-gb") + 1], "24")
+        self.assertEqual(drive[drive.index("--memory-limit-gb") + 1], "32")
+        self.assertEqual(tts[tts.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))   # not the 4-bit DiT
+        self.assertEqual(tts[tts.index("--dit-resident-gb") + 1], "24")
+        self.assertEqual(tts.count("--dit-resident-gb"), 1)
+
+    def test_a_24_gb_mac_keeps_the_4bit_voice_dit(self):
+        ref, drive, tts = self.cmds(24)                                    # default: W8A8 for Ref2VA video only
+        self.assertIn("--w8a8-weights", ref)
+        self.assertNotIn("--dit-resident-gb", drive)
+        self.assertNotIn("--w8a8-weights", tts)
+        self.assertEqual(tts[tts.index("--transformer") + 1], str(h3mac.TTS_Q4))
+
+    def test_an_incomplete_store_is_not_used(self):
+        os.environ["H3MAC_REF_W8A8"] = "1"
+        (self.models / self.A.REF_W8A8_NAME / "block_007.safetensors").unlink()
+        self.assertTrue(all("--w8a8-weights" not in c for c in self.cmds(256)))

@@ -25,7 +25,7 @@ description: Generate pictures, talking videos, video extensions and voice (TTS)
 
 **例外：Apple Silicon Mac 上已經裝好 Mac 版**（`uname -sm` 是 `Darwin arm64`，而且
 `sh scripts/h3mac.sh check` 最後印出「✅ 可以開始生成」）：**不用問、不用講 Colab 花費**，生圖、改圖、參考生成、延伸、
-純文字、頭尾格影片直接走下面「本地版（Apple Silicon Mac，MLX）」；只有使用者要求 Colab、或要做 Mac 版做不到的種類時，才回到這一節。
+純文字、頭尾格影片、鎖音、配音直接走下面「本地版（Apple Silicon Mac，MLX）」（這台裝好哪些，看 `sh scripts/h3mac.sh caps`）；只有使用者要求 Colab、或要做 Mac 版做不到的種類時，才回到這一節。
 
 **先用一兩句話說清楚花費**（細節在下面「Colab 版」第 3 點）：Colab 要 Google AI Pro，L4 約每小時 1.5 點、
 G4 約 11 點；每次開機先下載模型 3–5 分鐘，之後每段影片 L4 約數分鐘。
@@ -85,13 +85,14 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   cat h3job/out/results.json     # 每段的 status、file、seed、warning／reason
   ```
   還在跑時不要再送一批（會被鎖擋下）。要中止就 `pkill -f h3mac.py`：它會停掉引擎，在 results.json 記下中斷。
-- **生成 `type: "image"`（生圖、改圖），和 `type: "video"` 的 `ref`（預設）、`text`、`frames`、`extend`**。
+- **生成 `type: "image"`（生圖、改圖）、`type: "tts"`（配音），和 `type: "video"` 的 `ref`（預設）、`text`、`frames`、`extend`、`drive_audio`（鎖音）**。
+  送出前跟使用者說一句會花多久（下面每一種都有 24 GB 的實測時間）；配音的聲音和 Colab 版不會一模一樣（這裡是官方 Ref2VA，Colab 是社群合併模型）；鎖音的聲音就是原錄音。
   - `image`（P-Image-OSS：同一顆 H3 DiT 加 PrunaAI 的 LoRA、Qwen3-VL-4B 文字編碼器、它自己的圖片 VAE）：和 Colab 版同一套規劃。
     `size` 是長邊：`1K`／`1.3K`／`1.6K`／`2K`（預設）／`2.7K`；`aspect` 寫 `auto` 就照第 1 張圖（沒有圖就是正方形）。
     `inputs` 最多 8 張圖，**第 1 張是要被改的那張**，其餘是參考，提示詞用 `@圖片N` 點名；沒點名的圖、不是圖片的素材不會用到（有 warning）。
     固定 8 次 DiT、沒有 CFG。`inputs` 和 `frames` 的 `first`／`last` 都可以寫同一批前面 image job 的 `@id`
     （例如先生一張角色圖，再拿來改、或當影片首格）：會等那一張做好再規劃；它失敗或被跳過，這一段也 skipped。
-    24 GB Mac 實測：1K 約 45 秒、2K 約 2 分鐘、2.7K 約 3.2 分鐘，2K 改一張圖約 4.7 分鐘，記憶體峰值 8–10 GB；
+    24 GB Mac 實測：1K 約 25–30 秒、2K 約 80 秒（記憶體峰值 8–12.5 GB；1,600 列以下的圖留 10 GB 區塊在記憶體），更大的圖和改圖以 `run` 的估計為準；連續的幾張圖（最多 8 張）用同一個引擎跑，4 張 1K（含一張改圖）約 2.6 分鐘，分開跑約 3.6 分鐘；
     參考圖越多越慢（1K 放 8 張約 10 分鐘），`run` 會照實測印估計。第 2 張以後的參考圖用 1 MP 進 VAE（第 1 張用畫面大小）。
     記憶體 96 GB 以上的 Mac 讓整顆 DiT 常駐：2K 約 17 秒、2K 改一張圖約 47 秒。超過列數上限的會 skipped，reason 寫列數和怎麼改小。
   - `ref`（Ref2VA）：`inputs` 放圖片（人物、服裝、場景）、影片（動作、場景、運鏡）和聲音檔（音色、音樂），
@@ -112,7 +113,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   - `drive_audio`（鎖音）：和 Colab 同樣的規則（`ref` 或 `text` 模式、不能 `frames`／`extend`、inputs 不放聲音、
     一段 ≤ 15 秒、長度＝錄音長度），提示詞的 `@音訊1` 就是這段錄音。錄音直接鎖進影片的聲音（不重新生成），
     畫面跟著它對嘴；成品的聲音就是原錄音（照它自己的取樣率，剪或補到影片長度），results.json 寫
-    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。
+    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；setup 第 ⑦ 步轉好 Ref2VA 的 W8A8 後約快三成（24 GB 實測 405 → 277 秒；ref 參考生成 479 → 388 秒）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。更長的段落在 24 GB 上（BF16 的規劃估計）：480P preview 10 秒約 21 分鐘、15 秒約 36 分鐘，720P 5／10／15 秒約 24／59／102 分鐘，quality 再約 ×1.8；以 `run` 印出的估計為準，送出前先跟使用者說。
   - `tts`（配音）：和 Colab 同一套提示詞處理（開頭祭品「嗯。」、繁轉簡、秒數），32×32 只解聲音，`voices` 最多 3 條
     （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
     `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
