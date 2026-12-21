@@ -1,0 +1,771 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:22:09 +0800
+Subject: [PATCH 54/61] image: --batch, resident blocks, 4-bit codes in the
+ merged store, decoder cache pruning
+
+--batch runs several pictures stage by stage in one process, each component loaded once; every PNG is
+byte-identical to its single run. image_cli --dit-resident-gb keeps streamed blocks (with their W8A8 projections).
+build_p_image_w8a8 --weight-bits 4. A new image decoder cache entry removes the stale ones.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/p-image.md                  |  47 +++++--
+ minimax_h3_mlx/image_cli.py      | 121 +++++++++++------
+ minimax_h3_mlx/image_pipeline.py | 225 ++++++++++++++++++++++---------
+ minimax_h3_mlx/image_vae.py      |   3 +
+ minimax_h3_mlx/streaming.py      |  18 ++-
+ scripts/bench_block_gemm.py      |  20 ++-
+ scripts/build_p_image_w8a8.py    |  19 ++-
+ tests/test_image_pipeline.py     |   3 +
+ 8 files changed, 325 insertions(+), 131 deletions(-)
+
+diff --git a/docs/p-image.md b/docs/p-image.md
+index 566a385..f1f5628 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -75,6 +75,8 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--adaln-disk-cache DIR` | AdaLN tables stored once per timestep set | bit-identical |
+ | `--vae-w8a8 fused` + `--vae-batch-tiles 16` | W8A8 image decoder, 16 tiles per batch | 54.2 dB vs the BF16 decoder |
+ | `--image-vae-cache DIR` | the converted decoder stored once | bit-identical |
++| `--batch JOBS.json` | several pictures in one process, each component loaded once | each PNG byte-identical to its single run |
++| `--dit-resident-gb N` | keep up to N GB of streamed blocks (with their W8A8 projections) after their first forward | same values |
+ | `--extra-ref-max-pixels 1048576` | pictures 2..N at up to 1 MP in the VAE (picture 1 keeps the canvas area) | changed, identical to the eye in the test below |
+ | `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |
+@@ -121,19 +123,44 @@ This engine: merged W8A8 store (1024²) / W8A8 + run-time LoRA (2048²; the two
+ resident, `--block-async-eval`, one attention call, W8A8 decoder from the cache; n=3 medians. Each of its numbers
+ includes loading the text encoder, the DiT blocks and the decoder; PyTorch's per-image figure does not.
+ 
+-### Every job (warm, n=3 medians unless noted; 8 forwards)
++### Every job (warm, n=3 medians unless noted; 8 forwards; merged store unless noted)
+ 
+ | job | rows | M6 24 GB (streamed) | M5 Ultra 256 GB (resident + async) |
+ |---|---:|---:|---:|
+-| T2I 1024² | 1,061 | 43.4 s (merged), 48.8 s (LoRA, n=1) | 6.1 s (merged), 7.0 s (LoRA) |
+-| T2I 2048² | 4,135 | 112.8 s (LoRA, n=1) | 16.6 s |
+-| T2I 2720² | 7,262 | 193.7 s (LoRA, n=1) | 30.8 s |
+-| edit, 1 picture, 2048² | 9,193 | 281.7 s (LoRA, n=1) | 46.0-47.9 s |
+-| edit, 2 pictures, 2048² | 14,267 | | 84.7 s |
+-| same, `--extra-ref-max-pixels 1048576` | 11,195 | | 59.3 s |
+-| edit, 8 pictures, 1024², one forward | 16,993 | 66.9 s per forward, 11.7 GB | |
+-
+-Peak memory: 8.1 GB (T2I) to 9.6 GB (2K edit) on the M6; 21-29 GB with every block resident.
++| T2I 1024² | 1,061 | 43.4 s (4.91 s / forward) | 6.1 s (0.524) |
++| T2I 2048² | 4,135 | 102.3 s (11.62) | 17.4 s (1.562; run-time LoRA 16.6 s) |
++| T2I 2720² | 7,262 | 193.7 s (22.39; run-time LoRA, n=1) | 30.9 s (3.10) |
++| edit, 1 picture, 2048² | 9,193 | 272.2 s (29.57) | 46.0 s (4.18) |
++| edit, 2 pictures, 2048² | 14,267 | | 85.3 s (8.13) |
++| same, `--extra-ref-max-pixels 1048576` | 11,195 | | 59.3 s (5.66) |
++| edit, 8 pictures, 1024², one forward | 16,993 | 66.9 s per forward, 11.7 GB (n=1) | |
++| edit, 8 pictures, 2720², 1 MP refs, one forward | 29,395 | 144.4 s per forward, 14.4 GB (n=1) | |
++
++Peak memory on the M6: 8.1 GB (T2I), 9.6 GB (2K edit), about 0.22 GB more per 1,000 rows beyond that; with every
++block resident on the M5 Ultra 21-30 GB. Two M5 Ultra samples include a one-time AdaLN rebuild after a code change
++(the AdaLN cache key covers the package source): +1.1-1.5 s and a higher peak.
++
++`--extra-ref-max-pixels 1048576` was eye-checked at 1:1 with a product (a hat), a person seated into a scene and a
++background swap where picture 2 fills the whole frame: same identity and the same detail in the background (window
++lettering, cars, furniture); 85.3 -> 59.4 s (person, M5 Ultra), 467.6 -> 336.9 s (background, M6). A four-picture
++edit naming `<Picture 2>`..`<Picture 4>` (person, hat, painting into a scene; 15,221 rows) placed all four: M6 496 s,
++10.2 GB. At the row cap (2720², eight pictures, 29,395 rows) one forward takes 25.8 s with every block resident on
++the M5 Ultra (30.5 GB peak) and 144 s streamed on the M6 (14.4 GB).
++
++### Several pictures in one process (`--batch`)
++
++`image_cli --batch JOBS.json` runs a list of pictures stage by stage: every prompt through the text encoder,
++every edit picture through the VAE encoder, every picture through the DiT, then every decode, so each component
++loads once and only one is resident at a time. Each picture reseeds before its own draws, so its PNG is
++byte-identical to its single run (gated: 1K T2I, 2K T2I, 2K edit, 2K T2I; three batches, every md5 equal).
++
++| M5 Ultra, resident | 1K | 2K portrait | 2K edit | 2K hat | all four |
++|---|---:|---:|---:|---:|---:|
++| separate processes (each from start to exit) | 5.4 s | 18.8 s | 49.8 s | 17.2 s | 91.2 s |
++| one batch (each picture's own stages) | 3.7 s | 16.7 s | 44.5 s | 15.2 s | 80.8 s (n=3: 80.8-80.9) |
++
++Peak 23.7 GB, the same as one picture. A 1K picture inside a batch takes 3.7 s: warm, against PyTorch's 5.6 s per
++image on the same Mac.
+ 
+ ### Merged store vs run-time LoRA
+ 
+diff --git a/minimax_h3_mlx/image_cli.py b/minimax_h3_mlx/image_cli.py
+index 4359958..3db3461 100644
+--- a/minimax_h3_mlx/image_cli.py
++++ b/minimax_h3_mlx/image_cli.py
+@@ -29,7 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
+     ap.add_argument("--image", action="append", default=[], help=f"edit picture (repeatable, up to {MAX_PICTURES}; "
+                     "the first is edited)")
+     ap.add_argument("--seed", type=int, default=0)
+-    ap.add_argument("--out", "-o", required=True, help="output image (.png or .jpg)")
++    ap.add_argument("--out", "-o", default=None, help="output image (.png or .jpg)")
++    ap.add_argument("--batch", default=None, metavar="JOBS.json", help="several pictures in one process instead of "
++                    "--prompt/--out: a JSON list of {prompt | prompt_file, width, height, seed, images: [...], out, "
++                    "json?}. Each component loads once; each picture equals its own single run. Other options apply "
++                    "to every picture")
+     ap.add_argument("--json", default=None, help="write timings, rows and settings here")
+     # weights
+     ap.add_argument("--p-image", required=True, help="P-Image-OSS diffusers directory (text_encoder, text_connector, "
+@@ -66,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
+     ap.add_argument("--block-async-eval", action="store_true", help="with every block loaded at once (a group size "
+                     "of at least the block count and the memory for it), do not wait for each block before encoding "
+                     "the next (same output)")
++    ap.add_argument("--dit-resident-gb", type=float, default=0.0, help="keep up to this many GB of streamed blocks "
++                    "(with their W8A8 projections) loaded after their first forward (same values; 0 = off)")
+     ap.add_argument("--w8a8-prefetch", action="store_true")
+     ap.add_argument("--dit-cache-mb", type=float, default=0.0)
+     ap.add_argument("--fc2-split-k", type=int, default=0)
+@@ -140,17 +146,34 @@ def main(argv: list[str] | None = None) -> int:
+         except (AttributeError, OSError, ValueError):
+             pass
+     args = build_parser().parse_args(argv)
+-    if (args.prompt is None) == (args.prompt_file is None):
+-        raise SystemExit("give exactly one of --prompt / --prompt-file")
+-    prompt = args.prompt if args.prompt is not None else Path(args.prompt_file).read_text(encoding="utf-8").strip()
+-    if len(args.image) > MAX_PICTURES:
+-        raise SystemExit(f"at most {MAX_PICTURES} --image")
++    if args.batch:
++        if args.prompt is not None or args.prompt_file is not None or args.out or args.image:
++            raise SystemExit("--batch replaces --prompt/--prompt-file/--image/--out")
++        if args.noise_npz or args.save_latents or args.save_velocity:
++            raise SystemExit("--noise-npz/--save-latents/--save-velocity are for single runs")
++        items = json.loads(Path(args.batch).read_text(encoding="utf-8"))
++        if not isinstance(items, list) or not items:
++            raise SystemExit("--batch needs a non-empty JSON list")
++        for n, it in enumerate(items):
++            if ("prompt" in it) == ("prompt_file" in it) or "out" not in it:
++                raise SystemExit(f"--batch item {n}: give prompt or prompt_file, and out")
++            if len(it.get("images", [])) > MAX_PICTURES:
++                raise SystemExit(f"--batch item {n}: at most {MAX_PICTURES} images")
++    else:
++        if (args.prompt is None) == (args.prompt_file is None):
++            raise SystemExit("give exactly one of --prompt / --prompt-file")
++        if not args.out:
++            raise SystemExit("--out is required")
++        if len(args.image) > MAX_PICTURES:
++            raise SystemExit(f"at most {MAX_PICTURES} --image")
++        items = [{"prompt": args.prompt, "prompt_file": args.prompt_file, "width": args.width, "height": args.height,
++                  "seed": args.seed, "images": list(args.image), "out": args.out, "json": args.json}]
+     sigmas = parse_sigmas(args)
+     started = time.perf_counter()
+ 
+     from .dit import set_block_async_eval, set_fc2_split_k, set_lora_fused_kernels, set_sdpa_serial_heads
+     from .overhead import set_overhead_options
+-    from .streaming import set_dit_buffer_cache_mb
++    from .streaming import set_dit_buffer_cache_mb, set_dit_resident_gb
+ 
+     set_sdpa_serial_heads(args.sdpa_serial_heads)
+     set_block_async_eval(args.block_async_eval)
+@@ -158,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
+     set_lora_fused_kernels(swiglu=args.lora_fused_swiglu, residual=args.lora_fused_residual,
+                            adaln=args.adaln_affine_metal, qkv=args.lora_fused_qkv, sdpa_out_concat=args.sdpa_out_concat)
+     set_dit_buffer_cache_mb(args.dit_cache_mb)
++    set_dit_resident_gb(args.dit_resident_gb)
+     merged = False
+     if args.w8a8_weights:
+         from .w8a8 import W8A8Store, set_w8a8_prefetch, set_w8a8_weights
+@@ -187,7 +211,49 @@ def main(argv: list[str] | None = None) -> int:
+     from .forward_profile import ForwardPassProfiler, active_profiler
+     from .image_pipeline import PImagePipeline
+ 
+-    images = [ImageOps.exif_transpose(Image.open(p)).convert("RGB") for p in args.image]
++    from .image_pipeline import ImageRequest
++
++    def picture(path):
++        return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
++
++    requests = []
++    for it in items:
++        text = it["prompt"] if it.get("prompt") is not None else Path(it["prompt_file"]).read_text(
++            encoding="utf-8").strip()
++        requests.append(ImageRequest(prompt=text, width=int(it.get("width", args.width)),
++                                     height=int(it.get("height", args.height)), seed=int(it.get("seed", args.seed)),
++                                     images=[picture(x) for x in it.get("images", [])]))
++    if not args.batch:
++        requests[0].noise = load_noise(args.noise_npz)
++
++    def write(index, result):
++        it = items[index]
++        out = Path(it["out"])
++        out.parent.mkdir(parents=True, exist_ok=True)
++        Image.fromarray(result.image).save(out)
++        if args.save_latents:
++            import numpy as np
++
++            np.save(args.save_latents, result.latents)
++        if args.save_velocity:
++            import numpy as np
++
++            np.save(args.save_velocity, result.first_velocity)
++        report = {
++            "output": str(out), "width": result.width, "height": result.height, "seed": result.seed,
++            "pictures": len(it.get("images", [])), "prompt_encoded": result.prompt, "sigmas": list(sigmas),
++            "rows": result.rows, "seconds": {**{k: round(v, 3) for k, v in result.seconds.items()},
++                                             "process": round(time.perf_counter() - started, 3)},
++            "seconds_per_step": round(result.seconds_per_step, 3),
++        }
++        if args.batch:
++            report["batch"] = {"index": index, "size": len(items)}
++        if it.get("json"):
++            Path(it["json"]).write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
++        print(f"wrote {out} ({result.width}x{result.height}, {result.rows['total']:,} rows) "
++              f"{result.seconds_per_step:.1f}s/step, {result.seconds['total']:.1f}s"
++              + (f" [{index + 1}/{len(items)}]" if args.batch else ""), flush=True)
++
+     profiler = ForwardPassProfiler() if args.forward_profile_json else None
+     with active_profiler(profiler):
+         pipe = PImagePipeline.from_pretrained(
+@@ -208,38 +274,17 @@ def main(argv: list[str] | None = None) -> int:
+         pipe.set_image_components(args.p_image, vae_w8a8=args.vae_w8a8, vae_batch_tiles=args.vae_batch_tiles,
+                                   vae_tight_tiles=args.vae_tight_tiles, vae_decode_overlap=args.vae_decode_overlap,
+                                   vae_cache_dir=args.image_vae_cache, picture_encoder_dtype=args.picture_encoder_dtype)
+-        result = pipe.generate_image(
+-            prompt, width=args.width, height=args.height, images=images, seed=args.seed, sigmas=sigmas,
+-            ref_max_pixels=args.ref_max_pixels, vision_pixels=args.vision_pixels, sizing=args.picture_sizing,
+-            extra_ref_max_pixels=args.extra_ref_max_pixels,
+-            max_rows=args.max_rows,
+-            noise=load_noise(args.noise_npz), keep_latents=bool(args.save_latents),
+-            keep_first_velocity=bool(args.save_velocity), verbose=not args.quiet)
+-
+-    out = Path(args.out)
+-    out.parent.mkdir(parents=True, exist_ok=True)
+-    Image.fromarray(result.image).save(out)
+-    if args.save_latents:
+-        import numpy as np
+-
+-        np.save(args.save_latents, result.latents)
+-    if args.save_velocity:
+-        import numpy as np
+-
+-        np.save(args.save_velocity, result.first_velocity)
+-    total = time.perf_counter() - started
+-    report = {
+-        "output": str(out), "width": result.width, "height": result.height, "seed": result.seed,
+-        "pictures": len(images), "prompt_encoded": result.prompt, "sigmas": list(sigmas), "rows": result.rows,
+-        "seconds": {**{k: round(v, 3) for k, v in result.seconds.items()}, "process": round(total, 3)},
+-        "seconds_per_step": round(result.seconds_per_step, 3),
+-    }
+-    if args.json:
+-        Path(args.json).write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
++        pipe.generate_images(
++            requests, sigmas=sigmas, ref_max_pixels=args.ref_max_pixels, vision_pixels=args.vision_pixels,
++            sizing=args.picture_sizing, extra_ref_max_pixels=args.extra_ref_max_pixels, max_rows=args.max_rows,
++            keep_latents=bool(args.save_latents), keep_first_velocity=bool(args.save_velocity),
++            verbose=not args.quiet, on_image=write)
++
+     if profiler is not None:
+         Path(args.forward_profile_json).write_text(json.dumps(profiler.to_dict(include_events=True), indent=1) + "\n")
+-    print(f"wrote {out} ({result.width}x{result.height}, {result.rows['total']:,} rows) "
+-          f"{result.seconds_per_step:.1f}s/step, {total:.1f}s total", flush=True)
++    total = time.perf_counter() - started
++    print(f"done: {len(items)} picture(s) in {total:.1f}s" + (f" ({total / len(items):.1f}s each)" if args.batch else ""),
++          flush=True)
+     return 0
+ 
+ 
+diff --git a/minimax_h3_mlx/image_pipeline.py b/minimax_h3_mlx/image_pipeline.py
+index 23801f1..ecf9bf6 100644
+--- a/minimax_h3_mlx/image_pipeline.py
++++ b/minimax_h3_mlx/image_pipeline.py
+@@ -148,6 +148,17 @@ class ImageResult:
+     first_velocity: np.ndarray | None = None  # the first forward's generated video rows, float32 (parity runs)
+ 
+ 
++@dataclass
++class ImageRequest:
++    """One picture of a batch (:meth:`PImagePipeline.generate_images`)."""
++    prompt: str
++    width: int = DEFAULT_SIZE
++    height: int = DEFAULT_SIZE
++    images: list = field(default_factory=list)   # PIL, EXIF-transposed; picture 1 is edited
++    seed: int = 0
++    noise: dict | None = None                    # parity runs only (see generate_image)
++
++
+ class PImagePipeline(MiniMaxH3Pipeline):
+     """Low-memory, streamed P-Image-OSS on top of :class:`MiniMaxH3Pipeline`.
+ 
+@@ -223,34 +234,54 @@ class PImagePipeline(MiniMaxH3Pipeline):
+         height: int = DEFAULT_SIZE,
+         images: list | None = None,
+         seed: int = 0,
++        noise: dict | None = None,
++        **options,
++    ) -> ImageResult:
++        """Generate one image. ``images`` (PIL, EXIF-transposed) turn the request into an edit of picture 1.
++
++        ``noise`` (parity runs only) replaces the draws: ``{"video": (1, 24, 1, h, w), "audio": (4, 32),
++        "condition": [(1, 24, 1, h_i, w_i), ...], "posterior": [(1, 24, 1, h_i, w_i), ...]}``. Other keyword
++        options are those of :meth:`generate_images`.
++        """
++        request = ImageRequest(prompt=prompt, width=width, height=height, images=list(images or []), seed=seed,
++                               noise=noise)
++        return self.generate_images([request], **options)[0]
++
++    def generate_images(
++        self,
++        requests: list,
++        *,
+         sigmas: tuple[float, ...] = DEFAULT_SIGMAS,
+         ref_max_pixels: float | None = None,
+         vision_pixels: float = VISION_PIXELS,
+         sizing: str = "comfy",
+         extra_ref_max_pixels: float | None = None,
+         max_rows: int | None = None,
+-        noise: dict | None = None,
+         keep_latents: bool = False,
+         keep_first_velocity: bool = False,
+         verbose: bool = True,
+-    ) -> ImageResult:
+-        """Generate one image. ``images`` (PIL, EXIF-transposed) turn the request into an edit of picture 1.
+-
+-        ``noise`` (parity runs only) replaces the draws: ``{"video": (1, 24, 1, h, w), "audio": (4, 32),
+-        "condition": [(1, 24, 1, h_i, w_i), ...], "posterior": [(1, 24, 1, h_i, w_i), ...]}``.
+-        """
++        on_image=None,
++    ) -> list[ImageResult]:
++        """Several images in one process, one stage at a time: every prompt through the text encoder, every edit
++        picture through the VAE encoder, every image through the DiT, then every decode. Each component is
++        loaded once and only one is resident at a time (the same peak as one image). Each image is seeded on its
++        own, so its pixels equal a run with that request alone. ``on_image(index, result)`` is called as soon as
++        an image is decoded. Seconds: each result's stages are its own; a load shared by the batch is counted in
++        the first image that used it."""
+         if self.p_image_dir is None:
+             raise RuntimeError("call set_image_components() first")
+-        if width % CANVAS_MULTIPLE or height % CANVAS_MULTIPLE or width <= 0 or height <= 0:
+-            raise ValueError(f"width and height must be positive multiples of {CANVAS_MULTIPLE}, got {width}x{height}")
++        for r in requests:
++            if r.width % CANVAS_MULTIPLE or r.height % CANVAS_MULTIPLE or r.width <= 0 or r.height <= 0:
++                raise ValueError(f"width and height must be positive multiples of {CANVAS_MULTIPLE}, "
++                                 f"got {r.width}x{r.height}")
+         from .image_text_encoder import PImageTextEncoder, edit_prompt
+ 
+-        t_run = time.perf_counter()
+-        seconds: dict[str, float] = {}
+-        images = list(images or [])
+-        pictures = (prepare_pictures(images, width, height, ref_max_pixels, vision_pixels, sizing,
+-                                     extra_ref_max_pixels=extra_ref_max_pixels) if images else None)
+-        text = edit_prompt(prompt) if images else prompt
++        states = []
++        for r in requests:
++            pictures = (prepare_pictures(r.images, r.width, r.height, ref_max_pixels, vision_pixels, sizing,
++                                         extra_ref_max_pixels=extra_ref_max_pixels) if r.images else None)
++            states.append({"request": r, "pictures": pictures, "text": edit_prompt(r.prompt) if r.images else r.prompt,
++                           "seconds": {}, "started": time.perf_counter()})
+         p = self.p_image_dir
+ 
+         # 1. text conditioning (the 4B encoder is resident only for this phase)
+@@ -258,23 +289,34 @@ class PImagePipeline(MiniMaxH3Pipeline):
+         encoder = profiled_call(
+             "load.p_image_text_encoder", "load_overhead",
+             lambda: PImageTextEncoder(p / "text_encoder", p / "text_connector", tokenizer_dir=p / "tokenizer",
+-                                      processor_dir=p / "processor", load_vision=bool(images), verbose=False),
++                                      processor_dir=p / "processor", load_vision=any(r.images for r in requests),
++                                      verbose=False),
+             eval_output=False)
+-        embeds, tags = profiled_call("pipeline.text_encoder_encode", "text_conditioning",
+-                                     lambda: encoder.encode(text, pictures.vision if pictures else None))
+-        embeds = detach_bfloat16(embeds)
+-        tags = np.array(tags, copy=True)
++        shared = time.perf_counter() - t0
++        for st in states:
++            t0 = time.perf_counter()
++            pictures = st["pictures"]
++            embeds, tags = profiled_call("pipeline.text_encoder_encode", "text_conditioning",
++                                         lambda: encoder.encode(st["text"], pictures.vision if pictures else None))
++            st["embeds"] = detach_bfloat16(embeds)
++            st["tags"] = np.array(tags, copy=True)
++            st["seconds"]["text"] = time.perf_counter() - t0 + shared
++            shared = 0.0
++        t0 = time.perf_counter()
+         del encoder
+         self._memory_guard_boundary()
+-        seconds["text"] = time.perf_counter() - t0
++        states[-1]["seconds"]["text"] += time.perf_counter() - t0
+ 
+         patch = self._dit_config.patch_size
+-        lh, lw = height // 16, width // 16
+-        rows = {"text": int(tags.shape[0]), "target": image_rows(width, height), "audio": NUM_AUDIO_LATENTS * AUDIO_CHANNELS}
++        for st in states:
++            r = st["request"]
++            st["rows"] = {"text": int(st["tags"].shape[0]), "target": image_rows(r.width, r.height),
++                          "audio": NUM_AUDIO_LATENTS * AUDIO_CHANNELS}
++            st["condition_blocks"], st["references"] = [], []
+ 
+         # 2. edit pictures -> clean conditioning rows (video VAE encoder only)
+-        condition_blocks, references = [], []
+-        if images:
++        editing = [st for st in states if st["request"].images]
++        if editing:
+             t0 = time.perf_counter()
+             from .load import load_video_vae
+             from .overhead import overhead_options
+@@ -286,21 +328,31 @@ class PImagePipeline(MiniMaxH3Pipeline):
+                                        == "bfloat16" else None,
+                                        param_cache_dir=overhead_options().video_vae_param_cache_dir),
+                 eval_output=False)
+-            posterior = (noise or {}).get("posterior") or [None] * len(images)
+-            if len(posterior) != len(pictures.vae):
+-                raise ValueError(f"noise has {len(posterior)} posterior draws for {len(pictures.vae)} pictures")
+-            for picture, draw in zip(pictures.vae, posterior):
+-                block, (h, w) = profiled_call("pipeline.encode_picture", "conditioning_encode",
+-                                              lambda pic=picture, d=draw: self._encode_picture(pic, d),
+-                                              eval_output=False)
+-                condition_blocks.append(mx.array(np.array(block), dtype=mx.float32))
+-                references.append(ReferenceBlock(kind="image", num_latent_frames=1, latent_height=h, latent_width=w))
++            shared = time.perf_counter() - t0
++            for st in editing:
++                t0 = time.perf_counter()
++                r, pictures = st["request"], st["pictures"]
++                posterior = (r.noise or {}).get("posterior") or [None] * len(r.images)
++                if len(posterior) != len(pictures.vae):
++                    raise ValueError(f"noise has {len(posterior)} posterior draws for {len(pictures.vae)} pictures")
++                for picture, draw in zip(pictures.vae, posterior):
++                    block, (h, w) = profiled_call("pipeline.encode_picture", "conditioning_encode",
++                                                  lambda pic=picture, d=draw: self._encode_picture(pic, d),
++                                                  eval_output=False)
++                    st["condition_blocks"].append(mx.array(np.array(block), dtype=mx.float32))
++                    st["references"].append(ReferenceBlock(kind="image", num_latent_frames=1, latent_height=h,
++                                                           latent_width=w))
++                st["rows"]["references"] = sum(int(b.shape[0]) for b in st["condition_blocks"])
++                st["seconds"]["encode_pictures"] = time.perf_counter() - t0 + shared
++                shared = 0.0
++            t0 = time.perf_counter()
+             self._release_component("video_vae")
+-            rows["references"] = sum(int(b.shape[0]) for b in condition_blocks)
+-            seconds["encode_pictures"] = time.perf_counter() - t0
+-        rows["total"] = sum(v for k, v in rows.items() if k != "total")
+-        if max_rows is not None and rows["total"] > max_rows:
+-            raise ValueError(f"the request packs {rows['total']:,} rows, over this host's budget of {max_rows:,}")
++            editing[-1]["seconds"]["encode_pictures"] += time.perf_counter() - t0
++        for st in states:
++            st["rows"]["total"] = sum(v for k, v in st["rows"].items() if k != "total")
++            if max_rows is not None and st["rows"]["total"] > max_rows:
++                raise ValueError(f"the request packs {st['rows']['total']:,} rows, over this host's budget of "
++                                 f"{max_rows:,}")
+ 
+         # 3. the streamed DiT (INT8 checkpoint, W8A8 projections, the P-Image LoRA as the turbo LoRA)
+         t0 = time.perf_counter()
+@@ -320,7 +372,48 @@ class PImagePipeline(MiniMaxH3Pipeline):
+                                        attention_out_tile_size=self._dense_dequant_attention_out_tile_size)
+         if self._memory_pressure_guard:
+             self._memory_guard_boundary()
+-        seconds["load_dit"] = time.perf_counter() - t0
++        shared = time.perf_counter() - t0
++        for st in states:
++            st["seconds"]["load_dit"] = shared
++            shared = 0.0
++            self._denoise_state(st, sigmas, patch, keep_first_velocity, verbose)
++        t0 = time.perf_counter()
++        self._cache = None
++        self._cache_timesteps = None
++        self._block_provider = None
++        self._release_component("dit")
++        released = time.perf_counter() - t0
++
++        # 8. decode (the image decoder is loaded once for the batch)
++        t0 = time.perf_counter()
++        vae = self._load_image_decoder()
++        shared = time.perf_counter() - t0 + released
++        results = []
++        for index, st in enumerate(states):
++            r = st["request"]
++            t0 = time.perf_counter()
++            image = self._decode_latents(vae, st["latents"])
++            st["seconds"]["decode"] = time.perf_counter() - t0 + shared
++            shared = 0.0
++            st["seconds"]["total"] = sum(v for k, v in st["seconds"].items() if k != "total")
++            result = ImageResult(image=image, prompt=st["text"], seed=r.seed, width=r.width, height=r.height,
++                                 rows=st["rows"], seconds=st["seconds"],
++                                 seconds_per_step=sum(st["step_times"]) / max(len(st["step_times"]), 1),
++                                 latents=np.array(st["latents"]) if keep_latents else None,
++                                 first_velocity=st["first_velocity"])
++            results.append(result)
++            if on_image is not None:
++                on_image(index, result)
++        del vae
++        self._memory_guard_boundary()
++        return results
++
++    def _denoise_state(self, st: dict, sigmas, patch, keep_first_velocity: bool, verbose: bool) -> None:
++        """Stages 4-7 for one request of a batch (layout, noise, schedule, denoise); leaves ``st["latents"]``."""
++        r = st["request"]
++        rows, tags, references, condition_blocks = st["rows"], st["tags"], st["references"], st["condition_blocks"]
++        lh, lw = r.height // 16, r.width // 16
++        noise = r.noise
+ 
+         # 4. layout: [text | pictures | audio | image]
+         if references:
+@@ -330,13 +423,12 @@ class PImagePipeline(MiniMaxH3Pipeline):
+         if layout.sequence_length != rows["total"]:
+             raise RuntimeError(f"layout has {layout.sequence_length} rows, accounting says {rows['total']}")
+         if verbose:
+-            print(f"canvas {width}x{height}: {layout.sequence_length:,} rows ({rows['text']:,} text, "
++            print(f"canvas {r.width}x{r.height}: {layout.sequence_length:,} rows ({rows['text']:,} text, "
+                   f"{rows.get('references', 0):,} picture, {rows['target']:,} image)", flush=True)
+ 
+         # 5. noise: condition rows first, then the image, then the audio (the reference's draw order)
+-        mx.random.seed(seed)
++        mx.random.seed(r.seed)
+         n_cond = layout.num_condition_video_rows
+-        video_rows = None
+         if condition_blocks:
+             given = (noise or {}).get("condition")
+             noised = []
+@@ -368,13 +460,13 @@ class PImagePipeline(MiniMaxH3Pipeline):
+         t0 = time.perf_counter()
+         profiled_call("pipeline.adaln_cache_build", "load_overhead",
+                       lambda: self._ensure_cache(timestep_table, True, verbose), eval_output=False)
+-        seconds["adaln"] = time.perf_counter() - t0
++        st["seconds"]["adaln"] = time.perf_counter() - t0
+ 
+         # 7. denoise: one forward per step, only the generated rows are written back
+         from .streaming import dit_buffer_cache_mb
+         from .video_vae import decode_buffer_cache
+ 
+-        embeds = embeds.astype(mx.bfloat16)
++        embeds = st["embeds"].astype(mx.bfloat16)
+         step_times = []
+         first_velocity = None
+         t0 = time.perf_counter()
+@@ -402,22 +494,12 @@ class PImagePipeline(MiniMaxH3Pipeline):
+             step_times.append(time.perf_counter() - started)
+             if verbose:
+                 print(f"  step {i + 1}/{len(video_sched.timesteps)}  {step_times[-1]:.1f}s", flush=True)
+-        seconds["denoise"] = time.perf_counter() - t0
+-
+-        # 8. decode
+-        t0 = time.perf_counter()
++        st["seconds"]["denoise"] = time.perf_counter() - t0
+         target = mx.array(np.array(video_rows[n_cond:]), dtype=mx.float32)
+-        self._cache = None
+-        self._cache_timesteps = None
+-        self._block_provider = None
+-        self._release_component("dit")
+-        latents = unpatchify_video_tokens(target, 1, lh, lw, self._video_config.latent_channels, patch)
+-        image = self._decode_image(latents)
+-        seconds["decode"] = time.perf_counter() - t0
+-        seconds["total"] = time.perf_counter() - t_run
+-        return ImageResult(image=image, prompt=text, seed=seed, width=width, height=height, rows=rows,
+-                           seconds=seconds, seconds_per_step=sum(step_times) / max(len(step_times), 1),
+-                           latents=np.array(latents) if keep_latents else None, first_velocity=first_velocity)
++        st["latents"] = unpatchify_video_tokens(target, 1, lh, lw, self._video_config.latent_channels, patch)
++        mx.eval(st["latents"])
++        st["step_times"], st["first_velocity"] = step_times, first_velocity
++        st["embeds"] = None  # not needed after the denoise
+ 
+     def _attach_refiner_w8a8(self) -> None:
+         """A store built from P-Image-OSS's merged weights (scripts/build_p_image_w8a8.py) also carries the two
+@@ -436,8 +518,8 @@ class PImagePipeline(MiniMaxH3Pipeline):
+                            for path, layer in entry["layers"].items()}
+             attach_block(self.dit.token_refiner.blocks[int(index)], projections)
+ 
+-    def _decode_image(self, latents: mx.array) -> np.ndarray:
+-        from .image_vae import latents_to_image, load_image_vae, load_image_vae_w8a8_cached
++    def _load_image_decoder(self):
++        from .image_vae import load_image_vae, load_image_vae_w8a8_cached
+ 
+         cached = self.image_vae_w8a8 == "fused" and getattr(self, "image_vae_cache_dir", None) is not None
+         vae = profiled_call("load.image_vae", "load_overhead",
+@@ -450,14 +532,23 @@ class PImagePipeline(MiniMaxH3Pipeline):
+         if self.image_vae_w8a8 != "off" and not cached:
+             vae.set_decoder_w8a8(self.image_vae_w8a8, drop_float=True)
+         vae.set_fast_qk_norm(self._video_vae_fast_qk_norm)
+-        image = profiled_call("pipeline.image_vae_decode", "vae_decode",
+-                              lambda: latents_to_image(vae, latents, tight_tiles=self.image_vae_tight_tiles,
+-                                                       decode_overlap=self.image_vae_decode_overlap),
+-                              eval_output=False)
++        return vae
++
++    def _decode_latents(self, vae, latents: mx.array) -> np.ndarray:
++        from .image_vae import latents_to_image
++
++        return profiled_call("pipeline.image_vae_decode", "vae_decode",
++                             lambda: latents_to_image(vae, latents, tight_tiles=self.image_vae_tight_tiles,
++                                                      decode_overlap=self.image_vae_decode_overlap),
++                             eval_output=False)
++
++    def _decode_image(self, latents: mx.array) -> np.ndarray:
++        vae = self._load_image_decoder()
++        image = self._decode_latents(vae, latents)
+         del vae
+         self._memory_guard_boundary()
+         return image
+ 
+ 
+-__all__ = ["DEFAULT_SIGMAS", "ImageResult", "PImagePipeline", "PreparedPictures", "image_rows", "prepare_pictures",
++__all__ = ["DEFAULT_SIGMAS", "ImageRequest", "ImageResult", "PImagePipeline", "PreparedPictures", "image_rows", "prepare_pictures",
+            "size_at_area", "size_in_area_range", "size_within_area", "vision_rows"]
+diff --git a/minimax_h3_mlx/image_vae.py b/minimax_h3_mlx/image_vae.py
+index 9abbd34..ccdf974 100644
+--- a/minimax_h3_mlx/image_vae.py
++++ b/minimax_h3_mlx/image_vae.py
+@@ -266,6 +266,9 @@ def load_image_vae_w8a8_cached(vae_dir: str | Path, cache_dir: str | Path, dtype
+     tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp.safetensors")
+     mx.save_safetensors(str(tmp), tensors, metadata={"format": IMAGE_VAE_CACHE_FORMAT, "key": key})
+     os.replace(tmp, path)
++    for old in Path(cache_dir).glob("image-decoder-w8a8-*.safetensors"):
++        if old != path:  # entries for an older engine/MLX/VAE (2.4 GB each) are never read again
++            old.unlink(missing_ok=True)
+     return vae
+ 
+ 
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index cda5ed3..fe902a4 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -378,26 +378,30 @@ class QuantizedBlockProvider:
+                 expected_by_slot[slot_index] = {k for k in expected_by_slot[slot_index] if not k.startswith(drop)}
+             self.resident_hits += 1
+         for block_index in range(group_start, group_end):
+-            if block_index in reused:
+-                continue
+             slot_index = block_index - group_start
+             source_prefix = f"blocks.{block_index}."
+             target_prefix = "blocks.0."
++            if self._w8a8_replaces(block_index, adaln_only):
++                # converted projections come from the W8A8 directory (also for a resident block, whose kept
++                # tensors never included them): the checkpoint copy is neither read nor expected
++                from .w8a8 import LAYERS
++
++                expected_by_slot[slot_index] = {
++                    key for key in expected_by_slot[slot_index]
++                    if not key.startswith(tuple(f"{target_prefix}{path}." for path in LAYERS))
++                }
++            if block_index in reused:
++                continue
+             source_keys = [key for key in self.weight_map if key.startswith(source_prefix)]
+             if adaln_only:
+                 source_keys = [key for key in source_keys if ".adaln_proj." in key]
+             elif not include_adaln:
+                 source_keys = [key for key in source_keys if ".adaln_proj." not in key]
+             if self._w8a8_replaces(block_index, adaln_only):
+-                # converted projections come from the W8A8 directory: skip reading the checkpoint copy
+                 from .w8a8 import LAYERS
+ 
+                 skip = tuple(f"{source_prefix}{path}." for path in LAYERS)
+                 source_keys = [key for key in source_keys if not key.startswith(skip)]
+-                expected_by_slot[slot_index] = {
+-                    key for key in expected_by_slot[slot_index]
+-                    if not key.startswith(tuple(f"{target_prefix}{path}." for path in LAYERS))
+-                }
+             for source_key in source_keys:
+                 target_key = target_prefix + source_key[len(source_prefix) :]
+                 if target_key not in expected_by_slot[slot_index]:
+diff --git a/scripts/bench_block_gemm.py b/scripts/bench_block_gemm.py
+index 7112052..f2c389a 100644
+--- a/scripts/bench_block_gemm.py
++++ b/scripts/bench_block_gemm.py
+@@ -3,7 +3,8 @@
+ 
+ * ``bf16``  - plain ``x @ W.T`` with bfloat16 weights (what a resident BF16 route would run);
+ * ``w8a8``  - this engine's W8A8 path: rotate+quantize the activations to int8, int8 GEMM on the matrix units;
+-* ``q8``    - MLX ``quantized_matmul``, 8-bit affine weights, group 64 (the INT8 checkpoint's format).
++* ``q8``    - MLX ``quantized_matmul``, 8-bit affine weights, group 64 (the INT8 checkpoint's format);
++* ``q4``    - the same at 4 bits (a 4-bit streamed/resident store's format).
+ 
+     python scripts/bench_block_gemm.py [--rows 1061 4133 7300] [--repeat 5]
+ 
+@@ -55,10 +56,11 @@ def main() -> int:
+         w = (mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16)
+         codes, scale, hb = convert_weight(w)
+         wq, sq, bq = mx.quantize(w, group_size=64, bits=8)
+-        mx.eval(w, codes, scale, wq, sq, bq)
+-        weights[name] = (w, codes, scale, hb, wq, sq, bq)
++        w4, s4, b4 = mx.quantize(w, group_size=64, bits=4)
++        mx.eval(w, codes, scale, wq, sq, bq, w4, s4, b4)
++        weights[name] = (w, codes, scale, hb, wq, sq, bq, w4, s4, b4)
+     blocks = c.num_layers + c.token_refiner_num_layers
+-    print(f"{'rows':>6} {'bf16 ms':>8} {'w8a8 ms':>8} {'q8 ms':>8}   per step (x{blocks}): bf16 / w8a8 / q8 s")
++    print(f"{'rows':>6} {'bf16 ms':>8} {'w8a8 ms':>8} {'q8 ms':>8} {'q4 ms':>8}   per step (x{blocks}): bf16 / w8a8 / q8 / q4 s")
+     for rows in args.rows:
+         xs = {name: (mx.random.normal((rows, k)) * 0.5).astype(mx.bfloat16) for name, (n, k) in shapes.items()}
+         mx.eval(*xs.values())
+@@ -77,9 +79,13 @@ def main() -> int:
+             return [mx.quantized_matmul(xs[n], weights[n][4], weights[n][5], weights[n][6], transpose=True,
+                                         group_size=64, bits=8) for n in shapes]
+ 
+-        t = [median_ms(f, args.repeat) for f in (bf16, w8a8, q8)]
+-        print(f"{rows:>6} {t[0]:>8.1f} {t[1]:>8.1f} {t[2]:>8.1f}   {t[0] * blocks / 1000:.2f} / "
+-              f"{t[1] * blocks / 1000:.2f} / {t[2] * blocks / 1000:.2f}", flush=True)
++        def q4():
++            return [mx.quantized_matmul(xs[n], weights[n][7], weights[n][8], weights[n][9], transpose=True,
++                                        group_size=64, bits=4) for n in shapes]
++
++        t = [median_ms(f, args.repeat) for f in (bf16, w8a8, q8, q4)]
++        print(f"{rows:>6} {t[0]:>8.1f} {t[1]:>8.1f} {t[2]:>8.1f} {t[3]:>8.1f}   " +
++              " / ".join(f"{v * blocks / 1000:.2f}" for v in t), flush=True)
+         del xs
+         mx.clear_cache()
+     return 0
+diff --git a/scripts/build_p_image_w8a8.py b/scripts/build_p_image_w8a8.py
+index 7e3be09..bc1509a 100644
+--- a/scripts/build_p_image_w8a8.py
++++ b/scripts/build_p_image_w8a8.py
+@@ -37,7 +37,8 @@ import numpy as np
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ 
+-from minimax_h3_mlx.w8a8 import FORMAT, LAYERS, MANIFEST_NAME, convert_weight  # noqa: E402
++from minimax_h3_mlx.w8a8 import (  # noqa: E402
++    FORMAT, LAYERS, MANIFEST_NAME, convert_weight, hadamard_block, rotate_weight)
+ 
+ HEADS, HEAD_DIM = 56, 128
+ 
+@@ -165,6 +166,10 @@ def main() -> int:
+     ap.add_argument("--check", default=None, help="INT8 FL2VA DiT directory: compare every projection")
+     ap.add_argument("--blocks", type=int, default=50)
+     ap.add_argument("--refiners", type=int, default=2)
++    ap.add_argument("--weight-bits", type=int, choices=(4, 8), default=8,
++                    help="4: codes limited to [-7, 7] (per output channel, after the same rotation) but stored in the "
++                         "int8 format, so the existing W8A8 kernel runs a W4A8 store's numbers unchanged (quality "
++                         "study for a packed 4-bit store)")
+     ap.add_argument("--device", choices=("cpu", "gpu"), default="gpu",
+                     help="cpu: exact float32 rotation, so the blocks hash the same on every Mac (gpu matmul is not)")
+     ap.add_argument("--max-jobs", type=int, default=0,
+@@ -184,6 +189,8 @@ def main() -> int:
+     if manifest.get("blocks") or manifest.get("refiner"):
+         # resuming: every block of one store must come from the same weights and the same rotation device
+         before = (manifest.get("source", {}).get("index_sha256"), manifest.get("tool", {}).get("device"))
++        if manifest.get("weight_bits", 8) != args.weight_bits:
++            raise SystemExit(f"{manifest_path} holds {manifest.get('weight_bits', 8)}-bit codes; use a new --out")
+         if before != (described["index_sha256"], args.device):
+             raise SystemExit(f"{manifest_path} was started from index {str(before[0])[:12]} on {before[1]}; this run "
+                              f"is index {described['index_sha256'][:12]} on {args.device}. Use the same --device and "
+@@ -197,6 +204,7 @@ def main() -> int:
+         "merged_lora": True,
+         "tool": {"script": "scripts/build_p_image_w8a8.py", "git": git_version(), "mlx": mx.__version__,
+                  "device": args.device},
++        "weight_bits": args.weight_bits,
+     })
+     manifest.setdefault("blocks", {})
+     manifest.setdefault("refiner", {})
+@@ -228,7 +236,14 @@ def main() -> int:
+                 layers_check = round(d, 5)
+             else:
+                 layers_check = None
+-            codes, scale, hb = convert_weight(w)
++            if args.weight_bits == 8:
++                codes, scale, hb = convert_weight(w)
++            else:
++                hb = hadamard_block(int(w.shape[1]))
++                rotated = rotate_weight(w.astype(mx.float32), hb)
++                levels = (1 << (args.weight_bits - 1)) - 1
++                scale = mx.maximum(mx.max(mx.abs(rotated), axis=1), 1e-8) / levels
++                codes = mx.clip(mx.round(rotated / scale[:, None]), -levels, levels).astype(mx.int8)
+             mx.eval(codes, scale)
+             tensors[f"{path}.codes"] = codes
+             tensors[f"{path}.scale"] = scale
+diff --git a/tests/test_image_pipeline.py b/tests/test_image_pipeline.py
+index dc37aec..5a88c5b 100644
+--- a/tests/test_image_pipeline.py
++++ b/tests/test_image_pipeline.py
+@@ -341,6 +341,9 @@ def test_decoder_w8a8_cache():
+         Path(d, "vae.safetensors").touch()
+         os.utime(Path(d, "vae.safetensors"), ns=(1, 1))
+         check(image_vae_cache_path(d, cache, mx.bfloat16) != entry, "a changed VAE file gets a new key")
++        load_image_vae_w8a8_cached(d, cache)
++        check(sorted(p.name for p in Path(cache).glob("image-decoder-w8a8-*")) ==
++              [image_vae_cache_path(d, cache, mx.bfloat16).name], "a new entry replaces the stale one")
+ 
+ 
+ def main() -> int:

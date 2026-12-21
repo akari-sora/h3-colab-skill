@@ -1,0 +1,423 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:32:06 +0800
+Subject: [PATCH 59/61] docs: README and performance page: the 4.82x
+ same-session headline, voice lines, lip-sync to a recording and P-Image-OSS
+ images; NOTICE
+
+The English README and docs/performance.en.md lead with the same-session control (441.3 -> 91.5 s, n=3,
+interleaved, md5 equal, profiled as in production) and keep the first claim (3.91x / 3.93x). The README gets a
+section per new job type with the two-Mac numbers, the samples and a weights and licence table (official links
+only); the performance page collects the new job types' speed with its limits; p-image.md lists each sample's
+request, seed and inputs and documents --w8a8-tile. NOTICE covers P-Image-OSS (Pruna AI) and Qwen3-VL-4B, the
+Comfy-Org LoRA, the derived 4-bit and W8A8 stores, the diffusers port (its header quoted), opencc, and that
+ComfyUI code was read for behaviour only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ NOTICE                 |  29 +++++++++--
+ README.md              |  96 ++++++++++++++++++++++++++++------
+ docs/p-image.md        |  20 ++++++-
+ docs/performance.en.md | 115 +++++++++++++++++++++++++++++++++++++----
+ 4 files changed, 229 insertions(+), 31 deletions(-)
+
+diff --git a/NOTICE b/NOTICE
+index f4e6138..62cbdf3 100644
+--- a/NOTICE
++++ b/NOTICE
+@@ -6,13 +6,25 @@ minimax-h3-mac (fork)
+ This repository is a fork of https://github.com/Argus-AiTeam/minimax-h3-mac, an MLX runtime for running MiniMax-H3
+ on Apple Silicon Macs. The upstream code is by Argus-AiTeam and its contributors and builds on the MiniMax-H3 MLX
+ port by PipeNetwork (https://github.com/PipeNetwork/minimax-h3-mlx). This fork adds changes for Apple M6 Macs
+-with 24 GB of memory. MODIFICATIONS.md lists every file this fork added, modified or deleted relative to
++with 24 GB of memory, voice lines, recording-driven clips and a P-Image-OSS image path. MODIFICATIONS.md lists every file this fork added, modified or deleted relative to
+ upstream; the git history records each change in detail.
+ 
+ Code
+ ----
+ The source code in this repository is licensed under the Apache License, Version 2.0 (see LICENSE).
+ 
++Parts of the image path follow the P-Image-OSS modular pipeline in Hugging Face diffusers (Apache License 2.0,
++"Copyright 2026 Pruna AI, The MiniMax and HuggingFace Teams"): the text connector in minimax_h3_mlx/image_text_encoder.py is a port of it, and the image
++decoder in minimax_h3_mlx/image_vae.py and the request layout in minimax_h3_mlx/image_pipeline.py are MLX
++re-implementations checked against it. scripts/p_image_reference.py runs diffusers itself as the reference.
++
++Picture sizing, packing order and some file layouts were matched to the behaviour of ComfyUI (GPL-3.0) and its
++node packs by reading their code; no code from them was copied into this repository.
++
++Dependency added by this fork: opencc-python-reimplemented 0.1.7 (Apache License 2.0), used to turn Traditional
++Chinese voice-line text into Simplified Chinese. The image path also uses mlx-vlm (MIT,
++https://github.com/Blaizzy/mlx-vlm), an existing dependency, for the Qwen3-VL text encoder.
++
+ Model weights
+ -------------
+ This repository does not contain or redistribute any model weights. The documentation links to the official sources:
+@@ -24,8 +36,16 @@ This repository does not contain or redistribute any model weights. The document
+ - Turbo LoRA (original release): https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora
+ - LightX2V Turbo: https://huggingface.co/lightx2v/Minimax-h3-Turbo
+ - pDMD 2-NFE LoRA: https://huggingface.co/pdmd2026/pdmd_2NFE_lora
+-
+-Model derivatives of MiniMax-H3 (quantized DiTs, LoRAs, the W8A8 store built by scripts/convert_int8_w8a8.py) remain
++- Ref2V Turbo 4-step LoRA (Comfy-Org): https://huggingface.co/Comfy-Org/MiniMax-H3
++- P-Image-OSS by Pruna AI: https://huggingface.co/PrunaAI/P-Image-OSS and
++  https://huggingface.co/PrunaAI/P-Image-OSS-Comfy (its LoRA). P-Image-OSS is based on MiniMax-H3 and is under the
++  MiniMax H3 Community License Agreement; its text encoder is also based on Qwen3-VL-4B by the Qwen team
++  (https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct), whose parts are under the Apache License 2.0 (see the
++  NOTICE, LICENSE and LICENSE-APACHE files in that repository).
++
++Model derivatives of MiniMax-H3 (quantized DiTs, LoRAs, P-Image-OSS, the 4-bit store built by
++scripts/build_stream_quant.py and the W8A8 stores built by scripts/convert_int8_w8a8.py and
++scripts/build_p_image_w8a8.py) remain
+ subject to the MiniMax H3 Community License Agreement and its Acceptable Use Policy, in addition to any licence of
+ their own. That agreement applies only within its "Applicable Territory", which excludes the European Union, the
+ United Kingdom, the Republic of Korea and the United States of America. Read the full agreement before downloading
+@@ -33,7 +53,8 @@ or running the weights.
+ 
+ Generated content
+ -----------------
+-All videos, frames and audio in this repository were generated by AI with MiniMax H3. The Acceptable Use Policy
++All videos, frames and audio in this repository were generated by AI with MiniMax H3; the pictures in
++docs/img/p-image-samples.jpg were generated by AI with P-Image-OSS. The Acceptable Use Policy
+ requires that machine-generated content shared in a public environment be clearly and prominently disclosed as
+ such.
+ 
+diff --git a/README.md b/README.md
+index a9636b2..9c035c2 100644
+--- a/README.md
++++ b/README.md
+@@ -4,21 +4,29 @@ English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
+ 
+ > This is a fork of [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) (Apache-2.0).
+ > The upstream project, built largely by the [Argus](https://github.com/lbx154/Argus) agent, runs MiniMax-H3 on Apple
+-> Silicon with MLX weight streaming. This fork adds every mode on a 24 GB Apple M6 Mac mini and an opt-in two-step
+-> fast path (branch `mac-m6`). Everything below the fast-path section is the upstream guide, kept up to date.
++> Silicon with MLX weight streaming. This fork adds every mode on a 24 GB Apple M6 Mac mini, an opt-in two-step
++> fast path, voice lines, lip-sync to a recording and P-Image-OSS images (branch `mac-m6`). Everything below those
++> sections is the upstream guide, kept up to date.
+ 
+-## New: 3.91x faster on a 24 GB Apple M6 (fast path, opt-in)
++## New: 4.8x faster on a 24 GB Apple M6 (fast path, opt-in)
+ 
+ ![Fox: stock vs fast path, run one after the other](docs/img/m6-fox-stock-vs-fast.webp)
+ 
+ <sub>AI-generated with MiniMax H3. Same prompt and seed. The two runs were made one after the other on the same
+-machine, not at the same time. Each timer replays that run's measured wall clock at 40x speed.</sub>
++machine, not at the same time. Each timer replays that run's measured wall clock at 40x speed (runs of the first
++claim, 2026-12-20).</sub>
+ 
+-On a Mac mini with an Apple M6 and 24 GB, an 864x480, 5-second clip with stereo audio takes **113.2 s
+-instead of 443.1 s** for the fox prompt and **113.0 s instead of
+-443.9 s** for a speech prompt. Each figure is the median of 3 interleaved runs per
+-prompt with warm caches and the profiler on, as the production tooling runs (an unprofiled check gives 3.75x); the
+-first run with the preset builds the caches and takes about 118 s. Peak memory falls from 7.9-8.5 GB to 6.1 GB.
++On a Mac mini with an Apple M6 and 24 GB, an 864x480, 5-second clip with stereo audio takes **91.5 s instead of
++441.3 s** for the fox prompt: **4.82x**. That is a same-session control (2026-12-21): the stock command and the fast
++path interleaved, n=3 each, the engine command timed with `/usr/bin/time` (real), the profiler on in both arms as the
++production tooling runs, and every repeat of an arm giving the same output (md5). The fast path here is the command
++the skill runs: the two-step preset below plus `--dit-cache-mb 6144`, `--video-vae-w8a8 fused` and
++`--w8a8-tile 128/64/4/2`, on an engine with the prefetch-overlap fix (94.3 s, 4.68x, without the tile). Its 6 GB buffer cache raises peak memory to about 10 GB (6.1 GB without it; stock 7.9-8.5
++GB).
++
++The first claim (2026-12-20), without those two flags, was 113.2 s against 443.1 s for the fox prompt (3.91x) and
++113.0 s against 443.9 s for a speech prompt (3.93x), n=3 interleaved; there a cold first run took about 118 s and an
++unprofiled check gave 3.75x.
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](docs/img/perf-walltime.svg)
+ 
+@@ -40,6 +48,58 @@ The full preset command, the weights (official links only), the per-switch A/B,
+ method and the limits are in **[docs/performance.en.md](docs/performance.en.md)**. All of it was measured on one
+ device with one seed for timing; the stock path is unchanged.
+ 
++## New: voice lines, lip-sync to a recording, and images (opt-in)
++
++Three kinds of job the stock command line cannot express. Every switch is off by default, and a command that uses
++none of them runs the same code (the stock clip keeps its md5). Times are the engine's wall clock, warm, median of 3
++unless noted; a job runner adds its own process start and checks on top.
++
++![Voice lines, recording-driven clips and images on two Macs](docs/img/perf-jobs.svg)
++
++### Voice lines
++
++`--audio-only` renders only the sound of a Ref2VA clip, on a 32x32 canvas, and writes a WAV. `--ref-audio` on its
++own gives it the voice of up to three reference recordings. With a 4-bit Ref2VA DiT (built one shard at a time by
++`scripts/build_stream_quant.py`) whose blocks stay loaded (`--dit-resident-gb`), a 5.1 s line takes **15.45 s on the
++24 GB M6** (64.3-64.7 s with the stock command; peak about 12.7 GB) and **6.1 s on an M5 Ultra** (32.4 s). The 4-bit
++DiT scores like BF16 over four voices (character error rate 0, mean DNSMOS SIG 3.26 against 3.27) but changes the
++voice slightly (speaker similarity 0.91 to the BF16 line at the same seed, one line). `scripts/generate_worker.py` runs several
++lines in one process: a batch of five took 14 % less on the M5 Ultra, every WAV identical to its single run.
++
++### Lip-sync to a recording
++
++`--drive-audio FILE` locks a recording (speech or singing) into the clip's own audio rows: they are clean at every
++forward and never stepped, and the mp4's sound is the recording itself (correlation 0.99998). The picture is
++generated to match it. Every locked clip is at SyncNet offset 0, and in all five text-only pairs it scores higher
++than the unlocked control's picture with the recording muxed in (confidence 5.81-5.98 against 4.74-5.48). A 5 s
++480x864 clip takes **276.8 s on the M6** with a W8A8 Ref2VA DiT (404.9 s with BF16; one run each) and **53.7-56.7 s on the M5
++Ultra** (62.8 s with BF16 resident). The W8A8 DiT gives another clip for the same seed with similar scores (SyncNet
++4.89 against 5.10 over four clips on the M5 Ultra, 6.33 against 6.05 on the M6; sharpness alike).
++
++### Images with P-Image-OSS
++
++`python -m minimax_h3_mlx.image_cli` runs Pruna AI's [P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS), an
++image model built on MiniMax-H3, on this engine: text to image, and editing with 1 to 8 input pictures. A 1024x1024
++image takes **27.4 s on the M6** and **6.1 s on the M5 Ultra**; 2048x2048 takes **79.8 s** and **17.4 s** (merged
++W8A8 store). On the same M5 Ultra, diffusers on PyTorch (MPS, BF16) takes 5.6-5.9 s per 1K image after a 17.7 s load
++and 22.3 s per 2K image. `--batch` runs several pictures in one process (a 1K picture in a batch: 3.7 s), each PNG
++byte-identical to its single run.
++
++![P-Image-OSS: text to image and edits](docs/img/p-image-samples.jpg)
++
++<sub>AI-generated with P-Image-OSS on this engine: a fox in snow (text to image), the same fox with a red scarf
++(an edit), the fox wearing the hat of picture 4 (a two-picture edit), and the hat (text to image).</sub>
++
++Weights (official links only; this repository mirrors none):
++
++| Job | Weights | Licence |
++|---|---|---|
++| Voice lines, lip-sync | MiniMax-H3 Ref2VA transformer ([MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)) and the Ref2V Turbo 4-step LoRA ([Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3), converted with `scripts/convert_comfy_lora_to_mlx.py`); a 4-bit store you build with `scripts/build_stream_quant.py` (about 25 GB) or a W8A8 store with `scripts/convert_int8_w8a8.py` (about 18 GB) | MiniMax H3 Community License |
++| Images | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) and its LoRA in [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), pinned in `minimax_h3_mlx/p_image_assets.json` and fetched with `scripts/fetch_p_image.py` (about 15 GB); optionally a merged W8A8 store from `scripts/build_p_image_w8a8.py` | MiniMax H3 Community License; the text encoder's Qwen3-VL-4B parts Apache-2.0 |
++
++Switches, recipes, quality gates and every measurement: [docs/audio-jobs.md](docs/audio-jobs.md),
++[docs/p-image.md](docs/p-image.md), and the performance page [docs/performance.en.md](docs/performance.en.md#voice-lines-recording-driven-clips-and-images).
++
+ > **No cloud GPU and no 80 GB discrete VRAM required.** With MLX weight streaming, this project runs the original MiniMax-H3 BF16 DiT and BF16 text encoder on a **24 GB Apple M4 Pro MacBook Pro**, producing 1344×768 video with stereo audio entirely on-device.
+ 
+ ## Every mode on a 24 GB Apple M6 Mac mini (branch `mac-m6`)
+@@ -63,11 +123,6 @@ and continuing a clip (Ref2VA), and runs the same INT8 recipe 2.1x faster than t
+ 
+ Measurements, flags and what each fix was: [docs/apple-m6-24gb.md](docs/apple-m6-24gb.md).
+ 
+-**Voice lines and recording-driven clips** (opt-in switches): a 5.1 s spoken line on a 32x32 canvas, sound only,
+-optionally in the voice of reference recordings, in 15.5 s on the 24 GB M6 (64.3 s with the stock command) and
+-6.1 s on an M5 Ultra; and a clip whose sound is a given recording, with the picture generated to match it (lip sync
+-by SyncNet at offset 0). Switches, recipe, timings and quality gates: [docs/audio-jobs.md](docs/audio-jobs.md).
+-
+ ## Proven end-to-end on a real MacBook
+ 
+ The full pipeline was measured on:
+@@ -488,6 +543,9 @@ Conversion changes only the MLX packaging and index layout; it does not change t
+ - LightX2V Turbo v1.0 768p: <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Original Larry Turbo LoRA release: <https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA (fast path): <https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
++- Comfy-Org Ref2V Turbo 4-step LoRA (voice lines, lip-sync): <https://huggingface.co/Comfy-Org/MiniMax-H3>
++- P-Image-OSS by Pruna AI (images): <https://huggingface.co/PrunaAI/P-Image-OSS>, LoRA <https://huggingface.co/PrunaAI/P-Image-OSS-Comfy>
++- Qwen3-VL-4B (P-Image-OSS text encoder base): <https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct>
+ 
+ ---
+ 
+@@ -499,6 +557,9 @@ This project builds on the work of the following projects and teams:
+ - **Argus-AiTeam:** repository maintenance and continued Apple Silicon optimization: <https://github.com/Argus-AiTeam/minimax-h3-mac>
+ - **MiniMaxAI:** the MiniMax-H3 model, architecture, and official base weights: <https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - **PipeNetwork:** the early MiniMax-H3 MLX port and community foundation that provided an important basis for this Mac localization: <https://github.com/PipeNetwork/minimax-h3-mlx>
++- **Pruna AI:** P-Image-OSS, the image model the image path runs: <https://huggingface.co/PrunaAI/P-Image-OSS>
++- **Comfy-Org:** the Ref2V Turbo LoRA used for voice lines and recording-driven clips: <https://huggingface.co/Comfy-Org/MiniMax-H3>
++- **Hugging Face diffusers** (the P-Image-OSS reference pipeline) and **mlx-vlm** (the Qwen3-VL text encoders in MLX).
+ 
+ Powered by MiniMax H3.
+ 
+@@ -522,9 +583,12 @@ Powered by MiniMax H3.
+ - **Model weights:** this repository contains no weights; every link points to the official source. MiniMax-H3 is under the
+   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and so are its
+   "Model Derivatives" as that licence defines them (such as the INT8 DiT, the Turbo and pDMD LoRAs and the W8A8 store
+-  you build), in addition to any licence of their own (the pDMD LoRA, for example, is tagged Apache-2.0). That licence
++  you build), in addition to any licence of their own (the pDMD LoRA, for example, is tagged Apache-2.0). P-Image-OSS by Pruna AI
++  and the Comfy-Org Ref2V Turbo LoRA are under the same MiniMax licence; P-Image-OSS's text encoder is also based on
++  Qwen3-VL-4B, whose parts are under Apache-2.0. That licence
+   applies only in its "Applicable Territory", which excludes the European Union, the United Kingdom, the Republic of
+   Korea and the United States of America. It includes an Acceptable Use Policy. Read it before downloading.
+ - **Outputs:** the Acceptable Use Policy requires clearly and prominently disclosing machine-generated content shared
+-  in public. Every clip and frame in this repository is AI-generated with MiniMax H3.
++  in public. Every clip and frame in this repository is AI-generated with MiniMax H3, and the pictures are
++  AI-generated with P-Image-OSS.
+ - See [NOTICE](NOTICE) for the required notice and attribution.
+diff --git a/docs/p-image.md b/docs/p-image.md
+index 3400e96..4ae4928 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -81,6 +81,7 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--batch JOBS.json` | several pictures in one process, each component loaded once | each PNG byte-identical to its single run |
+ | `--dit-resident-gb N` | keep up to N GB of streamed blocks (with their W8A8 projections) after their first forward | same values |
+ | `--w8a8-prefetch` | read block i+1's W8A8 projections while block i runs (since the prefetch-overlap fix the read really overlaps) | bit-identical |
++| `--w8a8-tile TM/TN/NSG/SWZ` | one int8 GEMM tile for every W8A8 projection | bit-identical; slower for 2K pictures, so not used here |
+ | `--extra-ref-max-pixels 1048576` | pictures 2..N at up to 1 MP in the VAE (picture 1 keeps the canvas area) | changed, identical to the eye in the test below |
+ | `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture, `scripts/bench_picture_encode.py`) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |
+@@ -214,8 +215,8 @@ overlaps block i's GPU work. Interleaved on the M6, md5 equal on every run, peak
+ | 1024², 10 GB resident, with the fix | 2.49 | 24.0 s | 12.5 GB |
+ 
+ With the read overlapping, resident blocks pay only while a block's work is shorter than its read (about 45 ms at
+-1,061 rows, 180 ms at 4,135). The GEMM tile 128/64/4/2, faster in isolation (below), was slower in the pipeline once the read
+-overlapped, so the engine keeps its default tiles: 2048² 9.66 / 9.57 against 8.84 / 8.82 / 8.91 s per step, 1024² 2.93 against 2.91.
++1,061 rows, 180 ms at 4,135). The GEMM tile 128/64/4/2, faster in isolation (below), was slower for pictures once the read
++overlapped, so `--w8a8-tile` (default off) is not used for images; the video fast path uses it (95.8 -> 92.6 s): 2048² 9.66 / 9.57 against 8.84 / 8.82 / 8.91 s per step, 1024² 2.93 against 2.91.
+ 
+ ### Few-step (pDMD 2-NFE LoRA stacked on the P-Image LoRA, M5 Ultra streamed, 2048²)
+ 
+@@ -274,3 +275,18 @@ In the pipeline (forward profiler, 2048², before the fix) the four projections
+ | W8A8 fused | 5.63 | 54.2 dB |
+ | W8A8 fused + 16 tiles per batch | 2.94 | 54.2 dB |
+ | 512-pixel tiles | | 23.8 dB: changes the picture, not used |
++
++## The sample pictures
++
++`docs/img/p-image-samples.jpg` shows four 2048x2048 results of this image path (merged W8A8 store, 8 steps), made
++on the M5 Ultra through the skill in one batch job. The requests as the engine received them:
++
++| | task | request | seed | input pictures | engine time |
++|---|---|---|---:|---|---:|
++| 1 | text to image | A red fox standing in fresh snow in a quiet birch forest, soft morning light, photoreal wildlife photograph, shallow depth of field. | 7 | | 20.7 s |
++| 2 | edit | Give the fox in `<Picture 1>` a red knitted scarf around its neck. Keep everything else exactly the same. | 7 | 1 | 46.9 s |
++| 3 | two-picture edit | The fox from `<Picture 1>` wearing the straw sun hat from `<Picture 2>`. Keep the fox, the snow and the forest the same. | 7 | 1, then 4 | 60.4 s |
++| 4 | text to image | A product photograph of a wide-brimmed straw sun hat with a black ribbon, on a plain white background. | 11 | | |
++
++The times are each picture's own engine time in the batch; the first picture's includes the loads the batch shares.
++All four are AI-generated with P-Image-OSS.
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 0419d5e..f7c03bc 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -1,18 +1,37 @@
+ # Two-step fast path on an Apple M6 Mac mini, 24 GB
+ 
+-On an Apple M6 Mac mini with 24 GB, the fast path makes a 864x480, 5-second clip with stereo audio in
+-**113.2 s instead of 443.1 s (3.91x)** for the fox prompt and in
+-**113.0 s instead of 443.9 s (3.93x)** for a speech prompt. These are the n = 3 claim, timed with the profiler on, as
+-the production tooling runs; an unprofiled check (n = 1, fox) gives 3.75x.
+-Peak memory drops from 7.9-8.5 GB to 6.1 GB. Every switch is a command-line flag and is off by default, so the stock
+-path is unchanged.
++On an Apple M6 Mac mini with 24 GB, the fast path as the skill runs it makes an 864x480, 5-second clip with stereo
++audio in **91.5 s instead of 441.3 s (4.82x)** for the fox prompt, against a same-session control (below). Every
++switch is a command-line flag and is off by default, so the stock path is unchanged.
++
++The first claim (2026-12-20), with the preset alone, was **113.2 s instead of 443.1 s (3.91x)** for the fox prompt and
++**113.0 s instead of 443.9 s (3.93x)** for a speech prompt; most of this page documents that claim and its method.
++
++## Same-session control (2026-12-21)
++
++The stock command and the fast path as the skill runs it, interleaved in one session, n=3 each: fox prompt, seed
++43, 864x480, 5 s, the engine command timed with `/usr/bin/time` (real), the profiler on in both arms as the
++production tooling runs. Every repeat of an arm gave the same mp4 and WAV (md5).
++
++| Arm | Runs | Median | vs stock |
++|---|---|---:|---:|
++| Stock: Turbo-v4 LoRA, 4 NFE (same output as the first claim's control) | 441.29, 441.37, 440.22 s | 441.3 s | 1.00x |
++| Fast path, default GEMM tiles: the preset below + `--dit-cache-mb 6144` + `--video-vae-w8a8 fused` | 94.13, 95.06, 94.34 s | 94.3 s | 4.68x |
++| Fast path as the skill runs it: the same + `--w8a8-tile 128/64/4/2` | 91.38, 91.46, 91.65 s | **91.5 s** | **4.82x** |
++
++The added flags are in the switch table: `--dit-cache-mb 6144` (md5-identical, peak about 9.8 GB instead of
++6.1 GB), the fused int8 video decoder (PSNR 51.9 dB against bf16) and the GEMM tile (md5-identical; both fast-path
++arms gave the same mp4 and WAV). The prefetch-overlap fix
++of `--w8a8-prefetch`, which landed with the image path, took this command from 102.2 s to 95.8 s before this round
++(medians of 3 and 4, same output).
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](img/perf-walltime.svg)
+ 
+ ![Fox, stock vs fast path, run one after the other](img/m6-fox-stock-vs-fast.webp)
+ 
+ <sub>AI-generated with MiniMax H3. The two runs were made one after the other on the same machine, not at the same
+-time. Each timer replays that run's measured wall clock at 40x speed. Only the fox prompt is shown.</sub>
++time. Each timer replays that run's measured wall clock at 40x speed (runs of the first claim). Only the fox prompt
++is shown.</sub>
+ 
+ ## What the fast path is
+ 
+@@ -137,6 +156,7 @@ rows are measured against the fast path, one run each, in a third session.
+ | `--audio-extra-steps 1 --audio-extra-context draft` | the same forward, with the draft video rows as context | about +15 s | new audio (see below) |
+ | `--dit-cache-mb 6144` (faster preset) | keeps an MLX buffer cache of up to 6,144 MB during the DiT forwards, so intermediates are recycled instead of freshly allocated | -4.1 s; peak about 9.8 GB | md5-identical |
+ | `--video-vae-w8a8 fused` instead of `all` (faster preset) | as `all`, plus the norms, bias, residual and Q/K norm + rotary fused around the int8 matrix multiplies | -3.1 s | raw-frame PSNR 51.9 dB vs bf16; WAV identical |
++| `--w8a8-tile 128/64/4/2` (as the skill runs it) | one int8 GEMM tile for every W8A8 projection of the DiT | -2.8 s (94.3 -> 91.5 s, same session, n=3) | md5-identical |
+ 
+ "md5-identical" means the MP4 and WAV files have the same md5 as without the switch, at the same seed.
+ 
+@@ -230,12 +250,89 @@ the speech prompt only.
+   that difference rather than quality.
+ - **Not the default.** Every switch is opt-in. The stock path and its output are unchanged.
+ 
++## Voice lines, recording-driven clips and images
++
++These three job types came after the fast path. Their full write-ups, with every switch, the quality gates and the
++raw tables, are [docs/audio-jobs.md](audio-jobs.md) and [docs/p-image.md](p-image.md); this section collects the
++speed on two Macs:
++
++- an Apple M6 Mac mini with 24 GB, where the DiT blocks are streamed from the SSD;
++- an Apple M5 Ultra with 256 GB, where the blocks stay loaded where they fit.
++
++Times are the wall clock of the engine process (`/usr/bin/time -l`), warm page cache and warm caches, median of 3
++unless n is given. A job runner around the engine adds its own process start and checks. Every switch is off by
++default; the stock commands keep their output (md5) on both Macs.
++
++![Each job on two Macs](img/perf-jobs.svg)
++
++### Voice lines
++
++![A 5.1 s voice line, stock command to recipe](img/perf-voice.svg)
++
++A 5.1 s line (17 characters), seed 2, 4 NFE:
++
++| Route | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| Stock command (BF16 DiT streamed, picture decoded, mp4) | 64.3 / 64.7 s (n=2) | 32.4 s |
++| The recipe: `--audio-only`, 4-bit Ref2VA DiT, blocks resident, AdaLN cache, fast text stream, fused kernels, no profiler | **15.45 s** | **6.1 s** |
++| The recipe on the BF16 DiT (no 4-bit build) | 39.6 s | |
++| The recipe with a W8A8 Ref2VA DiT | 24.8 s streamed, 21.1 s with 8 GB of blocks kept (n=3) | 6.04 s (n=3) |
++| 15 s line (63 characters): stock command / recipe | 78.0 s (n=1) / 31.5 s | 42.5 s (n=1) / 11.9 s |
++| Five lines in one process (`scripts/generate_worker.py`) against five processes | 123.0 s against 128.6 s | 39.4 s against 45.8 s |
++
++The 4-bit DiT is the fastest route on the 24 GB Mac, where only it stays resident. The W8A8 DiT is fastest on the
++M5 Ultra. Quality over four voices, two seeds each: character error rate 0 for BF16 and 4-bit, mean DNSMOS SIG 3.27
++and 3.26; the W8A8 line is closer to the BF16 voice (speaker similarity 0.990) than the 4-bit line (0.935; four lines at
++seed 3 on the M5 Ultra).
++
++### Recording-driven clips
++
++A 5.15 s English speech recording locked with `--drive-audio`, 480x864, 4 NFE, text-only prompt, seed 7, one run
++each unless marked:
++
++| Route | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| Plain command | 511.5 s | 150.3 s (median of 5) |
++| Same-output switches (fused kernels, buffer recycling, fast text stream, decoder-only VAE) | 461.7 s | |
++| + BF16 blocks resident | does not fit | 80.2 s |
++| + int8 fused video VAE decode | 397.3 s | 62.8 s (n=3) |
++| W8A8 Ref2VA DiT instead of BF16 | **276.8 s** | **53.7-56.7 s** (four clips) |
++
++A picture + voice reference clip (480x864, streamed, one run each): BF16 479.0 s and W8A8 388.0 s on the M6, 136.2 s
++and 124.7 s on the M5 Ultra. Every locked clip is at SyncNet offset 0; the mp4's sound is the recording (correlation 0.99998).
++
++### Images (P-Image-OSS)
++
++Merged W8A8 store, 8 forwards:
++
++| Job | M6 24 GB (blocks streamed) | M5 Ultra 256 GB (resident) |
++|---|---:|---:|
++| Text to image, 1024x1024 | **27.4 s** | **6.1 s** |
++| Text to image, 2048x2048 | **79.8 s** | **17.4 s** |
++| Edit with one picture, 2048x2048 | 272.2 s (before the prefetch fix) | 46.0 s |
++| diffusers on PyTorch (MPS, BF16), same Mac | | 5.6-5.9 s per 1K image after a 17.7 s load; 22.3 s per 2K image |
++| A 1K picture inside `--batch` | | 3.7 s |
++
++On the M6 the image path was limited by block reads until `--w8a8-prefetch` really overlapped them: 1K went from
++43.6 to 27.4 s and 2K from 104.2 to 79.8 s, md5 equal (see [docs/p-image.md](p-image.md)).
++
++### Limits of these numbers
++
++- One Mac of each kind, one prompt per job (four voices for the voice-line quality gate), and n as given in each
++  table; several figures are single runs.
++- The W8A8 and 4-bit DiTs give a different clip or line for the same seed. Their quality was compared by scores
++  (SyncNet, DNSMOS, character error rate, speaker similarity, sharpness) and by eye, not by a fidelity number
++  against BF16.
++- Engine times only. Through a job runner the same voice line takes longer (process start, checks, the cut of the
++  lead-in).
++
+ ## Reproducing the figures
+ 
+ ```bash
+-python scripts/make_perf_figures.py            # docs/img/perf-*.svg from docs/data/m6-fast-path.json
++python scripts/make_perf_figures.py            # docs/img/perf-*.svg from docs/data/*.json
+ python scripts/make_perf_figures.py --check    # exit 1 if a chart is out of date
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
+ ```
+ 
+-The data file holds every number on this page, including each run's wall clock and the profile stage times.
++The data files hold every number on this page: `docs/data/m6-fast-path.json` (the fast path, with each run's wall
++clock and the profile stage times) and `docs/data/new-job-types.json` (the newer job types).

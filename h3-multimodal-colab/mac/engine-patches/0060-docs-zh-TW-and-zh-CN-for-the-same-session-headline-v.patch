@@ -1,0 +1,553 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:32:06 +0800
+Subject: [PATCH 60/61] docs: zh-TW and zh-CN for the same-session headline,
+ voice lines, lip-sync to a recording and P-Image-OSS images
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.zh-CN.md           |  79 +++++++++++++++++++++++++----
+ README.zh-TW.md           |  82 +++++++++++++++++++++++++-----
+ docs/performance.zh-CN.md | 103 ++++++++++++++++++++++++++++++++++---
+ docs/performance.zh-TW.md | 104 +++++++++++++++++++++++++++++++++++---
+ 4 files changed, 329 insertions(+), 39 deletions(-)
+
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 1d7c09d..77e46d7 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -4,19 +4,24 @@
+ 
+ > 本仓库是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork。
+ > 上游项目主要由 [Argus](https://github.com/lbx154/Argus) Agent 完成，通过 MLX 权重流式加载在 Apple Silicon 上运行
+-> MiniMax-H3。这个 fork 让所有模式都能在 24GB 的 Apple M6 Mac mini 上运行，并加入一条需手动开启的两步快速路径
+-> （`mac-m6` 分支）。快速路径一节之后的内容是上游指南，并保持更新。
++> MiniMax-H3。这个 fork 让所有模式都能在 24GB 的 Apple M6 Mac mini 上运行，并加入需手动开启的两步快速路径、配音、
++> 对口型和 P-Image-OSS 图片（`mac-m6` 分支）。这些章节之后的内容是上游指南，并保持更新。
+ 
+-## 新增：24GB Apple M6 上快 3.91x（快速路径，需手动开启）
++## 新增：24GB Apple M6 上快 4.8x（快速路径，需手动开启）
+ 
+ ![狐狸：原版与快速路径，先后运行](docs/img/m6-fox-stock-vs-fast.webp)
+ 
+ <sub>由 MiniMax H3 AI 生成。提示词和种子相同。两次运行在同一台机器上先后进行，并非同时运行。
+-每个计时器以 40 倍速回放该次运行实测的耗时。</sub>
++每个计时器以 40 倍速回放该次运行实测的耗时（第一次结论的那两次运行，2026-12-20）。</sub>
+ 
+-在一台 Apple M6、24GB 内存的 Mac mini 上，生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+-**113.2 s，而不是 443.1 s**；语音提示词用时 **113.0 s，而不是
+-443.9 s**。每个数字都是每个提示词 3 次交替运行的中位数（缓存命中，且与生产工具一样开着剖析器；不开剖析的检查为 3.75x；同一预设的第一次运行要构建缓存，约 118 秒）。峰值内存从 7.9-8.5 GB 降到 6.1 GB。
++在一台 Apple M6、24GB 内存的 Mac mini 上，生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时 **91.5 s，
++而不是 441.3 s：4.82x**。这是同一会话的对照（2026-12-21）：原版命令与快速路径交替运行，各 3 次，用
++`/usr/bin/time`（real）计时引擎命令，两边都像生产工具一样开着剖析器，每组重复运行的输出都相同（md5）。这里的快速
++路径是 skill 实际运行的命令：下面的两步预设加上 `--dit-cache-mb 6144`、`--video-vae-w8a8 fused` 和
++`--w8a8-tile 128/64/4/2`，引擎已包含预取重叠的修复（不加 tile 为 94.3 s，4.68x）。它的 6 GB 缓冲缓存让峰值内存升到约 10 GB（不用它为 6.1 GB；原版命令 7.9-8.5 GB）。
++
++第一次结论（2026-12-20）没有这两个参数：狐狸提示词 113.2 s 对 443.1 s（3.91x），语音提示词 113.0 s 对 443.9 s
++（3.93x），各 3 次交替运行；当时冷启动的第一次运行约 118 秒，不开剖析的检查为 3.75x。
+ 
+ ![耗时：原版、早期快速路径与快速路径](docs/img/perf-walltime.svg)
+ 
+@@ -37,6 +42,53 @@
+ **[docs/performance.zh-CN.md](docs/performance.zh-CN.md)**。全部结果都在一台设备上测得，计时只用一个种子；
+ 原版路径保持不变。
+ 
++## 新增：配音、对口型和图片（需手动开启）
++
++原样命令行无法表达的三类任务。每个开关默认关闭，不用这些开关的命令运行的仍是原来的代码（原版视频的 md5 不变）。时间是
++引擎进程的墙钟时间，缓存已预热，除注明外为 3 次运行的中位数；任务调度器在此之上还会加上自己的进程启动与检查时间。
++
++![两台 Mac 上的配音、录音驱动的视频与图片](docs/img/perf-jobs.svg)
++
++### 配音
++
++`--audio-only` 只生成 Ref2VA 视频的声音，画面为 32x32，输出 WAV。单独使用 `--ref-audio` 时，可用最多三段参考录音的
++音色。使用 4-bit 的 Ref2VA DiT（由 `scripts/build_stream_quant.py` 逐个分片构建）并让其 block 常驻内存
++（`--dit-resident-gb`），一句 5.1 秒的台词在 **24 GB 的 M6 上需 15.45 秒**（原样命令 64.3-64.7 秒；峰值约 12.7 GB），
++**在 M5 Ultra 上需 6.1 秒**（原样命令 32.4 秒）。在四种音色上，4-bit DiT 的得分与 BF16 相当（字错误率 0，DNSMOS SIG
++均值 3.26 对 3.27），但音色略有变化（与同一种子下 BF16 台词的说话人相似度为 0.91，一句台词）。`scripts/generate_worker.py`
++在一个进程里运行多句台词：五句一批在 M5 Ultra 上少用 14 % 的时间，每个 WAV 都与单独运行的结果完全相同。
++
++### 对口型（录音驱动的视频）
++
++`--drive-audio FILE` 把一段录音（说话或唱歌）锁定在视频自己的音频行里：这些行在每次前向时都是干净的、从不参与去噪
++步进，mp4 的声音就是这段录音本身（相关系数 0.99998）。画面则随录音生成。每段锁定的视频 SyncNet 偏移都是 0；在全部
++五组纯文本对照中，它的得分都高于“未锁定的对照画面再混入录音”的结果（置信度 5.81-5.98 对 4.74-5.48）。一段 5 秒
++480x864 的视频，用 W8A8 的 Ref2VA DiT **在 M6 上需 276.8 秒**（BF16 为 404.9 秒；各一次），**在 M5 Ultra 上需 53.7-56.7 秒**
++（BF16 常驻为 62.8 秒）。W8A8 DiT 在同一种子下给出另一段视频，得分相近（SyncNet：M5 Ultra 上四段视频 4.89 对 5.10，
++M6 上 6.33 对 6.05；清晰度相当）。
++
++### 用 P-Image-OSS 生成图片
++
++`python -m minimax_h3_mlx.image_cli` 在本引擎上运行 Pruna AI 的 [P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS)
++（基于 MiniMax-H3 的图片模型）：文生图，以及用 1 到 8 张输入图片做编辑。1024x1024 的图片 **在 M6 上需 27.4 秒**，
++**在 M5 Ultra 上需 6.1 秒**；2048x2048 分别需 **79.8 秒** 和 **17.4 秒**（合并后的 W8A8 权重目录）。在同一台
++M5 Ultra 上，PyTorch（MPS，BF16）上的 diffusers 生成一张 1K 图片需 5.6-5.9 秒（另加 17.7 秒加载），一张 2K 图片
++需 22.3 秒。`--batch` 在一个进程里运行多张图片（批中一张 1K 图片：3.7 秒），每个 PNG 都与单独运行的结果逐字节相同。
++
++![P-Image-OSS：文生图与改图](docs/img/p-image-samples.jpg)
++
++<sub>由 P-Image-OSS 在本引擎上 AI 生成：雪地里的狐狸（文生图）、同一只狐狸围上红围巾（改图）、戴上第 4 张的帽子（两张图的改图），以及那顶帽子（文生图）。</sub>
++
++权重（只附官方链接；本仓库不镜像任何权重）：
++
++| 任务 | 权重 | 许可证 |
++|---|---|---|
++| 配音、对口型 | MiniMax-H3 Ref2VA transformer（[MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)）与 Ref2V Turbo 4-step LoRA（[Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)，用 `scripts/convert_comfy_lora_to_mlx.py` 转换）；自己用 `scripts/build_stream_quant.py` 构建的 4-bit 权重目录（约 25 GB），或用 `scripts/convert_int8_w8a8.py` 构建的 W8A8 权重目录（约 18 GB） | MiniMax H3 Community License |
++| 图片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 及其 LoRA（[PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy)），版本固定在 `minimax_h3_mlx/p_image_assets.json` 中，用 `scripts/fetch_p_image.py` 下载（约 15 GB）；可选：用 `scripts/build_p_image_w8a8.py` 构建合并后的 W8A8 权重目录 | MiniMax H3 Community License；文本编码器中 Qwen3-VL-4B 的部分为 Apache-2.0 |
++
++开关、做法、质量检查与全部测量：[docs/audio-jobs.md](docs/audio-jobs.md)、[docs/p-image.md](docs/p-image.md)（英文），
++以及性能页 [docs/performance.zh-CN.md](docs/performance.zh-CN.md)。
++
+ > **不用云端 GPU，不用 80GB 显存。** 这个项目让一台 **24GB 内存的 Apple M4 Pro MacBook Pro**，通过 MLX 流式加载，直接运行 MiniMax-H3 原始 BF16 DiT、原始 BF16 Text Encoder，并生成带立体声音频的 1344×768 视频。
+ 
+ ## 24GB Apple M6 Mac mini 上跑通所有模式（`mac-m6` 分支）
+@@ -60,8 +112,6 @@
+ 
+ 实测数据、参数与每项修复：[docs/apple-m6-24gb.md](docs/apple-m6-24gb.md)（英文）。
+ 
+-**配音与锁音**（开关可选）：32x32 画面只出声音的一句 5.1 秒台词，可用参考录音的音色；24 GB 的 M6 需要 15.5 秒（原样命令 64.3 秒），M5 Ultra 6.1 秒。以及声音就是给定录音、画面跟着它生成的视频（SyncNet 偏移 0）。开关、做法、时间与质量检查：[docs/audio-jobs.md](docs/audio-jobs.md)（英文）。
+-
+ ## 已经真实跑通
+ 
+ 我们在以下设备上完成了端到端实测：
+@@ -484,6 +534,9 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ - LightX2V Turbo v1.0 768p：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Larry Turbo LoRA 原始发布：<https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA（快速路径）：<https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
++- Comfy-Org Ref2V Turbo 4-step LoRA（配音、对口型）：<https://huggingface.co/Comfy-Org/MiniMax-H3>
++- Pruna AI 的 P-Image-OSS（图片）：<https://huggingface.co/PrunaAI/P-Image-OSS>，LoRA <https://huggingface.co/PrunaAI/P-Image-OSS-Comfy>
++- Qwen3-VL-4B（P-Image-OSS 文本编码器的基础）：<https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct>
+ 
+ ---
+ 
+@@ -495,6 +548,9 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ - **Argus-AiTeam**：本仓库维护与 Apple Silicon 持续优化：<https://github.com/Argus-AiTeam/minimax-h3-mac>
+ - **MiniMaxAI**：MiniMax-H3 模型、架构及官方基础权重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - **PipeNetwork**：MiniMax-H3 的早期 MLX 移植与社区基础实现，为本仓库的 Mac 本地化工作提供了重要基础：<https://github.com/PipeNetwork/minimax-h3-mlx>
++- **Pruna AI**：图片路径运行的图片模型 P-Image-OSS：<https://huggingface.co/PrunaAI/P-Image-OSS>
++- **Comfy-Org**：配音与录音驱动的视频所用的 Ref2V Turbo LoRA：<https://huggingface.co/Comfy-Org/MiniMax-H3>
++- **Hugging Face diffusers**（P-Image-OSS 参考管线）与 **mlx-vlm**（MLX 上的 Qwen3-VL 文本编码器）。
+ 
+ Powered by MiniMax H3.
+ 
+@@ -517,8 +573,9 @@ Powered by MiniMax H3.
+   每个文件都列在 [MODIFICATIONS.md](MODIFICATIONS.md) 中。
+ - **模型权重：** 本仓库不包含任何权重，所有链接都指向官方来源。MiniMax-H3 受 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)
+   约束；该许可证所定义的“Model Derivatives”（例如 INT8 DiT、Turbo 与 pDMD LoRA、你自己构建的 W8A8 权重目录）同样
+-  受其约束，并另受各自的许可证约束（例如 pDMD LoRA 标注为 Apache-2.0）。该许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
++  受其约束，并另受各自的许可证约束（例如 pDMD LoRA 标注为 Apache-2.0）。Pruna AI 的 P-Image-OSS 与 Comfy-Org 的
++  Ref2V Turbo LoRA 同样采用 MiniMax 许可证；P-Image-OSS 的文本编码器也基于 Qwen3-VL-4B，其中这部分为 Apache-2.0。该许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
+   许可证中包含可接受使用政策（Acceptable Use Policy）。下载前请先阅读。
+ - **生成内容：** 可接受使用政策要求，在公开场合发布机器生成的内容时，必须清楚、显著地标明。本仓库中的每段视频和每一帧
+-  都是由 MiniMax H3 AI 生成的。
++  都是由 MiniMax H3 AI 生成的，图片则由 P-Image-OSS AI 生成。
+ - 必需的声明与署名见 [NOTICE](NOTICE)。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 8fb0fa0..dcec134 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -4,20 +4,24 @@
+ 
+ > 本儲存庫是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork。
+ > 上游專案主要由 [Argus](https://github.com/lbx154/Argus) agent 打造，透過 MLX 權重串流在 Apple Silicon 上執行
+-> MiniMax-H3。這個 fork 新增：在 24GB Apple M6 Mac mini 上跑通所有模式，以及一條需主動開啟的兩步快速路徑（`mac-m6`
+-> 分支）。快速路徑一節以下是上游的指南，並持續更新。
++> MiniMax-H3。這個 fork 新增：在 24GB Apple M6 Mac mini 上跑通所有模式、一條需主動開啟的兩步快速路徑、配音、對嘴到錄音，
++> 以及 P-Image-OSS 圖片（`mac-m6` 分支）。這幾節以下是上游的指南，並持續更新。
+ 
+-## 新增：在 24GB Apple M6 上快 3.91x（快速路徑，需主動開啟）
++## 新增：在 24GB Apple M6 上快 4.8x（快速路徑，需主動開啟）
+ 
+ ![狐狸：原始設定與快速路徑，先後執行](docs/img/m6-fox-stock-vs-fast.webp)
+ 
+ <sub>由 MiniMax H3 以 AI 生成。相同提示詞與 seed。兩次執行是在同一台機器上先後進行的，不是同時執行。每個計時器以
+-40 倍速重播該次執行實測的總耗時。</sub>
++40 倍速重播該次執行實測的總耗時（第一次加速宣稱的那兩次執行，2026-12-20）。</sub>
+ 
+-在搭載 Apple M6、24GB 記憶體的 Mac mini 上，一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+-**只要 113.2 s，原本需 443.1 s**；語音提示詞 **只要 113.0 s，原本需
+-443.9 s**。每個數字是每個提示詞 3 次交錯執行的中位數（快取已暖，且與正式使用的工具一樣開著剖析器；不開剖析的檢查為 3.75x；同一預設組合的第一次執行要建立快取，約 118 秒）。峰值記憶體從 7.9-8.5 GB 降到
+-6.1 GB。
++在搭載 Apple M6、24GB 記憶體的 Mac mini 上，一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞**只要 91.5 s，
++原本需 441.3 s：4.82x**。這是同一工作階段的對照（2026-12-21）：原始指令與快速路徑交錯執行，各 3 次，以
++`/usr/bin/time`（real）計時引擎指令，兩邊都和正式使用的工具一樣開著剖析器，每一組的重複執行輸出都相同（md5）。
++這裡的快速路徑是 skill 實際執行的指令：下面的兩步預設組合，加上 `--dit-cache-mb 6144`、`--video-vae-w8a8 fused` 與
++`--w8a8-tile 128/64/4/2`，引擎已含預取重疊的修正（不加 tile 為 94.3 s，4.68x）。它的 6 GB 緩衝快取讓峰值記憶體升到約 10 GB（不用它是 6.1 GB；原始指令 7.9-8.5 GB）。
++
++第一次加速宣稱（2026-12-20）沒有這兩個參數：狐狸提示詞 113.2 s 對 443.1 s（3.91x），語音提示詞 113.0 s 對
++443.9 s（3.93x），各 3 次交錯執行；當時冷啟動的第一次執行約 118 秒，不開剖析的檢查為 3.75x。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](docs/img/perf-walltime.svg)
+ 
+@@ -38,6 +42,55 @@
+ **[docs/performance.zh-TW.md](docs/performance.zh-TW.md)**。全部數據都在一台裝置上量測，計時只用一個 seed；
+ 原始路徑不變。
+ 
++## 新增：配音、對嘴到錄音，以及圖片（需主動開啟）
++
++三種原樣指令列做不到的工作。每個開關預設關閉；不用任何一個開關的指令執行的是同一套程式碼（原樣影片的 md5
++不變）。時間是引擎的總耗時，快取已暖，除非另外註明，皆為 3 次的中位數；工作執行器在外面還會加上自己的行程啟動與
++檢查時間。
++
++![兩台 Mac 上的配音、錄音驅動的影片與圖片](docs/img/perf-jobs.svg)
++
++### 配音
++
++`--audio-only` 只產生 Ref2VA 影片的聲音，畫布為 32x32，輸出 WAV。單獨使用 `--ref-audio`，可以讓它用最多三段參考錄音的
++音色。使用 4-bit Ref2VA DiT（由 `scripts/build_stream_quant.py` 逐個分片建構），並讓它的 block 常駐
++（`--dit-resident-gb`），一句 5.1 秒的台詞在 **24 GB 的 M6 上要 15.45 秒**（原樣指令 64.3-64.7 秒；峰值約 12.7 GB），
++在 **M5 Ultra 上要 6.1 秒**（原樣 32.4 秒）。4-bit DiT 在四種音色上的分數與 BF16 相當（字元錯誤率 0，平均 DNSMOS SIG
++3.26 對 3.27），但音色會略有改變（同一 seed 下與 BF16 台詞的說話人相似度為 0.91，一句台詞）。`scripts/generate_worker.py` 在
++同一個行程中跑多句台詞：五句一批在 M5 Ultra 上少花 14 %，每個 WAV 都與單獨執行時的檔案相同。
++
++### 對嘴到錄音
++
++`--drive-audio FILE` 把一段錄音（說話或唱歌）鎖進影片自己的音訊列：它們在每次前向都是乾淨的、從不被去噪，mp4 的
++聲音就是那段錄音本身（相關係數 0.99998）。畫面則依錄音生成。每支鎖音影片的 SyncNet 偏移都是 0；在全部五組純文字
++的對照中，它的分數都高於「未鎖音對照組的畫面再配上這段錄音」（信心值 5.81-5.98 對 4.74-5.48）。一支 5 秒 480x864
++的影片，用 W8A8 Ref2VA DiT 在 **M6 上要 276.8 秒**（BF16 為 404.9 秒；各一次），在 **M5 Ultra 上要 53.7-56.7 秒**（BF16
++常駐為 62.8 秒）。W8A8 DiT 在同一 seed 下會產生另一支影片，分數相近（SyncNet 在 M5 Ultra 的四支影片上為 4.89 對
++5.10，在 M6 上為 6.33 對 6.05；銳利度相當）。
++
++### 用 P-Image-OSS 生成圖片
++
++`python -m minimax_h3_mlx.image_cli` 在這個引擎上執行 Pruna AI 的 [P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS)
++（一個建立在 MiniMax-H3 之上的圖片模型）：文字生成圖片，以及用 1 到 8 張輸入圖片做編輯。一張 1024x1024 的圖片在
++**M6 上要 27.4 秒**，在 **M5 Ultra 上要 6.1 秒**；2048x2048 則分別是 **79.8 秒**與 **17.4 秒**（合併的 W8A8 權重檔）。
++在同一台 M5 Ultra 上，diffusers 跑 PyTorch（MPS、BF16）每張 1K 圖片要 5.6-5.9 秒（另需 17.7 秒載入），每張 2K
++圖片要 22.3 秒。`--batch` 在同一個行程中跑多張圖片（批次中的一張 1K 圖片：3.7 秒），每張 PNG 都與單獨執行時逐位元組
++相同。
++
++![P-Image-OSS：文字生成圖片與編輯](docs/img/p-image-samples.jpg)
++
++<sub>由 P-Image-OSS 在這個引擎上以 AI 生成：雪地裡的狐狸（文字生成圖片）、同一隻狐狸圍上紅圍巾（編輯）、戴上第 4 張的帽子（兩張圖的編輯），以及那頂帽子（文字生成圖片）。</sub>
++
++權重（只附官方連結；本儲存庫不鏡像任何權重）：
++
++| 工作 | 權重 | 授權 |
++|---|---|---|
++| 配音、對嘴 | MiniMax-H3 Ref2VA transformer（[MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)）與 Ref2V Turbo 4-step LoRA（[Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)，以 `scripts/convert_comfy_lora_to_mlx.py` 轉換）；你用 `scripts/build_stream_quant.py` 自行建構的 4-bit 權重檔（約 25 GB），或用 `scripts/convert_int8_w8a8.py` 建構的 W8A8 權重檔（約 18 GB） | MiniMax H3 Community License |
++| 圖片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 與它在 [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) 中的 LoRA，固定版本記錄在 `minimax_h3_mlx/p_image_assets.json`，以 `scripts/fetch_p_image.py` 下載（約 15 GB）；可選擇用 `scripts/build_p_image_w8a8.py` 建構合併的 W8A8 權重檔 | MiniMax H3 Community License；文字編碼器中的 Qwen3-VL-4B 部分為 Apache-2.0 |
++
++開關、做法、品質檢查與每一項量測：[docs/audio-jobs.md](docs/audio-jobs.md)、[docs/p-image.md](docs/p-image.md)（英文），
++以及效能頁 [docs/performance.zh-TW.md](docs/performance.zh-TW.md)。
++
+ > **不用雲端 GPU，不用 80GB 顯示記憶體。** 這個專案讓一台 **24GB 記憶體的 Apple M4 Pro MacBook Pro**，透過 MLX 串流載入，直接執行 MiniMax-H3 原始 BF16 DiT、原始 BF16 Text Encoder，並生成帶立體聲音訊的 1344×768 影片。
+ 
+ ## 在 24GB Apple M6 Mac mini 上跑通所有模式（`mac-m6` 分支）
+@@ -61,8 +114,6 @@
+ 
+ 實測資料、參數與每項修正：[docs/apple-m6-24gb.md](docs/apple-m6-24gb.md)（英文）。
+ 
+-**配音與鎖音**（開關選用）：32x32 畫面只出聲音的一句 5.1 秒台詞，可用參考錄音的音色；24 GB 的 M6 要 15.5 秒（原樣指令 64.3 秒），M5 Ultra 6.1 秒。以及聲音就是給定錄音、畫面跟著它生成的影片（SyncNet 位移 0）。開關、做法、時間與品質檢查：[docs/audio-jobs.md](docs/audio-jobs.md)（英文）。
+-
+ ## 已經實際跑通
+ 
+ 我們在以下裝置上完成了端到端實測：
+@@ -485,6 +536,9 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ - LightX2V Turbo v1.0 768p：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Larry Turbo LoRA 原始發布：<https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA（快速路徑）：<https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
++- Comfy-Org Ref2V Turbo 4-step LoRA（配音、對嘴）：<https://huggingface.co/Comfy-Org/MiniMax-H3>
++- Pruna AI 的 P-Image-OSS（圖片）：<https://huggingface.co/PrunaAI/P-Image-OSS>，LoRA <https://huggingface.co/PrunaAI/P-Image-OSS-Comfy>
++- Qwen3-VL-4B（P-Image-OSS 文字編碼器的基礎）：<https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct>
+ 
+ ---
+ 
+@@ -496,6 +550,9 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ - **Argus-AiTeam**：本儲存庫的維護與 Apple Silicon 持續最佳化：<https://github.com/Argus-AiTeam/minimax-h3-mac>
+ - **MiniMaxAI**：MiniMax-H3 模型、架構及官方基礎權重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - **PipeNetwork**：MiniMax-H3 的早期 MLX 移植與社群基礎實作，為本儲存庫的 Mac 在地化工作提供了重要基礎：<https://github.com/PipeNetwork/minimax-h3-mlx>
++- **Pruna AI**：P-Image-OSS，圖片路徑執行的圖片模型：<https://huggingface.co/PrunaAI/P-Image-OSS>
++- **Comfy-Org**：配音與錄音驅動的影片所用的 Ref2V Turbo LoRA：<https://huggingface.co/Comfy-Org/MiniMax-H3>
++- **Hugging Face diffusers**（P-Image-OSS 的參考 pipeline）與 **mlx-vlm**（MLX 版的 Qwen3-VL 文字編碼器）。
+ 
+ Powered by MiniMax H3.
+ 
+@@ -519,9 +576,10 @@ Powered by MiniMax H3.
+ - **模型權重：** 本儲存庫不包含任何權重；每個連結都指向官方來源。MiniMax-H3 適用
+   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)；該授權所定義的
+   「Model Derivatives」（例如 INT8 DiT、Turbo 與 pDMD LoRA、你自行建構的 W8A8 權重檔）也同樣適用，並另受其自身授權
+-  約束（例如 pDMD LoRA 標示為 Apache-2.0）。該授權只在其
++  約束（例如 pDMD LoRA 標示為 Apache-2.0）。Pruna AI 的 P-Image-OSS 與 Comfy-Org 的 Ref2V Turbo LoRA 同樣適用這份
++  MiniMax 授權；P-Image-OSS 的文字編碼器也以 Qwen3-VL-4B 為基礎，其中這些部分適用 Apache-2.0。該授權只在其
+   「Applicable Territory（適用地區）」內有效，不包含歐盟、英國、大韓民國與美國，並附有可接受使用政策（Acceptable
+   Use Policy）。下載前請先閱讀。
+ - **輸出：** 可接受使用政策要求，在公開環境分享機器生成的內容時，必須清楚且顯著地揭露。本儲存庫中的每段影片與
+-  每張影格都由 MiniMax H3 以 AI 生成。
++  每張影格都由 MiniMax H3 以 AI 生成，圖片則由 P-Image-OSS 以 AI 生成。
+ - 必要的聲明與出處標示見 [NOTICE](NOTICE)。
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index 40f457d..e3aa78e 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -1,16 +1,32 @@
+ # 24GB Apple M6 Mac mini 上的两步快速路径
+ 
+-在一台 24GB 内存的 Apple M6 Mac mini 上，快速路径生成一段 864x480、5 秒、带立体声音频的视频：狐狸提示词用时
+-**113.2 s，而不是 443.1 s（3.91x）**；语音提示词用时
+-**113.0 s，而不是 443.9 s（3.93x）**。这是 n = 3 的结论，计时时开着剖析器，与生产工具一致；不开剖析的检查
+-（n = 1，狐狸）为 3.75x。
+-峰值内存从 7.9-8.5 GB 降到 6.1 GB。每个开关都是命令行参数，默认关闭，所以原版路径保持不变。
++在一台 24GB 内存的 Apple M6 Mac mini 上，skill 实际运行的快速路径生成一段 864x480、5 秒、带立体声音频的视频：
++狐狸提示词用时 **91.5 s，而不是 441.3 s（4.82x）**，对照在同一会话中（见下）。每个开关都是命令行参数，默认关闭，
++所以原版路径保持不变。
++
++第一次结论（2026-12-20）只用预设：狐狸提示词用时 **113.2 s，而不是 443.1 s（3.91x）**；语音提示词用时
++**113.0 s，而不是 443.9 s（3.93x）**。本页大部分内容记录的是那次结论及其方法。
++
++## 同一会话的对照（2026-12-21）
++
++原版命令与 skill 实际运行的快速路径在同一会话中交替运行，各 3 次：狐狸提示词、种子 43、864x480、5 秒，用
++`/usr/bin/time`（real）计时引擎命令，两边都像生产工具一样开着剖析器。每组的重复运行，mp4 和 WAV 都相同（md5）。
++
++| 组别 | 各次 | 中位数 | 相对原版 |
++|---|---|---:|---:|
++| 原版命令：Turbo-v4 LoRA、4 NFE（输出与第一次结论的对照相同） | 441.29, 441.37, 440.22 s | 441.3 s | 1.00x |
++| 快速路径，默认 GEMM tile：下面的预设 + `--dit-cache-mb 6144` + `--video-vae-w8a8 fused` | 94.13, 95.06, 94.34 s | 94.3 s | 4.68x |
++| skill 实际运行的快速路径：再加 `--w8a8-tile 128/64/4/2` | 91.38, 91.46, 91.65 s | **91.5 s** | **4.82x** |
++
++加上的参数都在开关表里：`--dit-cache-mb 6144`（md5 相同，峰值约 9.8 GB，而不是 6.1 GB）、融合的 int8 视频解码器
++（相对 bf16 的 PSNR 51.9 dB）和 GEMM tile（md5 相同；两组快速路径的 mp4 和 WAV 都相同）。`--w8a8-prefetch` 的预取重叠修复随图片路径一起加入，在这一轮之前
++已让这个命令从 102.2 s 降到 95.8 s（3 次和 4 次的中位数，输出相同）。
+ 
+ ![耗时：原版、早期快速路径与快速路径](img/perf-walltime.svg)
+ 
+ ![狐狸：原版与快速路径，先后运行](img/m6-fox-stock-vs-fast.webp)
+ 
+-<sub>由 MiniMax H3 AI 生成。两次运行在同一台机器上先后进行，并非同时运行。每个计时器以 40 倍速回放该次运行实测的耗时。
++<sub>由 MiniMax H3 AI 生成。两次运行在同一台机器上先后进行，并非同时运行。每个计时器以 40 倍速回放该次运行实测的耗时（第一次结论的那两次运行）。
+ 只展示狐狸提示词。</sub>
+ 
+ ## 快速路径是什么
+@@ -128,6 +144,7 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同样的前向，以草稿视频行作为上下文 | 约 +15 s | 新的音频（见下文） |
+ | `--dit-cache-mb 6144`（更快的预设） | 在 DiT 前向期间保留最多 6,144 MB 的 MLX 缓冲缓存，中间结果复用而不重新分配 | -4.1 s；峰值约 9.8 GB | md5 相同 |
+ | 用 `--video-vae-w8a8 fused` 代替 `all`（更快的预设） | 同 `all`，再把 norm、bias、残差和 Q/K norm + rotary 融合在 int8 矩阵乘法前后 | -3.1 s | 原始帧 PSNR 51.9 dB（相对 bf16）；WAV 相同 |
++| `--w8a8-tile 128/64/4/2`（skill 实际使用） | DiT 的每个 W8A8 投影都用同一个 int8 GEMM tile | -2.8 s（94.3 -> 91.5 s，同一会话，n=3） | md5 相同 |
+ 
+ “md5 相同”指在同一个种子下，MP4 和 WAV 文件的 md5 与不开该开关时相同。
+ 
+@@ -199,12 +216,82 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+ - **视频质量没有单一数字。** 通过肉眼和测量对比来评判：快速路径是不同的采样器，帧本来就与原版不同，对它们计算保真度分数，测到的是这种差异而不是质量。
+ - **不是默认值。** 每个开关都需要手动开启。原版路径及其输出保持不变。
+ 
++## 配音、录音驱动的视频与图片
++
++这三类任务是在快速路径之后加入的。完整说明（每个开关、质量检查与原始表格）见 [docs/audio-jobs.md](audio-jobs.md) 和
++[docs/p-image.md](p-image.md)（英文）；本节汇总两台 Mac 上的速度：
++
++- 一台 24 GB 的 Apple M6 Mac mini，DiT block 从 SSD 流式读取；
++- 一台 256 GB 的 Apple M5 Ultra，放得下的 block 常驻内存。
++
++时间是引擎进程的墙钟时间（`/usr/bin/time -l`），页缓存与各项缓存均已预热，除注明 n 外为 3 次运行的中位数。引擎外面的
++任务调度器还会加上自己的进程启动与检查时间。每个开关默认关闭；两台 Mac 上原样命令的输出（md5）都保持不变。
++
++![两台 Mac 上的各项任务](img/perf-jobs.svg)
++
++### 配音
++
++![一句 5.1 秒台词：从原样命令到做法](img/perf-voice.svg)
++
++一句 5.1 秒的台词（17 个字），种子 2，4 NFE：
++
++| 路径 | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| 原样命令（BF16 DiT 流式读取，解码画面，输出 mp4） | 64.3 / 64.7 s (n=2) | 32.4 s |
++| 做法：`--audio-only`、4-bit Ref2VA DiT、block 常驻、AdaLN 缓存、快速文本流、融合内核、不开剖析器 | **15.45 s** | **6.1 s** |
++| 用 BF16 DiT 的做法（不构建 4-bit） | 39.6 s | |
++| 用 W8A8 Ref2VA DiT 的做法 | 流式 24.8 s，保留 8 GB block 时 21.1 s (n=3) | 6.04 s (n=3) |
++| 15 秒台词（63 个字）：原样命令 / 做法 | 78.0 s (n=1) / 31.5 s | 42.5 s (n=1) / 11.9 s |
++| 一个进程里五句（`scripts/generate_worker.py`）对五个进程 | 123.0 s 对 128.6 s | 39.4 s 对 45.8 s |
++
++在 24 GB 的 Mac 上最快的是 4-bit DiT，因为只有它能常驻内存；在 M5 Ultra 上最快的是 W8A8 DiT。四种音色、每种两个种子的
++质量：BF16 与 4-bit 的字错误率都是 0，DNSMOS SIG 均值 3.27 与 3.26；W8A8 台词比 4-bit 台词更接近 BF16 的音色（说话人
++相似度 0.990 对 0.935；M5 Ultra 上种子 3 的四句台词）。
++
++### 录音驱动的视频
++
++用 `--drive-audio` 锁定一段 5.15 秒的英语讲话录音，480x864，4 NFE，纯文本提示词，种子 7，除注明外每项运行一次：
++
++| 路径 | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| 普通命令 | 511.5 s | 150.3 s（5 次的中位数） |
++| 输出相同的开关（融合内核、缓冲区复用、快速文本流、只加载解码器的 VAE） | 461.7 s | |
++| + BF16 block 常驻 | 放不下 | 80.2 s |
++| + int8 融合视频 VAE 解码 | 397.3 s | 62.8 s (n=3) |
++| 用 W8A8 Ref2VA DiT 代替 BF16 | **276.8 s** | **53.7-56.7 s**（四段视频） |
++
++图片 + 音色参考的视频（480x864，流式读取，每项运行一次）：M6 上 BF16 479.0 s、W8A8 388.0 s，M5 Ultra 上 136.2 s 与
++124.7 s。每段锁定的视频 SyncNet 偏移都是 0；mp4 的声音就是这段录音（相关系数 0.99998）。
++
++### 图片（P-Image-OSS）
++
++合并后的 W8A8 权重目录，8 次前向：
++
++| 任务 | M6 24 GB（block 流式读取） | M5 Ultra 256 GB（常驻） |
++|---|---:|---:|
++| 文生图，1024x1024 | **27.4 s** | **6.1 s** |
++| 文生图，2048x2048 | **79.8 s** | **17.4 s** |
++| 用一张图片编辑，2048x2048 | 272.2 s（预取修复之前） | 46.0 s |
++| 同一台 Mac 上 PyTorch（MPS，BF16）的 diffusers | | 每张 1K 图片 5.6-5.9 s（另加 17.7 s 加载）；每张 2K 图片 22.3 s |
++| `--batch` 中的一张 1K 图片 | | 3.7 s |
++
++在 M6 上，图片路径一直受 block 读取所限，直到 `--w8a8-prefetch` 真正与计算重叠：1K 从 43.6 s 降到 27.4 s，2K 从
++104.2 s 降到 79.8 s，md5 相同（见 [docs/p-image.md](p-image.md)）。
++
++### 这些数字的局限
++
++- 每种 Mac 只有一台，每项任务一个提示词（配音的质量检查用四种音色），n 如各表所示；有几项只运行了一次。
++- W8A8 与 4-bit DiT 在同一种子下给出不同的视频或台词。它们的质量通过评分（SyncNet、DNSMOS、字错误率、说话人相似度、
++  清晰度）和肉眼来比较，而不是用相对 BF16 的保真度数字。
++- 只是引擎时间。通过任务调度器运行时，同一句台词会更久（进程启动、检查、切掉开头的引导音）。
++
+ ## 复现图表
+ 
+ ```bash
+-python scripts/make_perf_figures.py            # 从 docs/data/m6-fast-path.json 生成 docs/img/perf-*.svg
++python scripts/make_perf_figures.py            # 从 docs/data/*.json 生成 docs/img/perf-*.svg
+ python scripts/make_perf_figures.py --check    # 若有图表过期则以 1 退出
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
+ ```
+ 
+-数据文件包含本页的每个数字，包括每次运行的耗时和剖析得到的阶段时间。
++数据文件包含本页的每个数字：`docs/data/m6-fast-path.json`（快速路径，含每次运行的耗时和剖析得到的阶段时间）和
++`docs/data/new-job-types.json`（较新的任务类型）。
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 454fc1e..17cb8be 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -1,16 +1,32 @@
+ # 在 24GB Apple M6 Mac mini 上的兩步快速路徑
+ 
+-在 24GB 記憶體的 Apple M6 Mac mini 上，快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：狐狸提示詞
+-**只要 113.2 s，原本需 443.1 s（3.91x）**；語音提示詞
+-**只要 113.0 s，原本需 443.9 s（3.93x）**。這是 n = 3 的加速倍數，計時時開著剖析器，與正式使用的工具一致；不開剖析的
+-檢查（n = 1，狐狸）為 3.75x。
+-峰值記憶體從 7.9-8.5 GB 降到 6.1 GB。每個開關都是命令列參數，預設關閉，所以原本的路徑完全不變。
++在 24GB 記憶體的 Apple M6 Mac mini 上，skill 實際執行的快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：
++狐狸提示詞**只要 91.5 s，原本需 441.3 s（4.82x）**，對照組在同一工作階段（見下）。每個開關都是命令列參數，預設關閉，
++所以原本的路徑完全不變。
++
++第一次加速宣稱（2026-12-20）只用預設組合：狐狸提示詞**只要 113.2 s，原本需 443.1 s（3.91x）**；語音提示詞
++**只要 113.0 s，原本需 443.9 s（3.93x）**。本頁大部分內容記錄的是那次宣稱與它的方法。
++
++## 同一工作階段的對照（2026-12-21）
++
++原始指令與 skill 實際執行的快速路徑在同一工作階段交錯執行，各 3 次：狐狸提示詞、seed 43、864x480、5 秒，以
++`/usr/bin/time`（real）計時引擎指令，兩邊都和正式使用的工具一樣開著剖析器。每一組的重複執行，mp4 與 WAV 都相同（md5）。
++
++| 組別 | 各次 | 中位數 | 對比原始指令 |
++|---|---|---:|---:|
++| 原始指令：Turbo-v4 LoRA、4 NFE（輸出與第一次宣稱的對照組相同） | 441.29, 441.37, 440.22 s | 441.3 s | 1.00x |
++| 快速路徑，預設 GEMM tile：下面的預設組合 + `--dit-cache-mb 6144` + `--video-vae-w8a8 fused` | 94.13, 95.06, 94.34 s | 94.3 s | 4.68x |
++| skill 實際執行的快速路徑：再加 `--w8a8-tile 128/64/4/2` | 91.38, 91.46, 91.65 s | **91.5 s** | **4.82x** |
++
++加上的參數都在開關表裡：`--dit-cache-mb 6144`（md5 相同，峰值約 9.8 GB，而非 6.1 GB）、融合的 int8 影片解碼器
++（相對 bf16 的 PSNR 51.9 dB）與 GEMM tile（md5 相同；兩組快速路徑的 mp4 與 WAV 都相同）。`--w8a8-prefetch` 的預取重疊修正隨圖片路徑一起加入，在這一輪
++之前已讓這個指令從 102.2 s 降到 95.8 s（3 次與 4 次的中位數，輸出相同）。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](img/perf-walltime.svg)
+ 
+ ![狐狸：原始設定與快速路徑，先後執行](img/m6-fox-stock-vs-fast.webp)
+ 
+-<sub>由 MiniMax H3 以 AI 生成。兩次執行是在同一台機器上先後進行的，不是同時執行。每個計時器以 40 倍速重播該次執行實測的總耗時。只展示狐狸提示詞。</sub>
++<sub>由 MiniMax H3 以 AI 生成。兩次執行是在同一台機器上先後進行的，不是同時執行。每個計時器以 40 倍速重播該次執行實測的總耗時（第一次宣稱的那兩次執行）。只展示狐狸提示詞。</sub>
+ 
+ ## 快速路徑是什麼
+ 
+@@ -128,6 +144,7 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同一次前向，但以草稿影片列作為上下文 | 約 +15 s | 新的音訊（見下方） |
+ | `--dit-cache-mb 6144`（更快的預設組合） | 在 DiT 前向期間保留最多 6,144 MB 的 MLX 緩衝快取，中間結果重複利用而不重新配置 | -4.1 s；峰值約 9.8 GB | md5 相同 |
+ | 以 `--video-vae-w8a8 fused` 取代 `all`（更快的預設組合） | 同 `all`，再把 norm、bias、殘差與 Q/K norm + rotary 融合在 int8 矩陣乘法前後 | -3.1 s | 原始影格 PSNR 51.9 dB（相對 bf16）；WAV 相同 |
++| `--w8a8-tile 128/64/4/2`（skill 實際使用） | DiT 的每個 W8A8 投影都用同一個 int8 GEMM tile | -2.8 s（94.3 -> 91.5 s，同一工作階段，n=3） | md5 相同 |
+ 
+ 「md5 相同」指在相同 seed 下，MP4 與 WAV 檔案的 md5 與不開該開關時相同。
+ 
+@@ -200,12 +217,83 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+ - **影片品質沒有單一數字。** 以肉眼與量測比較來評判：快速路徑是不同的取樣器，影格本來就與原始設定不同，對它們算保真度分數，量到的是這個差異而不是品質。
+ - **不是預設值。** 每個開關都需要主動開啟。原始路徑及其輸出不變。
+ 
++## 配音、錄音驅動的影片與圖片
++
++這三種工作類型是在快速路徑之後加入的。完整說明，包括每個開關、品質檢查與原始表格，見
++[docs/audio-jobs.md](audio-jobs.md) 與 [docs/p-image.md](p-image.md)（英文）；本節整理兩台 Mac 上的速度：
++
++- 一台 24 GB 的 Apple M6 Mac mini，DiT block 從 SSD 串流讀取；
++- 一台 256 GB 的 Apple M5 Ultra，block 在放得下時常駐記憶體。
++
++時間是引擎行程的總耗時（`/usr/bin/time -l`），頁面快取與各項快取都已暖，除非另外註明 n，皆為 3 次的中位數。包在
++引擎外面的工作執行器還會加上自己的行程啟動與檢查時間。每個開關預設關閉；原樣指令在兩台 Mac 上的輸出都不變（md5）。
++
++![兩台 Mac 上的每種工作](img/perf-jobs.svg)
++
++### 配音
++
++![一句 5.1 秒台詞：從原樣指令到最佳做法](img/perf-voice.svg)
++
++一句 5.1 秒的台詞（17 個字），seed 2，4 NFE：
++
++| 路線 | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| 原樣指令（BF16 DiT 串流、解碼畫面、mp4） | 64.3 / 64.7 s (n=2) | 32.4 s |
++| 最佳做法：`--audio-only`、4-bit Ref2VA DiT、block 常駐、AdaLN 快取、快速文字串流、融合核心、不開剖析 | **15.45 s** | **6.1 s** |
++| 最佳做法改用 BF16 DiT（不建構 4-bit） | 39.6 s | |
++| 最佳做法改用 W8A8 Ref2VA DiT | 串流 24.8 s，保留 8 GB block 時 21.1 s (n=3) | 6.04 s (n=3) |
++| 15 秒台詞（63 個字）：原樣指令 / 最佳做法 | 78.0 s (n=1) / 31.5 s | 42.5 s (n=1) / 11.9 s |
++| 同一個行程跑五句（`scripts/generate_worker.py`）對比五個行程 | 123.0 s 對 128.6 s | 39.4 s 對 45.8 s |
++
++在 24 GB 的 Mac 上，4-bit DiT 是最快的路線，因為只有它能常駐。在 M5 Ultra 上 W8A8 DiT 最快。四種音色、每種兩個 seed
++的品質：BF16 與 4-bit 的字元錯誤率都是 0，平均 DNSMOS SIG 分別為 3.27 與 3.26；W8A8 台詞比 4-bit 台詞更接近 BF16 的
++音色（說話人相似度 0.990 對 0.935；M5 Ultra 上 seed 3 的四句台詞）。
++
++### 錄音驅動的影片
++
++一段 5.15 秒的英語說話錄音以 `--drive-audio` 鎖定，480x864，4 NFE，純文字提示詞，seed 7，除非另外註明，每項執行
++一次：
++
++| 路線 | M6 24 GB | M5 Ultra 256 GB |
++|---|---:|---:|
++| 一般指令 | 511.5 s | 150.3 s（5 次的中位數） |
++| 輸出不變的開關（融合核心、緩衝回收、快速文字串流、只載入解碼器的 VAE） | 461.7 s | |
++| + BF16 block 常駐 | 放不下 | 80.2 s |
++| + int8 融合影片 VAE 解碼 | 397.3 s | 62.8 s (n=3) |
++| 以 W8A8 Ref2VA DiT 取代 BF16 | **276.8 s** | **53.7-56.7 s**（四支影片） |
++
++一支圖片 + 音色參考的影片（480x864，串流，各執行一次）：M6 上 BF16 479.0 s、W8A8 388.0 s，M5 Ultra 上 136.2 s 與
++124.7 s。每支鎖音影片的 SyncNet 偏移都是 0；mp4 的聲音就是那段錄音（相關係數 0.99998）。
++
++### 圖片（P-Image-OSS）
++
++合併的 W8A8 權重檔，8 次前向：
++
++| 工作 | M6 24 GB（block 串流） | M5 Ultra 256 GB（常駐） |
++|---|---:|---:|
++| 文字生成圖片，1024x1024 | **27.4 s** | **6.1 s** |
++| 文字生成圖片，2048x2048 | **79.8 s** | **17.4 s** |
++| 用一張圖片編輯，2048x2048 | 272.2 s（預取修正之前） | 46.0 s |
++| 同一台 Mac 上 diffusers 跑 PyTorch（MPS、BF16） | | 每張 1K 圖片 5.6-5.9 s（另需 17.7 s 載入）；每張 2K 圖片 22.3 s |
++| `--batch` 中的一張 1K 圖片 | | 3.7 s |
++
++在 M6 上，圖片路徑原本受限於 block 讀取，直到 `--w8a8-prefetch` 真的讓讀取重疊：1K 從 43.6 秒降到 27.4 秒，2K 從
++104.2 秒降到 79.8 秒，md5 相同（見 [docs/p-image.md](p-image.md)）。
++
++### 這些數字的限制
++
++- 每種 Mac 只有一台，每種工作一個提示詞（配音品質檢查用了四種音色），n 依各表所列；有幾個數字只執行一次。
++- W8A8 與 4-bit DiT 在同一 seed 下會產生不同的影片或台詞。它們的品質以分數（SyncNet、DNSMOS、字元錯誤率、說話人
++  相似度、銳利度）與肉眼比較，而不是用相對 BF16 的保真度數字。
++- 只是引擎時間。透過工作執行器，同一句台詞會花更久（行程啟動、檢查、剪掉開頭的引導音）。
++
+ ## 重現圖表
+ 
+ ```bash
+-python scripts/make_perf_figures.py            # 從 docs/data/m6-fast-path.json 產生 docs/img/perf-*.svg
++python scripts/make_perf_figures.py            # 從 docs/data/*.json 產生 docs/img/perf-*.svg
+ python scripts/make_perf_figures.py --check    # 若有圖表過期則以 1 結束
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
+ ```
+ 
+-資料檔包含本頁的每一個數字，包括每次執行的總耗時與剖析出的各階段時間。
++資料檔包含本頁的每一個數字：`docs/data/m6-fast-path.json`（快速路徑，含每次執行的總耗時與剖析出的各階段時間）與
++`docs/data/new-job-types.json`（較新的工作類型）。

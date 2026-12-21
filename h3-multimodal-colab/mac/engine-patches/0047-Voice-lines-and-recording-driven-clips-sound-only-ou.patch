@@ -1,0 +1,799 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:22:09 +0800
+Subject: [PATCH 47/61] Voice lines and recording-driven clips: sound-only
+ output, audio-only references, a locked recording (--audio-only,
+ --drive-audio; all off)
+
+--audio-only writes only the sound (no video VAE load or decode) as a 16-bit WAV. --ref-audio alone makes an
+audio-only Ref2VA request. --drive-audio locks a recording into the clip's audio rows (clean at every forward,
+never stepped) and muxes the recording itself as the mp4's sound. opencc-python-reimplemented 0.1.7 is a new
+dependency (Traditional to Simplified text for voice lines). A command that uses none of these runs the same code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py |  78 +++++++--
+ minimax_h3_mlx/media_input.py  |  23 +++
+ minimax_h3_mlx/pipeline.py     | 147 ++++++++++++++---
+ pyproject.toml                 |   3 +-
+ tests/test_audio_jobs.py       | 289 +++++++++++++++++++++++++++++++++
+ tests/test_ref2va_request.py   |  10 +-
+ uv.lock                        |  13 +-
+ 7 files changed, 521 insertions(+), 42 deletions(-)
+ create mode 100644 tests/test_audio_jobs.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 0a55c67..e58a1a3 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -278,7 +278,23 @@ def build_parser() -> argparse.ArgumentParser:
+         "--ref-audio",
+         action="append",
+         default=None,
+-        help="Ref2VA reference audio file (repeatable; <Audio 1>, ... in order), decoded with ffmpeg; needs a --ref-image too",
++        help="Ref2VA reference audio file (repeatable; <Audio 1>, ... in order), decoded with ffmpeg; on its own it "
++        "makes an audio-only Ref2VA request (a voice reference for a sound-only clip)",
++    )
++    parser.add_argument(
++        "--audio-only",
++        action="store_true",
++        help="skip the video VAE entirely and write only the sound, as 16-bit WAV, to --output (which must end in "
++        ".wav): for voice lines on a small canvas such as 32x32",
++    )
++    parser.add_argument(
++        "--drive-audio",
++        default=None,
++        metavar="FILE",
++        help="lock this recording into the clip: it is encoded once into the target audio rows, labelled clean at "
++        "every step and never denoised, so the picture is generated to match it (lip-sync, singing). The mp4's "
++        "sound is the recording itself at its own sample rate, cut or padded with silence to the clip. Give the "
++        "same file as --ref-audio too to name it <Audio 1> in the prompt",
+     )
+     parser.add_argument(
+         "--ref-image-size",
+@@ -680,8 +696,16 @@ def parse_args(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | No
+         args.width, args.height = args.resolution
+     if (args.ref_image or args.ref_video or args.ref_audio or args.context_video) and args.image:
+         parser.error("--image keyframes cannot be combined with --ref-image / --ref-video / --ref-audio / --context-video")
+-    if args.ref_audio and not (args.ref_image or args.ref_video):
+-        parser.error("--ref-audio needs at least one --ref-image or --ref-video next to it")
++    if args.audio_only:
++        if Path(args.output).suffix.lower() != ".wav":
++            parser.error("--audio-only writes a WAV: --output must end in .wav")
++        if args.drive_audio or args.context_video:
++            parser.error("--audio-only cannot be combined with --drive-audio or --context-video")
++    if args.drive_audio:
++        if args.context_video or args.draft_resolution is not None:
++            parser.error("--drive-audio cannot be combined with --context-video or --draft-resolution")
++        if Path(args.output).suffix.lower() != ".mp4":
++            parser.error("--drive-audio writes an mp4: --output must end in .mp4")
+     if args.context_video and (args.context_frames % 17 != 5):
+         parser.error("--context-frames must be 17n+5 (5, 22, 39, 56)")
+     if args.context_audio_frames < 0:
+@@ -872,6 +896,16 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 frames, wave = decode_clip_tail(args.context_video, ctx_w, ctx_h, args.context_frames,
+                                                 args.context_audio_frames / 24, rate, args.ffmpeg)
+                 motion_context = {"frames": frames, "waveform": wave}
++        drive_kwargs = {}
++        if args.audio_only:
++            drive_kwargs["decode_video"] = False
++        if args.drive_audio:
++            from minimax_h3_mlx.media_input import decode_audio
++
++            drive_kwargs.update(
++                drive_audio=decode_audio(args.drive_audio, pipe._audio_config.sampling_rate, args.ffmpeg),
++                decode_audio=False,
++            )
+         result = pipe(
+             args.prompt,
+             duration_seconds=args.duration,
+@@ -909,22 +943,36 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 if args.audio_extra_steps
+                 else {}
+             ),
++            **drive_kwargs,
+         )
+ 
+         output = Path(args.output)
+-        try:
++        if args.audio_only:
++            with profiled_block("media.save_wav", "media_mux", synchronize=False, metadata={"output": str(output)}):
++                save_wav(output, result.audio, result.sample_rate)
++            print(f"\nwrote {output} ({result.audio.shape[-1] / result.sample_rate:.2f}s audio, no picture)")
++        elif args.drive_audio:
++            from minimax_h3_mlx.media_input import recording_for_clip
++
++            sound, rate = recording_for_clip(args.drive_audio, result.video.shape[0] / result.fps, args.ffmpeg)
+             with profiled_block("media.save_mp4_mux", "media_mux", synchronize=False, metadata={"output": str(output)}):
+-                save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg)
+-            print(f"\nwrote {output} ({result.video.shape[0]} frames, "
+-                  f"{result.audio.shape[-1] / result.sample_rate:.2f}s audio)")
+-        except RuntimeError as exc:
+-            if args.require_muxed_mp4 or args.ffmpeg:
+-                print(f"\nMP4 muxing failed ({exc}); not writing frames+WAV fallback", file=sys.stderr)
+-                return 70
+-            print(f"\nffmpeg unavailable ({exc}); writing frames and wav instead")
+-            with profiled_block("media.save_frames_wav_fallback", "media_mux", synchronize=False, metadata={"output": str(output)}):
+-                save_frames(output.with_suffix(""), result.video)
+-                save_wav(output.with_suffix(".wav"), result.audio, result.sample_rate)
++                save_mp4(output, result.video, result.fps, sound, rate, ffmpeg=args.ffmpeg)
++            print(f"\nwrote {output} ({result.video.shape[0]} frames, the recording as its sound: "
++                  f"{sound.shape[-1] / rate:.2f}s at {rate} Hz)")
++        else:
++            try:
++                with profiled_block("media.save_mp4_mux", "media_mux", synchronize=False, metadata={"output": str(output)}):
++                    save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg)
++                print(f"\nwrote {output} ({result.video.shape[0]} frames, "
++                      f"{result.audio.shape[-1] / result.sample_rate:.2f}s audio)")
++            except RuntimeError as exc:
++                if args.require_muxed_mp4 or args.ffmpeg:
++                    print(f"\nMP4 muxing failed ({exc}); not writing frames+WAV fallback", file=sys.stderr)
++                    return 70
++                print(f"\nffmpeg unavailable ({exc}); writing frames and wav instead")
++                with profiled_block("media.save_frames_wav_fallback", "media_mux", synchronize=False, metadata={"output": str(output)}):
++                    save_frames(output.with_suffix(""), result.video)
++                    save_wav(output.with_suffix(".wav"), result.audio, result.sample_rate)
+ 
+     if profiler is not None:
+         profile_path = Path(args.forward_profile_json)
+diff --git a/minimax_h3_mlx/media_input.py b/minimax_h3_mlx/media_input.py
+index c851ffe..1e92019 100644
+--- a/minimax_h3_mlx/media_input.py
++++ b/minimax_h3_mlx/media_input.py
+@@ -6,6 +6,7 @@ resamples and scales, and hands over raw samples / frames on a pipe.
+ 
+ from __future__ import annotations
+ 
++import re
+ import subprocess
+ from pathlib import Path
+ 
+@@ -110,3 +111,25 @@ def decode_video(path: str | Path, max_frames: int, ffmpeg: str | Path | None =
+     if not frames:
+         raise ValueError(f"no video frames in {path}")
+     return np.stack(frames)
++
++
++def audio_sample_rate(path: str | Path, ffmpeg: str | Path | None = None) -> int:
++    """The sample rate of a file's first audio stream, from ffmpeg's header."""
++    head = subprocess.run([_ffmpeg(ffmpeg), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
++    match = re.search(r"Audio:[^\n]*?(\d{4,6}) Hz", head)
++    if not match:
++        raise ValueError(f"no audio stream in {path}")
++    return int(match.group(1))
++
++
++def recording_for_clip(path: str | Path, seconds: float, ffmpeg: str | Path | None = None) -> tuple[np.ndarray, int]:
++    """A recording as the sound of a clip ``seconds`` long: ``(2, samples)`` float32 at the file's own
++    sample rate (no resampling), cut to the clip or padded with silence at the end. Returns
++    ``(waveform, sample_rate)``."""
++    rate = audio_sample_rate(path, ffmpeg)
++    wave = decode_audio(path, rate, ffmpeg)
++    samples = int(round(seconds * rate))
++    out = np.zeros((wave.shape[0], samples), dtype=np.float32)
++    take = min(samples, wave.shape[1])
++    out[:, :take] = wave[:, :take]
++    return out, rate
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index ca1b056..fa7e40c 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -87,8 +87,8 @@ def _apply_mlx_pressure_limits(memory_limit_gb: float) -> None:
+ 
+ @dataclass
+ class GenerationResult:
+-    video: np.ndarray  # (frames, height, width, 3) uint8
+-    audio: np.ndarray  # (2, samples) float32, in [-1, 1]
++    video: np.ndarray | None  # (frames, height, width, 3) uint8; None when decode_video=False
++    audio: np.ndarray | None  # (2, samples) float32, in [-1, 1]; None when decode_audio=False
+     sample_rate: int
+     fps: int = FPS
+     seconds_per_step: float = 0.0
+@@ -903,6 +903,28 @@ class MiniMaxH3Pipeline:
+         mx.eval(rows)
+         return rows, int(latents.shape[1])
+ 
++    def _encode_drive_audio(self, waveform: np.ndarray, duration_seconds: float) -> mx.array:
++        """The locked target audio rows of ``drive_audio``: the recording cut or padded with silence
++        to exactly the clip's audio latents (``hop_length`` samples each, so the encoder's strides
++        land on whole latents), encoded once as the reference clips are (posterior mean,
++        normalised, channel-major). Loads and drops the audio VAE when the pipeline runs low-memory."""
++        from .load import load_audio_vae
++
++        num_audio_latents = audio_latent_num_frames(align_num_frames(int(round(duration_seconds * FPS))))
++        samples = num_audio_latents * self._audio_config.hop_length
++        wave = np.zeros((AUDIO_CHANNELS, samples), dtype=np.float32)
++        take = min(samples, waveform.shape[1])
++        wave[:, :take] = waveform[:, :take]
++        loaded = self.audio_vae is None
++        if loaded:
++            self.audio_vae = load_audio_vae(self._checkpoint_root / "audio_vae")
++        rows, latents = self._encode_audio_condition(wave)
++        if loaded and self._low_memory:
++            self._release_component("audio_vae")
++        if latents != num_audio_latents:
++            raise RuntimeError(f"the audio VAE gave {latents} latents for {samples} samples, expected {num_audio_latents}")
++        return rows
++
+     def _prepare_references(self, references, height, width, num_frames, ref_image_size, ref_video_size="canvas"):
+         """Resolve the request's references into packed order: pictures at their own size
+         (``ref_image_size``), videos as 24 fps frames (``ref_video_size``) cut to the clip and down to
+@@ -922,8 +944,6 @@ class MiniMaxH3Pipeline:
+             kinds.count("audio") > MAX_REFERENCE_AUDIOS or kinds.count("video") > MAX_REFERENCE_VIDEOS
+         ):
+             raise ValueError("Ref2VA takes at most 9 pictures, 3 videos and 3 audio clips, 12 references in total")
+-        if kinds and set(kinds) == {"audio"}:
+-            raise ValueError("an audio reference needs at least one picture or video reference next to it")
+         rate = self._audio_config.sampling_rate
+         max_samples = int(num_frames / FPS * rate)
+ 
+@@ -1065,6 +1085,9 @@ class MiniMaxH3Pipeline:
+         refine_audio: str = "renoise",
+         audio_extra_steps: int = 0,
+         audio_extra_context: str = "draft",
++        decode_video: bool = True,
++        decode_audio: bool = True,
++        drive_audio: np.ndarray | None = None,
+     ) -> GenerationResult:
+         """Generate a clip.
+ 
+@@ -1109,8 +1132,28 @@ class MiniMaxH3Pipeline:
+             audio_extra_context: what video those extra forwards see: ``"draft"`` (default) the draft
+                 canvas's trajectory state at the refine timestep, ``"none"`` no video rows at all
+                 (text + audio only, a far shorter sequence).
++            decode_video: ``False`` skips the video VAE (load and decode): ``result.video`` is
++                ``None``. For sound-only requests, e.g. a voice line on a 32x32 canvas.
++            decode_audio: ``False`` skips the audio VAE decode: ``result.audio`` is ``None``.
++            drive_audio: lock this recording into the clip, ``(2, samples)`` float32 at the audio
++                VAE's rate (``None``, the default, is off). It is cut or padded with silence to the
++                clip's audio latents, encoded once (posterior mean, normalised) and placed in the
++                target audio rows, which are labelled clean (``t = 1``) at every forward and never
++                stepped: the model hears the recording where its own audio would be and draws the
++                picture to match it. Not with draft-then-refine or a motion context.
+         """
+         run_started = time.perf_counter()
++        if drive_audio is not None:
++            if draft_height is not None or draft_width is not None:
++                raise ValueError("drive_audio cannot be combined with draft-then-refine")
++            if motion_context is not None:
++                raise ValueError("drive_audio cannot be combined with a motion context")
++            drive_audio = np.asarray(drive_audio, dtype=np.float32)
++            if drive_audio.ndim != 2 or drive_audio.shape[0] != AUDIO_CHANNELS or drive_audio.shape[1] == 0:
++                raise ValueError(f"drive_audio must be a (2, samples) waveform, got {drive_audio.shape}")
++        if (not decode_video or not decode_audio) and motion_context is not None:
++            raise ValueError("decode_video=False / decode_audio=False cannot be combined with a motion context")
++        drive_rows = None
+         conditioned = references is not None or motion_context is not None
+         draft = draft_height is not None or draft_width is not None
+         if draft:
+@@ -1237,6 +1280,13 @@ class MiniMaxH3Pipeline:
+                     lambda: self._encode_conditions(prepared_refs, motion_context, timeline),
+                     eval_output=False,
+                 )
++            if drive_audio is not None:
++                drive_rows = profiled_call(
++                    "pipeline.encode_drive_audio",
++                    "conditioning_encode",
++                    lambda: self._encode_drive_audio(drive_audio, duration_seconds),
++                    eval_output=False,
++                )
+ 
+             from .streaming import load_streaming_dit
+ 
+@@ -1274,6 +1324,13 @@ class MiniMaxH3Pipeline:
+         latent_height, latent_width = height // ratio, width // ratio
+         num_audio_latents = audio_latent_num_frames(num_frames)
+         patch_size = self._dit_config.patch_size
++        if drive_audio is not None and drive_rows is None:
++            drive_rows = profiled_call(
++                "pipeline.encode_drive_audio",
++                "conditioning_encode",
++                lambda: self._encode_drive_audio(drive_audio, duration_seconds),
++                eval_output=False,
++            )
+ 
+         audio_condition_rows = None
+         if conditioned:
+@@ -1361,6 +1418,11 @@ class MiniMaxH3Pipeline:
+         audio_rows = mx.random.normal(
+             (num_audio_latents * AUDIO_CHANNELS, self._audio_config.latent_channels)
+         ).astype(mx.float32)
++        if drive_rows is not None:
++            # the noise is still drawn, so the video noise of a seed is the same with or without a lock
++            if drive_rows.shape != audio_rows.shape:
++                raise RuntimeError(f"drive audio rows {drive_rows.shape} do not match the clip's {audio_rows.shape}")
++            audio_rows = drive_rows
+         if condition_rows is not None:
+             video_rows = mx.concatenate([condition_rows, video_rows])
+         if audio_condition_rows is not None:
+@@ -1397,7 +1459,12 @@ class MiniMaxH3Pipeline:
+                 print(f"draft-then-refine: {len(draft_ts)} draft{extra_note} + {len(refine_ts)} full-canvas forward(s)")
+         else:
+             video_sched, audio_sched = self._build_schedules(num_inference_steps)
+-            timestep_table, plan = self._row_timestep_plan(layout, video_sched.timesteps, audio_sched.timesteps)
++            timestep_table, plan = self._row_timestep_plan(
++                layout,
++                video_sched.timesteps,
++                # a locked recording is clean at every forward, like a reference clip
++                audio_sched.timesteps if drive_rows is None else mx.ones_like(audio_sched.timesteps),
++            )
+         profiled_call(
+             "pipeline.adaln_cache_build",
+             "load_overhead",
+@@ -1502,7 +1569,7 @@ class MiniMaxH3Pipeline:
+                     audio_pred[0, n_cond_a:].astype(mx.float32),
+                     float(audio_sched.timesteps[i].item()),
+                     audio_rows[n_cond_a:],
+-                )
++                ) if drive_rows is None else audio_rows[n_cond_a:]
+                 video_rows = (
+                     mx.concatenate([video_rows[:n_cond_v], stepped_video]) if n_cond_v else stepped_video
+                 )
+@@ -1537,7 +1604,40 @@ class MiniMaxH3Pipeline:
+             from .overhead import overhead_options
+ 
+             audio_first = overhead_options().audio_first
+-            if audio_first:
++            video = audio = None
++            if not decode_video or not decode_audio:
++                # one decoder or none: no page-cache warm-up, nothing to overlap
++                if decode_audio:
++                    self.audio_vae = profiled_call(
++                        "load.audio_vae_low_memory",
++                        "load_overhead",
++                        lambda: load_audio_vae(self._checkpoint_root / "audio_vae"),
++                        eval_output=False,
++                    )
++                    audio = profiled_call(
++                        "pipeline.audio_vae_decode",
++                        "vae_decode",
++                        lambda: self._decode_audio(audio_rows, num_audio_latents),
++                        eval_output=False,
++                    )
++                    self._release_component("audio_vae")
++                if decode_video:
++                    self.video_vae = profiled_call(
++                        "load.video_vae_low_memory",
++                        "load_overhead",
++                        lambda: _load_decode_video_vae(
++                            self._checkpoint_root, self._video_vae_dtype, self._video_vae_decoder_path
++                        ),
++                        eval_output=False,
++                    )
++                    video = profiled_call(
++                        "pipeline.video_vae_decode",
++                        "vae_decode",
++                        lambda: self._decode_video(video_rows, num_latent_frames, latent_height, latent_width),
++                        eval_output=False,
++                    )
++                    self._release_component("video_vae")
++            elif audio_first:
+                 # --decode-audio-first: the audio decode is GPU work that needs no video VAE; run it
+                 # first while a plain-Python thread (no MLX calls) reads the video VAE file into the
+                 # page cache, so the VAE load that follows reads from memory instead of the SSD.
+@@ -1559,21 +1659,22 @@ class MiniMaxH3Pipeline:
+                 self._release_component("audio_vae")
+                 warm.join()
+ 
+-            self.video_vae = profiled_call(
+-                "load.video_vae_low_memory",
+-                "load_overhead",
+-                lambda: _load_decode_video_vae(self._checkpoint_root, self._video_vae_dtype, self._video_vae_decoder_path),
+-                eval_output=False,
+-            )
+-            video = profiled_call(
+-                "pipeline.video_vae_decode",
+-                "vae_decode",
+-                lambda: self._decode_video(video_rows, num_latent_frames, latent_height, latent_width),
+-                eval_output=False,
+-            )
+-            self._release_component("video_vae")
++            if decode_video and decode_audio:
++                self.video_vae = profiled_call(
++                    "load.video_vae_low_memory",
++                    "load_overhead",
++                    lambda: _load_decode_video_vae(self._checkpoint_root, self._video_vae_dtype, self._video_vae_decoder_path),
++                    eval_output=False,
++                )
++                video = profiled_call(
++                    "pipeline.video_vae_decode",
++                    "vae_decode",
++                    lambda: self._decode_video(video_rows, num_latent_frames, latent_height, latent_width),
++                    eval_output=False,
++                )
++                self._release_component("video_vae")
+ 
+-            if not audio_first:
++            if decode_video and decode_audio and not audio_first:
+                 self.audio_vae = profiled_call(
+                     "load.audio_vae_low_memory",
+                     "load_overhead",
+@@ -1593,13 +1694,13 @@ class MiniMaxH3Pipeline:
+                 "vae_decode",
+                 lambda: self._decode_video(video_rows[n_cond_v:], num_latent_frames, latent_height, latent_width),
+                 eval_output=False,
+-            )
++            ) if decode_video else None
+             audio = profiled_call(
+                 "pipeline.audio_vae_decode",
+                 "vae_decode",
+                 lambda: self._decode_audio(audio_rows[n_cond_a:], num_audio_latents),
+                 eval_output=False,
+-            )
++            ) if decode_audio else None
+         if motion_context is not None:
+             # the pinned head is the earlier clip's tail, redrawn: cut it off picture and sound
+             # together, so the result starts on the first new frame and stays in sync
+diff --git a/pyproject.toml b/pyproject.toml
+index cc67b77..102b81a 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -32,7 +32,8 @@ dependencies = [
+   "pillow>=10",
+   "safetensors>=0.4",
+   "huggingface_hub>=0.30",
+-  "transformers>=4.57"
++  "transformers>=4.57",
++  "opencc-python-reimplemented==0.1.7",
+ ]
+ 
+ [project.urls]
+diff --git a/tests/test_audio_jobs.py b/tests/test_audio_jobs.py
+new file mode 100644
+index 0000000..1fb3270
+--- /dev/null
++++ b/tests/test_audio_jobs.py
+@@ -0,0 +1,289 @@
++"""CPU tests for sound-only output, audio-only references and the locked recording (--drive-audio).
++
++No weights: a tiny real DiT, recording mocks for the encoders and VAEs. The stock path is compared
++against the baseline engine (``BASE_COMMIT``, exported next to the tests as ``minimax_h3_mlx_base``).
++
++    PYTHONPATH=<pytest> ./.venv/bin/python -m pytest -q tests/test_audio_jobs.py
++"""
++
++from __future__ import annotations
++
++import io
++import subprocess
++import sys
++import tarfile
++from pathlib import Path
++from types import SimpleNamespace
++
++import mlx.core as mx
++import numpy as np
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++mx.set_default_device(mx.cpu)
++
++BASE_COMMIT = "96d3a81"
++
++from minimax_h3_mlx import pipeline as new_pipeline  # noqa: E402
++from minimax_h3_mlx.config import DiTConfig, PipelineConfig  # noqa: E402
++from minimax_h3_mlx.dit import MiniMaxH3DiT  # noqa: E402
++
++
++@pytest.fixture(scope="session")
++def base(tmp_path_factory):
++    out = tmp_path_factory.mktemp("base")
++    blob = subprocess.run(["git", "-C", str(ROOT), "archive", BASE_COMMIT, "minimax_h3_mlx"],
++                          check=True, capture_output=True).stdout
++    with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
++        tar.extractall(out, filter="data")
++    (out / "minimax_h3_mlx").rename(out / "minimax_h3_mlx_base")
++    sys.path.insert(0, str(out))
++    import minimax_h3_mlx_base.pipeline as base_pipeline  # noqa: E402
++
++    return SimpleNamespace(pipeline=base_pipeline)
++
++
++# ------------------------------------------------------------------------------------------------ mocks
++
++def tiny_config() -> DiTConfig:
++    hidden = 64
++    return DiTConfig(
++        hidden_size=hidden, num_layers=2, token_refiner_num_layers=2, num_attention_heads=4,
++        attention_head_dim=16, ffn_hidden_size=32, latents_dim=4, audio_latents_dim=8, patch_size=(1, 2, 2),
++        text_dim=32, timestep_input_dim=16, time_embed_hidden_size=hidden, time_embed_dim=32,
++        adaln_out_features=6 * 3 * hidden, final_adaln_out_features=2 * hidden, rope_inv_freq_len=2,
++    )
++
++
++class RecordingDiT:
++    """The tiny DiT, with every forward's inputs recorded."""
++
++    def __init__(self):
++        mx.random.seed(0)
++        self._dit = MiniMaxH3DiT(tiny_config())
++        mx.eval(self._dit.parameters())
++        self.calls = []
++
++    def __getattr__(self, name):
++        return getattr(self._dit, name)
++
++    def __call__(self, video, audio, embeds, table, plan, tags, pos, vidx, aidx, tidx, **kw):
++        per_row = np.array(table)[np.array(plan)]
++        self.calls.append({"video": np.array(video.astype(mx.float32)), "audio": np.array(audio.astype(mx.float32)),
++                           "audio_t": per_row[np.array(aidx)], "video_t": per_row[np.array(vidx)],
++                           "seq": int(pos.shape[0])})
++        return self._dit(video, audio, embeds, table, plan, tags, pos, vidx, aidx, tidx, **kw)
++
++
++class TextEncoder:
++    def __init__(self):
++        self.references = "unset"
++
++    def encode(self, prompt, images=None, references=None):
++        self.references = references
++        n = 6 + 2 * len(references or ())
++        mx.random.seed(len(prompt))
++        return mx.random.normal((1, n, 32)), np.ones(n, np.int64)
++
++
++class VideoVAE:
++    config = SimpleNamespace(latent_channels=4, spatial_compression_ratio=16, latents_mean=[0.0] * 4,
++                             latents_std=[1.0] * 4)
++
++    def __init__(self):
++        self.decodes = 0
++
++    def set_fast_qk_norm(self, flag):
++        pass
++
++    def decode(self, latents, **kw):
++        self.decodes += 1
++        b, c, f, h, w = latents.shape
++        x = mx.repeat(mx.repeat(latents[:, :3], 16, axis=3), 16, axis=4)
++        return mx.tanh(x)
++
++
++class AudioVAE:
++    config = SimpleNamespace(sampling_rate=32000, hop_length=800, latent_channels=8,
++                             latents_mean=[0.1] * 8, latents_std=[2.0] * 8)
++
++    def __init__(self):
++        self.encodes, self.decodes = [], 0
++
++    def encode(self, x):  # (2, 1, samples) -> (mean, logvar) as (2, C, T)
++        self.encodes.append(np.array(x))
++        frames = x[:, 0, :].reshape(x.shape[0], -1, 800)
++        mean = mx.stack([frames.mean(-1) * (k + 1) for k in range(8)], axis=1)
++        return mean, mx.zeros_like(mean)
++
++    def decode(self, latents, clamp=True):  # (2, C, T) -> (2, 1, T*800)
++        self.decodes += 1
++        return mx.repeat(mx.tanh(latents.mean(1, keepdims=True)), 800, axis=2)
++
++
++# 1.0 s snaps up to 39 frames (17n + 5), i.e. 65 audio latents per channel
++LATENTS = 65
++
++
++def make_pipe(module):
++    pipe = module.MiniMaxH3Pipeline(RecordingDiT(), TextEncoder(), VideoVAE(), AudioVAE(), PipelineConfig())
++    return pipe
++
++
++def run(module, **kw):
++    pipe = make_pipe(module)
++    args = dict(height=32, width=64, duration_seconds=1.0, num_inference_steps=3, seed=5, verbose=False)
++    args.update(kw)
++    return pipe, pipe("a woman speaks", **args)
++
++
++# ------------------------------------------------------------------------------------------------ tests
++
++def test_stock_call_identical_to_base(base):
++    _, old = run(base.pipeline)
++    _, new = run(new_pipeline)
++    np.testing.assert_array_equal(old.video, new.video)
++    np.testing.assert_array_equal(old.audio, new.audio)
++
++
++def test_decode_video_off_keeps_the_sound_and_skips_the_video_vae():
++    pipe0, stock = run(new_pipeline)
++    pipe1, sound = run(new_pipeline, decode_video=False)
++    assert sound.video is None and pipe1.video_vae.decodes == 0 and pipe0.video_vae.decodes == 1
++    np.testing.assert_array_equal(stock.audio, sound.audio)
++    for a, b in zip(pipe0.dit.calls, pipe1.dit.calls):
++        np.testing.assert_array_equal(a["audio"], b["audio"])
++
++
++def test_audio_only_references_reach_the_encoder_and_the_layout():
++    wave = np.random.default_rng(1).standard_normal((2, 32000 * 3)).astype(np.float32) * 0.1
++    pipe, res = run(new_pipeline, references=[{"kind": "audio", "waveform": wave, "sample_rate": 32000}],
++                    decode_video=False)
++    assert [r[0] for r in pipe.text_encoder.references] == ["audio"]
++    # the reference clip is cut to the clip (1 s -> 39 frames -> 65 latents) and rides along clean
++    n_ref = pipe.dit.calls[0]["audio"].shape[1] - 2 * LATENTS
++    assert n_ref == 2 * LATENTS
++    assert all(np.all(c["audio_t"][:n_ref] == 1.0) for c in pipe.dit.calls)
++    assert res.audio is not None and res.video is None
++
++
++def test_drive_audio_is_locked_clean_and_never_stepped():
++    rng = np.random.default_rng(2)
++    rec = (rng.standard_normal((2, 32000 // 2)) * 0.2).astype(np.float32)  # 0.5 s: shorter than the clip
++    pipe, res = run(new_pipeline, drive_audio=rec, decode_audio=False)
++    assert res.audio is None and pipe.audio_vae.decodes == 0
++    assert len(pipe.audio_vae.encodes) == 1
++    encoded = pipe.audio_vae.encodes[0]
++    # padded with silence to exactly the clip's audio latents (39 frames -> 65 latents of 800 samples)
++    assert encoded.shape == (2, 1, LATENTS * 800)
++    np.testing.assert_array_equal(encoded[:, 0, :16000], rec)
++    assert not encoded[:, 0, 16000:].any()
++    rows = pipe.dit.calls[0]["audio"][0]
++    for c in pipe.dit.calls:
++        np.testing.assert_array_equal(c["audio"][0], rows)   # the same clean rows at every forward
++        assert np.all(c["audio_t"] == 1.0)                    # labelled clean, like a reference clip
++    # the rows are the recording's normalised encode: (mean - latents_mean) / latents_std, channel-major
++    frames = encoded[:, 0, :].reshape(2, -1, 800).mean(-1)
++    want = np.stack([frames * (k + 1) for k in range(8)], axis=-1)  # (2, T, C)
++    want = ((want - 0.1) / 2.0).reshape(-1, 8)
++    np.testing.assert_allclose(rows, want.astype(np.float32), rtol=0, atol=1e-2)  # bf16 into the DiT
++    # the video still denoises from the same seed's noise as an unlocked run
++    pipe0, _ = run(new_pipeline)
++    np.testing.assert_array_equal(pipe.dit.calls[0]["video"], pipe0.dit.calls[0]["video"])
++    assert not np.array_equal(pipe.dit.calls[-1]["video"], pipe0.dit.calls[-1]["video"])
++
++
++def test_drive_audio_with_the_recording_as_reference():
++    rec = (np.random.default_rng(3).standard_normal((2, 32000 * 2)) * 0.2).astype(np.float32)
++    pipe, res = run(new_pipeline, drive_audio=rec, decode_audio=False,
++                    references=[{"kind": "audio", "waveform": rec, "sample_rate": 32000}])
++    # reference rows (cut to the clip) then the locked target rows: the same recording, both clean
++    call = pipe.dit.calls[0]
++    half = call["audio"].shape[1] // 2
++    np.testing.assert_array_equal(call["audio"][0, :half], call["audio"][0, half:])
++    assert all(np.all(c["audio_t"] == 1.0) for c in pipe.dit.calls)
++    assert res.video is not None
++
++
++def test_drive_audio_refusals():
++    rec = np.zeros((2, 3200), np.float32)
++    pipe = make_pipe(new_pipeline)
++    for kw in ({"draft_height": 32, "draft_width": 32}, {"motion_context": {"frames": np.zeros((5, 32, 64, 3))}}):
++        with pytest.raises(ValueError):
++            pipe("p", height=32, width=64, drive_audio=rec, **kw)
++    with pytest.raises(ValueError):
++        pipe("p", height=32, width=64, drive_audio=np.zeros(3200, np.float32))
++
++
++# ------------------------------------------------------------------------------------------------ CLI
++
++def _parse(*extra):
++    from minimax_h3_mlx.generate_cli import parse_args
++
++    return parse_args(["a line", "--checkpoint", "/nonexistent", "--resolution", "32x32", *extra], env={})
++
++
++def test_cli_contract():
++    args = _parse("--audio-only", "-o", "x.wav")
++    assert args.audio_only and args.drive_audio is None
++    args = _parse("--ref-audio", "v.wav", "--audio-only", "-o", "x.wav")   # a voice alone is a request now
++    assert args.ref_audio == ["v.wav"]
++    args = _parse("--drive-audio", "rec.wav", "--ref-audio", "rec.wav", "-o", "x.mp4")
++    assert args.drive_audio == "rec.wav"
++    for bad in (("--audio-only", "-o", "x.mp4"),
++                ("--audio-only", "--drive-audio", "r.wav", "-o", "x.wav"),
++                ("--drive-audio", "r.wav", "-o", "x.wav"),
++                ("--drive-audio", "r.wav", "--draft-resolution", "32x32", "-o", "x.mp4")):
++        with pytest.raises(SystemExit):
++            _parse(*bad)
++
++
++class FakePipe:
++    seen = []
++
++    def __init__(self):
++        self._audio_config = SimpleNamespace(sampling_rate=32000)
++
++    @classmethod
++    def from_pretrained(cls, *a, **kw):
++        return cls()
++
++    def __call__(self, prompt, **kw):
++        FakePipe.seen.append(kw)
++        video = None if kw.get("decode_video") is False else np.zeros((5, 32, 32, 3), np.uint8)
++        audio = None if kw.get("decode_audio") is False else np.zeros((2, 6400), np.float32)
++        return new_pipeline.GenerationResult(video=video, audio=audio, sample_rate=32000)
++
++
++def _main(monkeypatch, argv):
++    import minimax_h3_mlx.generate_cli as cli
++    import minimax_h3_mlx.media as media
++    import minimax_h3_mlx.media_input as media_input
++
++    saved = {}
++    monkeypatch.setattr(new_pipeline, "MiniMaxH3Pipeline", FakePipe)
++    monkeypatch.setattr(media, "save_mp4", lambda path, video, fps, audio=None, sample_rate=32000, **kw:
++                        saved.update(mp4=(video.shape, None if audio is None else audio.shape, sample_rate)))
++    monkeypatch.setattr(media, "save_wav", lambda path, audio, rate: saved.update(wav=(str(path), audio.shape, rate)))
++    monkeypatch.setattr(media_input, "decode_audio", lambda path, rate, ff=None: np.ones((2, rate), np.float32))
++    monkeypatch.setattr(media_input, "audio_sample_rate", lambda path, ff=None: 44100)
++    FakePipe.seen = []
++    rc = cli.main(["a line", "--checkpoint", "/nonexistent", "--resolution", "32x32", *argv])
++    return rc, FakePipe.seen[-1], saved
++
++
++def test_cli_stock_call_passes_no_new_kwargs(monkeypatch, tmp_path):
++    rc, kw, saved = _main(monkeypatch, ["-o", str(tmp_path / "x.mp4")])
++    assert rc == 0 and not {"decode_video", "decode_audio", "drive_audio"} & set(kw)
++    assert saved["mp4"][1] == (2, 6400)
++
++
++def test_cli_audio_only_and_drive(monkeypatch, tmp_path):
++    rc, kw, saved = _main(monkeypatch, ["--audio-only", "-o", str(tmp_path / "x.wav")])
++    assert rc == 0 and kw["decode_video"] is False and "drive_audio" not in kw
++    assert saved["wav"][1:] == ((2, 6400), 32000) and "mp4" not in saved
++    rc, kw, saved = _main(monkeypatch, ["--drive-audio", "rec.wav", "-o", str(tmp_path / "x.mp4")])
++    assert rc == 0 and kw["decode_audio"] is False and kw["drive_audio"].shape == (2, 32000)
++    # the mp4 carries the recording at its own rate, cut / padded to the 5 frames (5/24 s at 44.1 kHz)
++    assert saved["mp4"][1] == (2, round(5 / 24 * 44100)) and saved["mp4"][2] == 44100
+diff --git a/tests/test_ref2va_request.py b/tests/test_ref2va_request.py
+index 0604e54..218c12a 100644
+--- a/tests/test_ref2va_request.py
++++ b/tests/test_ref2va_request.py
+@@ -133,8 +133,14 @@ def test_references_reach_the_encoder_at_their_own_size() -> None:
+         got = pipe.text_encoder.references[0][1].shape[1:3]
+         assert got == want, (size, got)
+     print("a 1080x1920 reference video: canvas -> 768x1344, match (480x864 clip) -> 480x864")
+-    for bad, why in (([{"kind": "audio", "waveform": wave}], "needs a picture"),
+-                     ([{"kind": "video", "frames": np.zeros((3, 32, 32, 3), np.uint8)}], "too short")):
++    # audio alone is a request (a voice reference for a sound-only clip): it reaches the encoder
++    pipe.text_encoder = RecordingEncoder()
++    try:
++        pipe("p", references=[{"kind": "audio", "waveform": wave, "sample_rate": 32000}], height=864, width=480)
++    except Stop:
++        pass
++    assert [r[0] for r in pipe.text_encoder.references] == ["audio"]
++    for bad, why in (([{"kind": "video", "frames": np.zeros((3, 32, 32, 3), np.uint8)}], "too short"),):
+         try:
+             pipe("p", references=bad, height=864, width=480)
+         except Stop:
+diff --git a/uv.lock b/uv.lock
+index 5ae6012..59ba3c0 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -1,5 +1,5 @@
+ version = 1
+-revision = 3
++revision = 5
+ requires-python = ">=3.11"
+ resolution-markers = [
+     "python_full_version >= '3.12'",
+@@ -538,6 +538,7 @@ dependencies = [
+     { name = "mlx-vlm" },
+     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
++    { name = "opencc-python-reimplemented" },
+     { name = "pillow" },
+     { name = "safetensors" },
+     { name = "transformers" },
+@@ -549,6 +550,7 @@ requires-dist = [
+     { name = "mlx", specifier = ">=0.32.0" },
+     { name = "mlx-vlm", specifier = ">=0.6.10" },
+     { name = "numpy", specifier = ">=1.26" },
++    { name = "opencc-python-reimplemented", specifier = "==0.1.7" },
+     { name = "pillow", specifier = ">=10" },
+     { name = "safetensors", specifier = ">=0.4" },
+     { name = "transformers", specifier = ">=4.57" },
+@@ -828,6 +830,15 @@ wheels = [
+     { url = "https://files.pythonhosted.org/packages/b4/07/458c344f0f0c178f4481dad5cca790626ffe4c34eabf9467069d06ee4999/numpy-2.5.2-cp315-cp315t-win_arm64.whl", hash = "sha256:5f8e00be2ec6f45f4e8a41a527f68d44a7d96fee92a650e4d8b1326f77f61e6e", size = 10748103, upload-time = "2026-08-09T13:48:24.21Z" },
+ ]
+ 
++[[package]]
++name = "opencc-python-reimplemented"
++version = "0.1.7"
++source = { registry = "https://pypi.org/simple" }
++sdist = { url = "https://files.pythonhosted.org/packages/8d/6d/c6f37eed651dd6b752e50f80a93396cdaa42a6acc6ce05ad7452303ea511/opencc-python-reimplemented-0.1.7.tar.gz", hash = "sha256:4f777ea3461a25257a7b876112cfa90bb6acabc6dfb843bf4d11266e43579dee", size = 482566, upload-time = "2023-02-11T03:58:42.25Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/30/6b/055b7806f320cc8f2cdf23c5f70221c0dc1683fca9ffaf76dfc2ad4b91b6/opencc_python_reimplemented-0.1.7-py2.py3-none-any.whl", hash = "sha256:41b3b92943c7bed291f448e9c7fad4b577c8c2eae30fcfe5a74edf8818493aa6", size = 481813, upload-time = "2023-02-11T03:58:39.66Z" },
++]
++
+ [[package]]
+ name = "opencv-python"
+ version = "5.0.0.93"

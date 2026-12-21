@@ -1,0 +1,494 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:22:09 +0800
+Subject: [PATCH 55/61] --w8a8-prefetch overlaps the next block's read
+ (bit-identical); W8A8 microbenchmarks
+
+Each block's small tensors were loaded lazily after the next block's read was queued, so they waited for that
+read with the GPU idle. They are now read first. M6 24 GB, image 1K 43.6 -> 27.4 s and 2K 104.2 -> 79.8 s, md5
+equal. scripts/probe_w8a8_prefetch.py measures the overlap; bench_w8a8_peak.py and ab_w8a8_tile.py time the
+int8 GEMM (the default tiles stay).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/p-image.md                |  49 +++++++++++++-
+ minimax_h3_mlx/streaming.py    |  16 +++--
+ scripts/ab_w8a8_tile.py        |  95 +++++++++++++++++++++++++++
+ scripts/bench_w8a8_peak.py     | 116 +++++++++++++++++++++++++++++++++
+ scripts/probe_w8a8_prefetch.py |  91 ++++++++++++++++++++++++++
+ tests/test_w8a8_tile.py        |  28 ++++++++
+ 6 files changed, 387 insertions(+), 8 deletions(-)
+ create mode 100644 scripts/ab_w8a8_tile.py
+ create mode 100644 scripts/bench_w8a8_peak.py
+ create mode 100644 scripts/probe_w8a8_prefetch.py
+ create mode 100644 tests/test_w8a8_tile.py
+
+diff --git a/docs/p-image.md b/docs/p-image.md
+index f1f5628..597e561 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -77,6 +77,7 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--image-vae-cache DIR` | the converted decoder stored once | bit-identical |
+ | `--batch JOBS.json` | several pictures in one process, each component loaded once | each PNG byte-identical to its single run |
+ | `--dit-resident-gb N` | keep up to N GB of streamed blocks (with their W8A8 projections) after their first forward | same values |
++| `--w8a8-prefetch` | read block i+1's W8A8 projections while block i runs (since the prefetch-overlap fix the read really overlaps) | bit-identical |
+ | `--extra-ref-max-pixels 1048576` | pictures 2..N at up to 1 MP in the VAE (picture 1 keeps the canvas area) | changed, identical to the eye in the test below |
+ | `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |
+@@ -162,6 +163,9 @@ byte-identical to its single run (gated: 1K T2I, 2K T2I, 2K edit, 2K T2I; three
+ Peak 23.7 GB, the same as one picture. A 1K picture inside a batch takes 3.7 s: warm, against PyTorch's 5.6 s per
+ image on the same Mac.
+ 
++On the M6 (24 GB, blocks streamed, 16 GB limit) four 1K pictures (three T2I and one edit of the first) took 203.7 s in
++one batch against 215.9 s as four processes (43.9 / 43.7 / 43.8 / 84.5 s); every md5 equal, peak 9.7 GB.
++
+ ### Merged store vs run-time LoRA
+ 
+ | | M6 1024² | M5 Ultra 1024² | M5 Ultra 2048² |
+@@ -177,8 +181,33 @@ image on the same Mac.
+ | all loaded (group 50, 120 GB limit) | 1.696 | 19.3 s | 21.3 GB |
+ 
+ Output bit-identical. The streamed route re-reads the 18 GB store every step and waits for each block.
+-`--block-async-eval` on top (resident only): 2048² 1.709 -> 1.554 s per forward, 18.7 -> 17.4 s; 1024² 0.62 -> 0.52 s;
+-output bit-identical.
++
++On the M6 (24 GB, 16 GB limit) the whole 20 GB store cannot stay loaded: every step reads each block's ~385 MB of
++W8A8 projections from the SSD (about 55 ms a block). `--w8a8-prefetch` queues block i+1's read while block i runs, but
++before the prefetch-overlap fix the read never overlapped: reads run in queue order, and each block's small norm tensors (loaded lazily,
++first needed after the prefetch read was queued) waited for the whole read at the block's first op, with the GPU idle
++(forward profiler: 56-61 ms at norm1 on blocks 0-48, 4 ms on block 49, which prefetches nothing). The fix reads those
++small tensors before queueing the prefetch. Interleaved on the M6, md5 equal on every run, peak 8.08 GB on both sides:
++
++| M6 | before the fix | with the fix |
++|---|---:|---:|
++| 1024², s / step | 4.94, 4.88 | 3.06, 2.90, 2.92, 2.91 |
++| 1024², total | 43.7, 43.1 s | 31.3, 27.4, 27.5, 27.4 s |
++| 2048², s / step | 11.91 | 8.84, 8.82, 8.91 |
++| 2048², total | 104.2 s | 79.8, 79.6, 80.4 s |
++
++`--dit-resident-gb 10` (md5 equal to off) keeps about half the store loaded, which saves those blocks' reads:
++
++| M6 | s / step | total | peak |
++|---|---:|---:|---:|
++| 1024², streamed, before the fix (n=2) | 4.94 | 43.6 s | 8.1 GB |
++| 1024², 10 GB resident, before the fix (n=2) | 3.63 | 33.2 s | 12.5 GB |
++| 2048², streamed / 10 GB resident, before the fix | 11.89 / 10.44 | 104.2 / 92.5 s | 8.1 / 13.5 GB |
++| 1024², 10 GB resident, with the fix | 2.49 | 24.0 s | 12.5 GB |
++
++With the read overlapping, resident blocks pay only while a block's work is shorter than its read (about 45 ms at
++1,061 rows, 180 ms at 4,135). The GEMM tile 128/64/4/2, faster in isolation (below), was slower in the pipeline once the read
++overlapped, so the engine keeps its default tiles: 2048² 9.66 / 9.57 against 8.84 / 8.82 / 8.91 s per step, 1024² 2.93 against 2.91.
+ 
+ ### Few-step (pDMD 2-NFE LoRA stacked on the P-Image LoRA, M5 Ultra streamed, 2048²)
+ 
+@@ -212,6 +241,22 @@ prompt came out in another style. Usable as a draft mode, not as a replacement.
+ 
+ So: one call on the M5 Ultra at every size; on the M6 one call below about 8,000 rows and one head per call above.
+ 
++`scripts/bench_w8a8_peak.py` and `scripts/ab_w8a8_tile.py` (int8 GEMM alone, interleaved, 7 rounds), per step:
++
++| | M5 Ultra | M6 |
++|---|---:|---:|
++| int8 GEMM peak (8192³, best tile) | 178 TOPS | 35.0 TOPS |
++| bf16 `mx.matmul` (8192³) | 96 TFLOPS | 11.4 TFLOPS |
++| 4 projections at 4,133 rows, default tiles | 1.09 s (151 TOPS) | 6.63 s (25 TOPS) |
++| the same with 128/64/4/2 | | 5.32 s (31 TOPS) |
++| 1,061 rows, default -> 128/64/4/2 | | 2.00 -> 1.42 s |
++| 15,476 rows, default -> 128/64/4/2 | | 21.74 -> 20.72 s |
++| activation kernels (rotation + quantization) at 4,133 rows | 0.08 s | 0.23 s |
++
++fc2 (K = 14,336) stays at 19-22 TOPS on the M6 at every tile; the other three reach 32-35 TOPS with 128/64/4/2.
++In the pipeline (forward profiler, 2048², before the fix) the four projections took 6.3 s of a 12.2 s step, attention
++2.2 s and the block-read stall 2.9 s.
++
+ ### Image decoder (M5 Ultra, 2048² latent, decode only, n=3)
+ 
+ | setting | seconds | vs BF16 decoder |
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index fe902a4..39aeb20 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -370,12 +370,6 @@ class QuantizedBlockProvider:
+             slot_index = block_index - group_start
+             updates_by_slot[slot_index] = list(self._resident[block_index][0])
+             found_by_slot[slot_index] = {key for key, _ in self._resident[block_index][0]}
+-            if self._w8a8_replaces(block_index, adaln_only):
+-                # as on the first load: the four projections come from the kept W8A8 projections, not the checkpoint
+-                from .w8a8 import LAYERS
+-
+-                drop = tuple(f"blocks.0.{path}." for path in LAYERS)
+-                expected_by_slot[slot_index] = {k for k in expected_by_slot[slot_index] if not k.startswith(drop)}
+             self.resident_hits += 1
+         for block_index in range(group_start, group_end):
+             slot_index = block_index - group_start
+@@ -474,6 +468,16 @@ class QuantizedBlockProvider:
+ 
+         if self.w8a8_store is None or not w8a8_prefetch_enabled() or not self.w8a8_store.has(block_index):
+             return
++        # File reads run in the order they were queued: a lazily loaded tensor of the current group (its norms, its
++        # LoRA) first needed after this read was queued waits for the whole ~385 MB read, and the GPU waits with it
++        # (Apple M6, merged store: 55 ms at the first op of every streamed block, the read never overlapped). Read
++        # those small tensors now, so the prefetch overlaps the current block's work as intended. Same arrays.
++        pending = [a for slot in self.slots[: self.current_group_end - self.current_group_start]
++                   for _, a in tree_flatten(slot.parameters())]
++        if self.current_lora is not None:
++            lora = getattr(self.current_lora, "tensors", self.current_lora)
++            pending += [a for _, a in tree_flatten(lora) if isinstance(a, mx.array)]
++        mx.eval(pending)
+         projections = self.w8a8_store.load(block_index, stream=mx.cpu)
+         mx.async_eval([arr for proj in projections.values() for arr in (proj.codes, proj.scale)])
+         self._w8a8_ahead = (block_index, projections)
+diff --git a/scripts/ab_w8a8_tile.py b/scripts/ab_w8a8_tile.py
+new file mode 100644
+index 0000000..a48d2fc
+--- /dev/null
++++ b/scripts/ab_w8a8_tile.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++"""Interleaved A/B of W8A8 GEMM tile configurations for the four DiT projections.
++
++    python scripts/ab_w8a8_tile.py [--rows 1061 4133 15476] [--rounds 7]
++
++Every round times each candidate once (mean of ``--calls`` back-to-back calls), so clock ramps and
++thermal drift land on all candidates alike; the result is the median over rounds. It also checks that
++every candidate's output is bit-identical to the engine tile's (int8 products accumulate exactly in
++int32, so the tile must not change the numbers).
++"""
++
++from __future__ import annotations
++
++import argparse
++import statistics
++import sys
++import time
++from pathlib import Path
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from minimax_h3_mlx.config import DiTConfig  # noqa: E402
++from minimax_h3_mlx.w8a8 import convert_weight, int8_gemm, pick_tile, quant_rows_int8_hadamard  # noqa: E402
++
++CANDIDATES = {
++    "128/64/4/2": dict(tm=128, tn=64, nsg=4, swz=2),
++    "128/64/4/1": dict(tm=128, tn=64, nsg=4, swz=1),
++    "256/64/8/2": dict(tm=256, tn=64, nsg=8, swz=2),
++    "256/32/4/1": dict(tm=256, tn=32, nsg=4, swz=1),
++}
++
++
++def timed(fn, calls: int) -> float:
++    t0 = time.perf_counter()
++    for _ in range(calls):
++        mx.eval(fn())
++    return (time.perf_counter() - t0) * 1000 / calls
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("--rows", type=int, nargs="+", default=[1061, 4133, 15476])
++    ap.add_argument("--rounds", type=int, default=7)
++    ap.add_argument("--calls", type=int, default=3)
++    args = ap.parse_args()
++    c = DiTConfig()
++    blocks = c.num_layers + c.token_refiner_num_layers
++    shapes = {"qkv": (3 * c.inner_dim, c.hidden_size), "out": (c.hidden_size, c.inner_dim),
++              "fc1": (2 * c.ffn_hidden_size, c.hidden_size), "fc2": (c.hidden_size, c.ffn_hidden_size)}
++    mx.random.seed(0)
++    weights = {}
++    for name, (n, k) in shapes.items():
++        codes, scale, hb = convert_weight((mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16))
++        mx.eval(codes, scale)
++        weights[name] = (codes, scale, hb)
++    for m in args.rows:
++        print(f"rows {m}: ms per call, median of {args.rounds} interleaved rounds (TOPS)")
++        print(f"{'proj':>5} {'engine':>16} " + " ".join(f"{c:>16}" for c in CANDIDATES) + "  identical")
++        per_step = {"engine": 0.0, **{c: 0.0 for c in CANDIDATES}}
++        for name, (n, k) in shapes.items():
++            codes, scale, hb = weights[name]
++            x = (mx.random.normal((m, k)) * 0.5).astype(mx.bfloat16)
++            qa, sa = quant_rows_int8_hadamard(x, hb)
++            mx.eval(qa, sa)
++            cfgs = {"engine": pick_tile(k, n), **{c: t for c, t in CANDIDATES.items() if n % t["tn"] == 0}}
++            ref = int8_gemm(qa, codes, sa, scale, **cfgs["engine"])
++            same = []
++            for label, cfg in cfgs.items():  # warm up (kernel compile) and check bit-identity
++                y = int8_gemm(qa, codes, sa, scale, **cfg)
++                same.append(bool(mx.array_equal(y, ref).item()))
++            times = {label: [] for label in cfgs}
++            for r in range(args.rounds):
++                order = list(cfgs) if r % 2 == 0 else list(reversed(cfgs))
++                for label in order:
++                    cfg = cfgs[label]
++                    times[label].append(timed(lambda: int8_gemm(qa, codes, sa, scale, **cfg), args.calls))
++            ops = 2.0 * m * n * k
++            cells = []
++            for label in ["engine", *CANDIDATES]:
++                if label not in times:
++                    cells.append(f"{'-':>16}")
++                    continue
++                t = statistics.median(times[label])
++                per_step[label] += t
++                cells.append(f"{t:>8.1f} ({ops / t / 1e9:>5.1f})")
++            print(f"{name:>5} " + " ".join(cells) + f"  {all(same)}", flush=True)
++            del x, qa, sa, ref
++            mx.clear_cache()
++        print("per step (x%d) s: " % blocks + ", ".join(f"{k} {v * blocks / 1000:.2f}" for k, v in per_step.items()))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/bench_w8a8_peak.py b/scripts/bench_w8a8_peak.py
+new file mode 100644
+index 0000000..4474960
+--- /dev/null
++++ b/scripts/bench_w8a8_peak.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python3
++"""Where the W8A8 projection time goes, and how close it is to the int8 peak of this GPU.
++
++    python scripts/bench_w8a8_peak.py [--rows 4133] [--repeat 5]
++
++For one DiT block's four projections at ``--rows`` tokens it measures, separately:
++
++* the activation kernel (Hadamard rotation + per-token int8 quantization; the fused SwiGLU variant for fc2);
++* the int8 GEMM alone (pre-quantized inputs) at the engine's tile choice (``pick_tile``) and at every other
++  tile configuration that compiles, reporting the best;
++
++then a large square int8 GEMM (the attainable peak of this kernel) and a large bf16 ``mx.matmul`` (for
++attention, which runs in bf16). Prints TOPS for each, and the per-step totals (x 52 blocks).
++"""
++
++from __future__ import annotations
++
++import argparse
++import itertools
++import statistics
++import sys
++import time
++from pathlib import Path
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from minimax_h3_mlx.config import DiTConfig  # noqa: E402
++from minimax_h3_mlx.w8a8 import (  # noqa: E402
++    convert_weight, int8_gemm, pick_tile, quant_rows_int8_hadamard, quant_swiglu_rows_int8_hadamard)
++
++
++def median_ms(fn, repeat: int) -> float:
++    mx.eval(fn())
++    times = []
++    for _ in range(repeat):
++        t0 = time.perf_counter()
++        mx.eval(fn())
++        times.append((time.perf_counter() - t0) * 1000)
++    return statistics.median(times)
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("--rows", type=int, default=4133)
++    ap.add_argument("--repeat", type=int, default=5)
++    ap.add_argument("--square", type=int, default=8192, help="side of the peak GEMMs")
++    args = ap.parse_args()
++    c, m = DiTConfig(), args.rows
++    blocks = c.num_layers + c.token_refiner_num_layers
++    shapes = {"qkv": (3 * c.inner_dim, c.hidden_size), "out": (c.hidden_size, c.inner_dim),
++              "fc1": (2 * c.ffn_hidden_size, c.hidden_size), "fc2": (c.hidden_size, c.ffn_hidden_size)}
++    tiles = [dict(tm=tm, tn=tn, nsg=nsg, swz=swz) for tm, tn, nsg, swz in
++             itertools.product((128, 256), (32, 64, 128), (4, 8), (1, 2, 4))]
++    mx.random.seed(0)
++    total = {"act": 0.0, "gemm_engine": 0.0, "gemm_best": 0.0}
++    print(f"rows {m}: per block (ms) and TOPS of the GEMM alone")
++    print(f"{'proj':>5} {'act ms':>7} {'gemm ms':>8} {'TOPS':>6} {'best ms':>8} {'TOPS':>6}  best tile")
++    for name, (n, k) in shapes.items():
++        w = (mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16)
++        codes, scale, hb = convert_weight(w)
++        if name == "fc2":
++            fused = (mx.random.normal((m, 2 * k)) * 0.5).astype(mx.bfloat16)
++            act = lambda: quant_swiglu_rows_int8_hadamard(fused, hb)  # noqa: E731
++        else:
++            x = (mx.random.normal((m, k)) * 0.5).astype(mx.bfloat16)
++            act = lambda: quant_rows_int8_hadamard(x, hb)  # noqa: E731
++        qa, sa = act()
++        mx.eval(codes, scale, qa, sa)
++        t_act = median_ms(act, args.repeat)
++        ops = 2.0 * m * n * k
++        base = pick_tile(k, n)
++        t_eng = median_ms(lambda: int8_gemm(qa, codes, sa, scale, **base), args.repeat)
++        best = (t_eng, base)
++        for cfg in tiles:
++            if n % cfg["tn"] or cfg == base:
++                continue
++            try:
++                t = median_ms(lambda: int8_gemm(qa, codes, sa, scale, **cfg), max(3, args.repeat // 2))
++            except Exception:  # a configuration the compiler or the matrix units reject
++                continue
++            if t < best[0]:
++                best = (t, cfg)
++        total["act"] += t_act
++        total["gemm_engine"] += t_eng
++        total["gemm_best"] += best[0]
++        print(f"{name:>5} {t_act:>7.1f} {t_eng:>8.1f} {ops / t_eng / 1e9:>6.1f} {best[0]:>8.1f} "
++              f"{ops / best[0] / 1e9:>6.1f}  {best[1]}", flush=True)
++        del w, codes, scale, qa, sa
++        mx.clear_cache()
++    print(f"per step (x{blocks}): activation kernels {total['act'] * blocks / 1000:.2f} s, GEMM at engine tiles "
++          f"{total['gemm_engine'] * blocks / 1000:.2f} s, GEMM at best tiles {total['gemm_best'] * blocks / 1000:.2f} s")
++
++    s = args.square
++    a = mx.random.randint(-127, 127, (s, s)).astype(mx.int8)
++    b = mx.random.randint(-127, 127, (s, s)).astype(mx.int8)
++    sa, sb = mx.ones((s,), mx.float32), mx.ones((s,), mx.float32)
++    mx.eval(a, b, sa, sb)
++    peak = None
++    for cfg in tiles:
++        try:
++            t = median_ms(lambda: int8_gemm(a, b, sa, sb, **cfg), 3)
++        except Exception:
++            continue
++        if peak is None or t < peak[0]:
++            peak = (t, cfg)
++    print(f"int8 GEMM {s}^3: {peak[0]:.1f} ms = {2.0 * s ** 3 / peak[0] / 1e9:.1f} TOPS ({peak[1]})")
++    x, y = (mx.random.normal((s, s)).astype(mx.bfloat16) for _ in range(2))
++    mx.eval(x, y)
++    t_bf = median_ms(lambda: x @ y, 3)
++    print(f"bf16 matmul {s}^3: {t_bf:.1f} ms = {2.0 * s ** 3 / t_bf / 1e9:.1f} TFLOPS")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/probe_w8a8_prefetch.py b/scripts/probe_w8a8_prefetch.py
+new file mode 100644
+index 0000000..be6d475
+--- /dev/null
++++ b/scripts/probe_w8a8_prefetch.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++"""Does the --w8a8-prefetch read of block i+1 overlap block i's GPU work? Probe on the real W8A8 store.
++
++    python scripts/probe_w8a8_prefetch.py --store ~/h3/models/P-Image-OSS-W8A8 [--rows 1061] [--memory-limit-gb 16]
++
++For a run of blocks it issues the next block's read the way the streamed provider does, then times a fixed GPU
++workload of about one block's projections (block 0's qkv/out/fc1/fc2 at ``--rows``) and the wait for the read:
++
++* ``none``    no read at all: the GPU workload alone;
++* ``engine``  ``W8A8Store.load(i, stream=mx.cpu)`` + ``async_eval`` of the projections' codes and scales (the engine);
++* ``raw``     the same file read on the CPU stream, ``async_eval`` of the loaded arrays only (no derived arrays);
++* ``serial``  no prefetch: the block is read on the default stream before the workload (the path without it).
++
++Each variant reads its own blocks, so no variant finds another's blocks in the page cache.
++"""
++
++from __future__ import annotations
++
++import argparse
++import statistics
++import sys
++import time
++from pathlib import Path
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from minimax_h3_mlx.w8a8 import W8A8Store  # noqa: E402
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    ap.add_argument("--store", required=True)
++    ap.add_argument("--rows", type=int, default=1061)
++    ap.add_argument("--blocks", type=int, default=11, help="blocks per variant")
++    ap.add_argument("--memory-limit-gb", type=float, default=16.0)
++    ap.add_argument("--cache-mb", type=float, default=6144.0)
++    ap.add_argument("--no-wired", action="store_true", help="do not set the wired limit (the engine sets it)")
++    args = ap.parse_args()
++    limit = int(args.memory_limit_gb * 1e9)
++    mx.set_memory_limit(limit)
++    if not args.no_wired:
++        mx.set_wired_limit(limit)
++    mx.set_cache_limit(int(args.cache_mb * 1e6))
++    store = W8A8Store(args.store)
++    work = store.load(0)
++    mx.eval([a for p in work.values() for a in (p.codes, p.scale)])
++    xs = {k: (mx.random.normal((args.rows, int(p.codes.shape[1]))) * 0.5).astype(mx.bfloat16) for k, p in work.items()}
++    mx.eval(list(xs.values()))
++
++    def workload():
++        return [p(xs[k]) for k, p in work.items()]
++
++    mx.eval(workload())
++    start = 1
++    print(f"rows {args.rows}, memory limit {args.memory_limit_gb} GB, wired limit {'off' if args.no_wired else 'on'}, "
++          f"cache {args.cache_mb:.0f} MB; ms per block (median over {args.blocks} blocks)")
++    for variant in ("none", "engine", "raw", "serial"):
++        gpu, wait, total = [], [], []
++        for i in range(start, start + args.blocks):
++            t0 = time.perf_counter()
++            ahead = None
++            if variant == "engine":
++                ahead = store.load(i, stream=mx.cpu)
++                mx.async_eval([a for p in ahead.values() for a in (p.codes, p.scale)])
++                ahead = [a for p in ahead.values() for a in (p.codes, p.scale)]
++            elif variant == "raw":
++                arrays = mx.load(str(store.root / store.blocks[i]["file"]), stream=mx.cpu)
++                ahead = list(arrays.values())
++                mx.async_eval(ahead)
++            elif variant == "serial":
++                blk = store.load(i)
++                mx.eval([a for p in blk.values() for a in (p.codes, p.scale)])
++            t1 = time.perf_counter()
++            mx.eval(workload())
++            t2 = time.perf_counter()
++            if ahead is not None:
++                mx.eval(ahead)
++            t3 = time.perf_counter()
++            gpu.append((t2 - t1) * 1000)
++            wait.append((t3 - t2) * 1000)
++            total.append((t3 - t0) * 1000)
++            del ahead
++        start += args.blocks
++        print(f"{variant:>7}: workload {statistics.median(gpu):7.1f}  read wait after it {statistics.median(wait):6.1f}  "
++              f"block total {statistics.median(total):7.1f}", flush=True)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/test_w8a8_tile.py b/tests/test_w8a8_tile.py
+new file mode 100644
+index 0000000..647aaff
+--- /dev/null
++++ b/tests/test_w8a8_tile.py
+@@ -0,0 +1,28 @@
++"""The int8 GEMM tile changes no output bit (int32 accumulation is exact), so tile A/Bs compare speed only."""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from minimax_h3_mlx.w8a8 import convert_weight, int8_gemm, pick_tile, quant_rows_int8_hadamard  # noqa: E402
++
++
++def main() -> int:
++    k, n, m = 512, 384, 300
++    mx.random.seed(1)
++    codes, scale, hb = convert_weight((mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16))
++    qa, sa = quant_rows_int8_hadamard((mx.random.normal((m, k)) * 0.5).astype(mx.bfloat16), hb)
++    ref = int8_gemm(qa, codes, sa, scale, **pick_tile(k, n))
++    for tm, tn, nsg, swz in ((128, 64, 4, 2), (128, 32, 4, 1), (256, 128, 8, 4)):
++        y = int8_gemm(qa, codes, sa, scale, tm=tm, tn=tn, nsg=nsg, swz=swz)
++        assert mx.array_equal(y, ref).item(), (tm, tn, nsg, swz)
++    print("ok   every tile gives the same output bits")
++    print("\nall ok")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

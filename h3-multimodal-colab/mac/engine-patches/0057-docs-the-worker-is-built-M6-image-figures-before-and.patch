@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:24:46 +0800
+Subject: [PATCH 57/61] docs: the worker is built; M6 image figures before and
+ after the prefetch fix; every new tool cited
+
+audio-jobs.md points the 8-11 % between-lines saving at generate_worker.py and drops the
+"not built" item. p-image.md says which M6 figures predate the prefetch-overlap fix and
+gives the fixed 1K and 2K times, and names the parity, probe and bench scripts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/audio-jobs.md |  8 ++++----
+ docs/p-image.md    | 14 +++++++++++---
+ 2 files changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 7d5215f..7277a0a 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -77,7 +77,8 @@ then 2.2 s per forward), the audio VAE decode 2.4 s and the text encoder about 2
+ op it times, which at 600 rows costs 1.7 s on the M6 and 2.3 s on the M5 Ultra.
+ 
+ Kept as a process between lines (the same pipeline object, three lines in a row), a line takes 14.2 s on the M6
+-and 5.45 s on the M5 Ultra after the first: a persistent worker would save 8-11 %.
++and 5.45 s on the M5 Ultra after the first (8-11 % less). `scripts/generate_worker.py` keeps it that way: see
++[Several lines in one process](#several-lines-in-one-process).
+ 
+ Real-time factor on the M5 Ultra (recipe, no profiler, n=3): a 10.1 s line takes 8.57 s as its own process (0.85);
+ three 10.1 s lines in one process take 23.8 s (0.79 per second of sound; 7.7 s per line after the first, and the
+@@ -231,12 +232,11 @@ voice lines on the 24 GB Mac, where only it stays resident. Several voice lines
+ 
+ ## Not done
+ 
+-- A worker process that keeps the pipeline loaded between voice lines: measured at 8-11 % per line, not built.
+ - The audio VAE (BigVGAN) decode: 2.1 s on the M6 for 5 s of sound. Folding channels into the batch for the
+   anti-alias filters gives 1.94 s with a max difference of 0.008; not wired in.
+ - 3 NFE for voice lines (one forward less) only with a quality budget: see Quality.
+-- A note on history: the commit that first added the same-output switches for recording-driven clips names
+-  485 -> 427 s in its subject; that run had an empty prompt. With the real prompt it is 511.5 -> 461.7 s (above).
++- An earlier measurement of the same-output switches for recording-driven clips, 485 -> 427 s, had an empty prompt;
++  with the real prompt it is 511.5 -> 461.7 s (above).
+ - Recording-driven clips with the Colab two-pass recipe (2/3 size, x1.5 upscale, second pass) were not built: one pass
+   at full size already gives offset 0.
+ - The 4-bit DiT for recording-driven clips needs a picture-quality comparison before it can be a default.
+diff --git a/docs/p-image.md b/docs/p-image.md
+index 597e561..3400e96 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -17,6 +17,9 @@ off by default, and the video commands are unchanged.
+ | schedule | 8 sigmas `1.0 0.984753 0.967905 0.951688 0.925372 0.881923 0.810083 0.528718 0`, Euler, no CFG | the same (`--sigmas`/`--steps` to override) |
+ | packing | one latent frame + 2 audio latents (T2I), ref2va layout with the edit pictures as conditioning rows | `build_packed_sequence` / `build_ref2va_packed_sequence`, checked against a numpy transcription of diffusers |
+ 
++`scripts/probe_p_image_weights.py` checks this from a few tensors read by HTTP range: the P-Image-OSS transformer
++is FL2VA with the published LoRA merged, and the parameters the LoRA does not touch are unchanged.
++
+ One DiT row per 32 x 32 pixels: 1024² = 1,024 rows, 2048² = 4,096, 2720² = 7,225, 2912² = 8,281. Each edit
+ picture adds its own latent rows (scaled down to the canvas area) and about 980 text rows for its 1 MP vision
+ copy.
+@@ -79,14 +82,14 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--dit-resident-gb N` | keep up to N GB of streamed blocks (with their W8A8 projections) after their first forward | same values |
+ | `--w8a8-prefetch` | read block i+1's W8A8 projections while block i runs (since the prefetch-overlap fix the read really overlaps) | bit-identical |
+ | `--extra-ref-max-pixels 1048576` | pictures 2..N at up to 1 MP in the VAE (picture 1 keeps the canvas area) | changed, identical to the eye in the test below |
+-| `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture) |
++| `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture, `scripts/bench_picture_encode.py`) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |
+ 
+ ## Parity with diffusers (PyTorch, MPS, BF16) on the same seed
+ 
+ The reference (`scripts/p_image_reference.py`, diffusers' modular P-Image-OSS pipeline without the prompt
+ upsampler) records every random draw; `image_cli --noise-npz` replays them, so both sides start from the same
+-noise. 1024², 8 steps, W8A8 store + run-time LoRA:
++noise; `scripts/p_image_parity.py` compares the two runs stage by stage. 1024², 8 steps, W8A8 store + run-time LoRA:
+ 
+ Text encoder: hidden states rel 1-2 % (cos >= 0.99994), connector output rel 0.13-0.56 %; token ids and tags
+ identical in every case. The MLX decoder decodes the reference's own latents at 51.7-55.5 dB.
+@@ -137,6 +140,10 @@ includes loading the text encoder, the DiT blocks and the decoder; PyTorch's per
+ | edit, 8 pictures, 1024², one forward | 16,993 | 66.9 s per forward, 11.7 GB (n=1) | |
+ | edit, 8 pictures, 2720², 1 MP refs, one forward | 29,395 | 144.4 s per forward, 14.4 GB (n=1) | |
+ 
++The M6 column was measured before the prefetch-overlap fix (below); with it, T2I 1024² takes 27.4 s (three of four runs;
++the first 31.3 s) and T2I 2048² 79.8 s (n=3) on the M6, md5 equal. The M5 Ultra keeps every block loaded, so the fix does not change its
++column.
++
+ Peak memory on the M6: 8.1 GB (T2I), 9.6 GB (2K edit), about 0.22 GB more per 1,000 rows beyond that; with every
+ block resident on the M5 Ultra 21-30 GB. Two M5 Ultra samples include a one-time AdaLN rebuild after a code change
+ (the AdaLN cache key covers the package source): +1.1-1.5 s and a higher peak.
+@@ -187,7 +194,8 @@ W8A8 projections from the SSD (about 55 ms a block). `--w8a8-prefetch` queues bl
+ before the prefetch-overlap fix the read never overlapped: reads run in queue order, and each block's small norm tensors (loaded lazily,
+ first needed after the prefetch read was queued) waited for the whole read at the block's first op, with the GPU idle
+ (forward profiler: 56-61 ms at norm1 on blocks 0-48, 4 ms on block 49, which prefetches nothing). The fix reads those
+-small tensors before queueing the prefetch. Interleaved on the M6, md5 equal on every run, peak 8.08 GB on both sides:
++small tensors before queueing the prefetch; `scripts/probe_w8a8_prefetch.py` measures whether block i+1's read
++overlaps block i's GPU work. Interleaved on the M6, md5 equal on every run, peak 8.08 GB on both sides:
+ 
+ | M6 | before the fix | with the fix |
+ |---|---:|---:|
