@@ -170,6 +170,8 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | `image`（文生圖；`inputs` 1–8 張就是改圖，第 1 張被改） | ✅ 生成 | 這個 fork 移植了 P-Image-OSS（PrunaAI）：同一顆 H3 DiT（INT8＋W8A8）加它的 LoRA、Qwen3-VL-4B 文字編碼器與連接層、它微調過的圖片 VAE 解碼器。規劃和 Colab 版同一個 `plan_picture`（`size`、`aspect`、`@圖片N`），8 個固定 sigma、沒有 CFG。和 diffusers（PyTorch）同 seed、同雜訊比：第一次 DiT 輸出差 4.5–11 %，文字編碼器與連接層差 1–2 %／0.1–0.6 %，構圖相同（見下） |
 | `tts` | ✅ 生成 | 這個 fork 加了 `--audio-only`（不載影片 VAE、只寫 WAV）、`--ref-audio` 可以單獨用（音色參考）。32×32、和 Colab 同一套提示詞處理；權重是 setup 從 Ref2VA 轉的 4-bit 版（只給配音用）。Colab 是社群合併模型＋pika LoRA，這裡是官方 Ref2VA＋Ref2V Turbo，聲音不會一模一樣 |
 
+**已知問題（2026-12-21）**：參考生成、延伸、鎖音（Ref2VA）用 v0.1 的 Ref2V Turbo 轉接器（4 步；preview 和 quality 都用），主角會在片中往旁邊漂移；原因在那個轉接器或它的 4 步排程，不是移植。參考生成和延伸要人物定在畫面裡時改用 `frames`（那張圖當首格）；鎖音走同一條路，skill 裡目前沒有替代做法。修正進行中，修好就拿掉這段。
+
 配音與鎖音實測（M6 24 GB 與 M5 Ultra 256 GB；同一台同一段時間內各跑 3 次取中位數，另註的除外；不是剛建快取後的第一次）：
 
 | 工作 | M6 24 GB | M5 Ultra 256 GB | 成品 |
