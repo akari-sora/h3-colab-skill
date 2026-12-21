@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:48:18 +0800
+Subject: [PATCH 82/82] docs: known issue, Ref2VA with the v0.1 Ref2V Turbo
+ adapter shifts the subject sideways
+
+README (three languages) under the fork note, and docs/audio-jobs.md under Known limitations: reference pictures,
+voice or video, and extend drift sideways with the v0.1 adapter's 4-step schedule; the cause is the adapter, not the
+port. Workarounds for those: first-frame mode (FL2VA) or the engine's Ref2VA without the turbo adapter (slower).
+Lip-sync to a recording uses the same path and has no workaround yet. Remove when the fix ships.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md          | 6 ++++++
+ README.zh-CN.md    | 5 +++++
+ README.zh-TW.md    | 5 +++++
+ docs/audio-jobs.md | 3 +++
+ 4 files changed, 19 insertions(+)
+
+diff --git a/README.md b/README.md
+index f0d65d2..9d40226 100644
+--- a/README.md
++++ b/README.md
+@@ -16,6 +16,12 @@ same session</sub></p>
+ > fast path, voice lines, lip-sync to a recording and P-Image-OSS images (branch `mac-m6`). Everything below those
+ > sections is the upstream guide, kept up to date.
+ 
++> **Known issue (2026-12-21):** Ref2VA video made with the v0.1 Ref2V Turbo adapter (Comfy-Org, 4 steps) shifts the
++> subject sideways over the clip: reference pictures, voice or video, and extend. The cause is that adapter or its
++> 4-step schedule, not this port. Workarounds for those: first-frame mode (FL2VA, the picture as the first frame), or
++> the engine's Ref2VA without the turbo adapter (more steps, slower). Lip-sync to a recording uses the same path and has
++> no workaround yet. A fix is in progress (a newer adapter is being tested); this note goes when it ships.
++
+ ## New: 4.8x faster on a 24 GB Apple M6 (fast path, opt-in)
+ 
+ ![Fox: stock vs fast path, run one after the other](docs/img/m6-fox-stock-vs-fast.webp)
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 756d94a..0f58791 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -14,6 +14,11 @@
+ > MiniMax-H3。这个 fork 让所有模式都能在 24GB 的 Apple M6 Mac mini 上运行，并加入需手动开启的两步快速路径、配音、
+ > 对口型和 P-Image-OSS 图片（`mac-m6` 分支）。这些章节之后的内容是上游指南，并保持更新。
+ 
++> **已知问题（2026-12-21）：** 用 v0.1 的 Ref2V Turbo 适配器（Comfy-Org，4 步）生成的 Ref2VA 视频，主体会在片中往一侧漂移：
++> 参考图片、声音或视频，以及续写。原因在那个适配器或它的 4 步调度，不是这个移植。这些的替代做法：首帧模式（FL2VA，
++> 把图片作为第一帧），或引擎不加载 turbo 适配器运行 Ref2VA（步数更多，较慢）。对口型到录音走同一条路径，目前没有替代做法。
++> 修复进行中（新版适配器正在测试）；修复后删除这段。
++
+ ## 新增：24GB Apple M6 上快 4.8x（快速路径，需手动开启）
+ 
+ ![狐狸：原版与快速路径，先后运行](docs/img/m6-fox-stock-vs-fast.webp)
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index a0c6d79..b14c4bb 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -14,6 +14,11 @@
+ > MiniMax-H3。這個 fork 新增：在 24GB Apple M6 Mac mini 上跑通所有模式、一條需主動開啟的兩步快速路徑、配音、對嘴到錄音，
+ > 以及 P-Image-OSS 圖片（`mac-m6` 分支）。這幾節以下是上游的指南，並持續更新。
+ 
++> **已知問題（2026-12-21）：** 用 v0.1 的 Ref2V Turbo 轉接器（Comfy-Org，4 步）做的 Ref2VA 影片，主角會在片中往旁邊漂移：
++> 參考圖片、聲音或影片，以及延伸。原因在那個轉接器或它的 4 步排程，不是這個移植。這些的替代做法：首格模式（FL2VA，
++> 把圖當第一格），或引擎不掛 turbo 轉接器跑 Ref2VA（步數較多，較慢）。對嘴到錄音走同一條路，目前沒有替代做法。
++> 修正進行中（新版轉接器測試中）；修好後拿掉這段。
++
+ ## 新增：在 24GB Apple M6 上快 4.8x（快速路徑，需主動開啟）
+ 
+ ![狐狸：原始設定與快速路徑，先後執行](docs/img/m6-fox-stock-vs-fast.webp)
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 03b43e4..231ca9f 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -224,6 +224,9 @@ voice lines on the 24 GB Mac, where only it stays resident. Several voice lines
+ 
+ ## Known limitations
+ 
++- **Ref2VA video made with the v0.1 Ref2V Turbo adapter shifts the subject sideways over the clip** (known issue,
++  2026-12-21). Recording-driven clips use the same path and have no workaround yet; voice lines are sound only. The
++  cause is that adapter or its 4-step schedule, not this port. A fix is in progress (a newer adapter is being tested).
+ - **A voice line given much more time than its text needs fills the gap with invented speech.** A 47-character,
+   three-speaker line at 15 s (the time its text needs is 11.6 s): an extra garbled phrase in 2 of 3 seeds with an
+   English third voice, and garbled speech before the line in 3 of 3 with a Mandarin one; at 11.6 s, 0 of 3 (CER 0,

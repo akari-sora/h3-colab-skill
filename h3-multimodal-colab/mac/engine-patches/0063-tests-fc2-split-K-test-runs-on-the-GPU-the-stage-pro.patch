@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:49:28 +0800
-Subject: [PATCH 63/81] tests: fc2 split-K test runs on the GPU; the
+Subject: [PATCH 63/82] tests: fc2 split-K test runs on the GPU; the
  stage-profile test passes w8a8_active
 
 - test_fast_linears: other test modules make the CPU the default device when pytest imports them. On the

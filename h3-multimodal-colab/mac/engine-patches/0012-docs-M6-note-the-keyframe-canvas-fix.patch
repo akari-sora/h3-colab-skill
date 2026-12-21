@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 03:36:09 +0800
-Subject: [PATCH 12/81] docs(M6): note the keyframe canvas fix
+Subject: [PATCH 12/82] docs(M6): note the keyframe canvas fix
 
 ---
  docs/apple-m6-24gb.md | 4 +++-

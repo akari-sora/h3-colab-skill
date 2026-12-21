@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 19:46:43 +0800
-Subject: [PATCH 18/81] Decode a reference video at most at the area it is
+Subject: [PATCH 18/82] Decode a reference video at most at the area it is
  encoded at
 
 The frames stayed at the source's size for the whole run: 124 frames of a

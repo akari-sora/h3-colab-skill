@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:13:29 +0800
-Subject: [PATCH 16/81] docs(M6): continuation peak after the encoder-only
+Subject: [PATCH 16/82] docs(M6): continuation peak after the encoder-only
  conditioning load (8.3 GB)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
