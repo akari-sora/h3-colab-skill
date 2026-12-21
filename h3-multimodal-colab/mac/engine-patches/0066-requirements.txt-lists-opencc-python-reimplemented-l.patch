@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:57:09 +0800
+Subject: [PATCH 66/67] requirements.txt lists opencc-python-reimplemented like
+ pyproject.toml; the README says what it installs
+
+The voice-line path converts Traditional Chinese text with opencc-python-reimplemented 0.1.7, a dependency in
+pyproject.toml since it was added; requirements.txt, which the README's install step uses, did not list it.
+The two lists now match, and the install step in the three READMEs names what requirements.txt installs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md        | 3 +++
+ README.zh-CN.md  | 3 +++
+ README.zh-TW.md  | 3 +++
+ requirements.txt | 1 +
+ 4 files changed, 10 insertions(+)
+
+diff --git a/README.md b/README.md
+index 9c035c2..7c4722d 100644
+--- a/README.md
++++ b/README.md
+@@ -222,6 +222,9 @@ pip install -r requirements.txt
+ brew install ffmpeg
+ ```
+ 
++`requirements.txt` matches `pyproject.toml`: MLX, mlx-vlm, numpy, Pillow, safetensors, huggingface_hub, transformers and
++opencc-python-reimplemented 0.1.7 (Apache-2.0, turns Traditional Chinese voice-line text into Simplified Chinese).
++
+ Install and authenticate the Hugging Face CLI:
+ 
+ ```bash
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 77e46d7..d8d896a 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -211,6 +211,9 @@ pip install -r requirements.txt
+ brew install ffmpeg
+ ```
+ 
++`requirements.txt` 与 `pyproject.toml` 一致：MLX、mlx-vlm、numpy、Pillow、safetensors、huggingface_hub、transformers，
++以及 opencc-python-reimplemented 0.1.7（Apache-2.0，把繁体中文台词转成简体）。
++
+ 安装并登录 Hugging Face CLI：
+ 
+ ```bash
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index dcec134..eb798d8 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -213,6 +213,9 @@ pip install -r requirements.txt
+ brew install ffmpeg
+ ```
+ 
++`requirements.txt` 與 `pyproject.toml` 相同：MLX、mlx-vlm、numpy、Pillow、safetensors、huggingface_hub、transformers，
++以及 opencc-python-reimplemented 0.1.7（Apache-2.0，把繁體中文台詞轉成簡體）。
++
+ 安裝並登入 Hugging Face CLI：
+ 
+ ```bash
+diff --git a/requirements.txt b/requirements.txt
+index ecb86ed..f067973 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -5,6 +5,7 @@ pillow>=10
+ safetensors>=0.4
+ huggingface_hub>=0.30
+ transformers>=4.57
++opencc-python-reimplemented==0.1.7  # Traditional -> Simplified Chinese for voice-line text (Apache-2.0)
+ 
+ # Validation only — the port itself needs neither torch nor diffusers.
+ # torch>=2.5

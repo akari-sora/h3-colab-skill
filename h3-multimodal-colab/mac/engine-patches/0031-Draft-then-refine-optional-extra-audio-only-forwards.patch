@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:32:02 +0800
-Subject: [PATCH 31/61] Draft-then-refine: optional extra audio-only forwards
+Subject: [PATCH 31/67] Draft-then-refine: optional extra audio-only forwards
  (--audio-extra-steps K, off)
 
 With a draft canvas, K extra forwards advance only the audio before the
