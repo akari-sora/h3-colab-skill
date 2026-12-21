@@ -1371,6 +1371,11 @@ def engine_cmd(plan, output, profile_json):
         if plan.get("tail"):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
+        if "--adaln-disk-cache" not in cmd:
+            # Ref2VA clips use two tables (pictures only; with reference sound: voice, video with sound, extend),
+            # both built by warm-cache; from disk the same bits (engine mp4 md5 equal, built / loaded), 0.0 s
+            # instead of 2.1 s (M5 Ultra) / 5.5 s (M6)
+            cmd += ["--adaln-disk-cache", str(CACHE / "adaln")]
         import h3mac_audio as A
         if A.ref_w8a8_on(sys.modules[__name__]):  # the store is built and H3MAC_REF_W8A8 is not 0
             cmd += A.w8a8_args(sys.modules[__name__])

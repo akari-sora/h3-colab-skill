@@ -149,7 +149,9 @@ class TTSWorker:
 # ---------------------------------------------------------------- AdaLN cache for every job shape
 
 def warm_cache(h) -> int:
-    """Build the AdaLN cache entries of every timestep table tts and drive_audio use, with tiny clips."""
+    """Build the AdaLN cache entries of every timestep table tts, drive_audio and Ref2VA clips use, with tiny clips.
+    Ref2VA has two: pictures only (8 timesteps), and with reference sound (9: a voice, a video with sound, or the
+    clip an extend continues; measured 2026-12-21, those three load the same entry)."""
     import tempfile
 
     ff = h.ffmpeg_exe()
@@ -172,7 +174,12 @@ def warm_cache(h) -> int:
                        "seed": 1, "drive_audio": voice.name, "prompt": "A woman speaks <Audio 1> to the camera."}),
             ("drive + picture", {"id": "warm_drive_pic", "type": "video", "mode": "ref", "aspect": "9:16",
                                  "resolution": "480P", "seed": 1, "inputs": [pic.name], "drive_audio": voice.name,
-                                 "prompt": "@圖片1 speaks @音訊1 to the camera."})]
+                                 "prompt": "@圖片1 speaks @音訊1 to the camera."}),
+            ("Ref2VA", {"id": "warm_ref", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P",
+                        "seed": 1, "inputs": [pic.name], "prompt": "@圖片1 waves at the camera."}),
+            ("Ref2VA + voice", {"id": "warm_ref_voice", "type": "video", "mode": "ref", "aspect": "9:16",
+                                "resolution": "480P", "seed": 1, "inputs": [pic.name, voice.name],
+                                "prompt": "@圖片1 says hello in the voice of @音訊1."})]
     bad = 0
     for name, job in jobs:
         plan = h.plan_job(job, "preview", base=tmp, batch_ids=[job["id"]])

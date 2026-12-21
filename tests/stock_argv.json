@@ -464,7 +464,9 @@
   "--ref-image",
   "<JOB>/.h3mac/refs/t_in0.png",
   "--ref-audio",
-  "<JOB>/voice.wav"
+  "<JOB>/voice.wav",
+  "--adaln-disk-cache",
+  "<HOME>/cache/adaln"
  ],
  "ref_video": [
   "<HOME>/minimax-h3-mac/.venv/bin/python",
@@ -518,7 +520,9 @@
   "--ref-video",
   "<JOB>/prev.mp4",
   "--ref-video-size",
-  "match"
+  "match",
+  "--adaln-disk-cache",
+  "<HOME>/cache/adaln"
  ],
  "extend_file": [
   "<HOME>/minimax-h3-mac/.venv/bin/python",
@@ -570,6 +574,8 @@
   "--ref-image",
   "<JOB>/.h3mac/refs/t_in0.png",
   "--ref-image",
-  "<JOB>/.h3mac/refs/t_last.png"
+  "<JOB>/.h3mac/refs/t_last.png",
+  "--adaln-disk-cache",
+  "<HOME>/cache/adaln"
  ]
 }
