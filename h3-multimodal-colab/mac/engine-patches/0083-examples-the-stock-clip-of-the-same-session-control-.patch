@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:57:18 +0800
+Subject: [PATCH 83/87] examples: the stock clip of the same-session control,
+ and a same-seed side-by-side
+
+fox-864x480-stock.mp4 is the stock 4-step output (seed 43) from the 2026-12-21 control, md5 bbe70b79, every repeat
+the same file. docs/img/m6-fox-same-session.webp puts it next to the fast-path clip, built with
+scripts/make_fox_compare.sh from the median runs (441.29 s, 91.46 s); the reproduce section lists the command.
+The older first-claim webp stays for the pages that show it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/performance.en.md               | 2 ++
+ docs/performance.zh-CN.md            | 2 ++
+ docs/performance.zh-TW.md            | 2 ++
+ examples/m6-24gb-fox-fast/README.md  | 8 ++++++++
+ examples/m6-24gb-fox-fast/SHA256SUMS | 1 +
+ 5 files changed, 15 insertions(+)
+
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 8d1c122..473bfdc 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -333,6 +333,8 @@ On the M6 the image path was limited by block reads until `--w8a8-prefetch` real
+ python scripts/make_perf_figures.py            # docs/img/perf-*.svg from docs/data/*.json
+ python scripts/make_perf_figures.py --check    # exit 1 if a chart is out of date
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
++scripts/make_fox_compare.sh examples/m6-24gb-fox-fast/fox-864x480-stock.mp4 441.29 \
++  examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 91.46 docs/img/m6-fox-same-session.webp
+ ```
+ 
+ The data files hold every number on this page: `docs/data/m6-fast-path.json` (the fast path, with each run's wall
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index a94993d..ee8431c 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -292,6 +292,8 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+ python scripts/make_perf_figures.py            # 从 docs/data/*.json 生成 docs/img/perf-*.svg
+ python scripts/make_perf_figures.py --check    # 若有图表过期则以 1 退出
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
++scripts/make_fox_compare.sh examples/m6-24gb-fox-fast/fox-864x480-stock.mp4 441.29 \
++  examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 91.46 docs/img/m6-fox-same-session.webp
+ ```
+ 
+ 数据文件包含本页的每个数字：`docs/data/m6-fast-path.json`（快速路径，含每次运行的耗时和剖析得到的阶段时间）和
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index d8780bf..8c68391 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -294,6 +294,8 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+ python scripts/make_perf_figures.py            # 從 docs/data/*.json 產生 docs/img/perf-*.svg
+ python scripts/make_perf_figures.py --check    # 若有圖表過期則以 1 結束
+ scripts/make_fox_compare.sh STOCK.mp4 445.65 FAST.mp4 113.30   # docs/img/m6-fox-stock-vs-fast.webp
++scripts/make_fox_compare.sh examples/m6-24gb-fox-fast/fox-864x480-stock.mp4 441.29 \
++  examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 91.46 docs/img/m6-fox-same-session.webp
+ ```
+ 
+ 資料檔包含本頁的每一個數字：`docs/data/m6-fast-path.json`（快速路徑，含每次執行的總耗時與剖析出的各階段時間）與
+diff --git a/examples/m6-24gb-fox-fast/README.md b/examples/m6-24gb-fox-fast/README.md
+index 16dba87..3154072 100644
+--- a/examples/m6-24gb-fox-fast/README.md
++++ b/examples/m6-24gb-fox-fast/README.md
+@@ -16,5 +16,13 @@ output (not re-encoded), md5 `259629a781a296bb05424e4647cd76e6`, sha256 in `SHA2
+   [same-session control](../../docs/performance.en.md#same-session-control-2026-12-21).
+ - `--w8a8-fc2-split-k 2` gives the same file (same md5).
+ 
++[`fox-864x480-stock.mp4`](fox-864x480-stock.mp4): the stock 4-step command (Turbo-v4 LoRA, INT8 DiT) with the same
++prompt and seed, from the same session: 441.3 s median (441.29, 441.37, 440.22 s), every repeat the same file. Same
++format, md5 `bbe70b798306fb2cee767f3922403b8b`, sha256 in `SHA256SUMS`.
++
++The side-by-side in the README ([`docs/img/m6-fox-same-session.webp`](../../docs/img/m6-fox-same-session.webp)) is
++these two clips, built with `scripts/make_fox_compare.sh` (see
++[Reproducing the figures](../../docs/performance.en.md#reproducing-the-figures)).
++
+ The teaser at the top of the README ([`docs/img/m6-fox-fast-teaser.webp`](../../docs/img/m6-fox-fast-teaser.webp))
+ is this clip scaled to 560 px at 10 fps, without sound.
+diff --git a/examples/m6-24gb-fox-fast/SHA256SUMS b/examples/m6-24gb-fox-fast/SHA256SUMS
+index 70cfaaa..a3c00c8 100644
+--- a/examples/m6-24gb-fox-fast/SHA256SUMS
++++ b/examples/m6-24gb-fox-fast/SHA256SUMS
+@@ -1 +1,2 @@
+ d18ea0d14f0af0f099f8c979c399f5d11220a3908fe7091e47452096dd196af2  fox-864x480-fast.mp4
++5bce8d5f5d0bf9da727831ce2b9014c561293cb4ff05ad89d9a05e6997b453f5  fox-864x480-stock.mp4

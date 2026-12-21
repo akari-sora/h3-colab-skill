@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 20:19:36 +0800
-Subject: [PATCH 81/82] tests/test_worker.py: each test starts from the plain
+Subject: [PATCH 81/87] tests/test_worker.py: each test starts from the plain
  FakePipe.from_pretrained and puts it back
 
 Worker replaces from_pretrained on the pipeline class with a wrapper that caches its pipe. The fixture reset

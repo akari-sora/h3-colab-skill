@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:22:09 +0800
-Subject: [PATCH 51/82] docs/audio-jobs.md: voice lines and recording-driven
+Subject: [PATCH 51/87] docs/audio-jobs.md: voice lines and recording-driven
  clips (switches, recipe, timings, quality gates)
 
 Also a test that the sound --drive-audio hands the muxer is the recording sample for sample (cut, then silence).
