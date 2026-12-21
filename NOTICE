@@ -1,0 +1,68 @@
+MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.
+
+h3-colab-skill
+==============
+
+The skill's own code and documents are under the MIT License (see LICENSE). This file lists the third-party code
+and model weights it uses. No model weights are included in this repository: the skill downloads them from the
+sources below onto the user's Colab runtime or the user's own computer.
+
+Third-party code
+----------------
+- h3-multimodal-colab/mac/engine-patches/ are patches to minimax-h3-mac by Argus-AiTeam
+  (https://github.com/Argus-AiTeam/minimax-h3-mac, Apache License 2.0). Setup downloads the upstream commit named
+  in h3-multimodal-colab/mac/engine.json ("base") and applies them; the result is the engine of the fork
+  https://github.com/akari-sora/minimax-h3-mac. The patches are under the Apache License 2.0. The engine's own
+  NOTICE and MODIFICATIONS.md are part of the patched tree and cover its third-party parts:
+  - parts of its image path are a port of the P-Image-OSS pipeline in Hugging Face diffusers (Apache License 2.0,
+    "Copyright 2026 Pruna AI, The MiniMax and HuggingFace Teams");
+  - picture sizing, packing order and some file layouts were matched to ComfyUI (GPL-3.0) and its node packs by
+    reading their code; no code from them was copied.
+- The video and picture workflows follow https://github.com/dseditor/minimax-h3-colab (same author).
+- The Colab login flow follows auth.py of google-colab-cli (Google, Apache License 2.0,
+  https://pypi.org/project/google-colab-cli/).
+- Windows patches and troubleshooting principles: https://github.com/bockybocky/colab-gpu-runner (MIT).
+
+Installed at run time, not included here (each under its own licence):
+- ComfyUI (https://github.com/Comfy-Org/ComfyUI, GPL-3.0) and the node packs the Colab and local modes clone:
+  https://github.com/T8mars/comfyui-minimax-h3-audio-T8, https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context,
+  https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler and https://github.com/facok/comfyui-SelfLift;
+- uv (https://github.com/astral-sh/uv) and google-colab-cli;
+- the engine's Python packages (pyproject.toml of the engine), among them mlx-vlm (MIT);
+- opencc-python-reimplemented (Apache License 2.0; 0.1.7 in the engine, also installed on Colab), used to turn
+  Traditional Chinese voice-line text into Simplified Chinese.
+
+Model weights (linked, never included)
+--------------------------------------
+- MiniMax-H3: https://huggingface.co/MiniMaxAI/MiniMax-H3
+  Licensed under the MiniMax H3 Community License Agreement:
+  https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE
+- MiniMax-H3 in ComfyUI format, the Ref2V / FL2V Turbo LoRAs and the text encoder used on Colab (Comfy-Org):
+  https://huggingface.co/Comfy-Org/MiniMax-H3
+- Community merge used by the Colab default model set:
+  https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM
+- Motion and other LoRAs, mirrored by dseditor (see that repository for each LoRA's licence):
+  https://huggingface.co/dseditor/minimax-h3-studio-assets
+- Calibrated INT8 DiT and MLX Turbo-v4 LoRA (Mac): https://huggingface.co/water1234
+- pDMD 2-NFE LoRA (Mac fast path): https://huggingface.co/pdmd2026/pdmd_2NFE_lora
+- Turbo LoRA (original release) and LightX2V Turbo, referenced by the engine's documentation:
+  https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora and https://huggingface.co/lightx2v/Minimax-h3-Turbo
+- P-Image-OSS by Pruna AI (formerly P-H3-Image): https://huggingface.co/PrunaAI/P-Image-OSS (Mac) and its ComfyUI
+  files https://huggingface.co/PrunaAI/P-Image-OSS-Comfy (Mac) and PrunaAI/P-H3-Image-Comfy (the Colab and local
+  ComfyUI modes, under the former name). P-Image-OSS is based on MiniMax-H3 and is under the MiniMax H3 Community License Agreement; its
+  text encoder is also based on Qwen3-VL-4B by the Qwen team (https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct),
+  whose parts are under the Apache License 2.0 (see the NOTICE, LICENSE and LICENSE-APACHE files in that
+  repository).
+
+Model derivatives of MiniMax-H3 (quantized DiTs, LoRAs, merges, P-Image-OSS and the 4-bit and W8A8 stores the Mac
+setup builds) remain subject to the MiniMax H3 Community License Agreement and its Acceptable Use Policy, in
+addition to any licence of their own. That agreement applies only within its "Applicable Territory", which excludes
+the European Union, the United Kingdom, the Republic of Korea and the United States of America. Read the full
+agreement before downloading or running the weights.
+
+Generated content
+-----------------
+The Acceptable Use Policy requires that machine-generated content shared in a public environment be clearly and
+prominently disclosed as such.
+
+Powered by MiniMax H3.

@@ -103,7 +103,7 @@ localguide.md                 本地版（ComfyUI Desktop）說明
 - 本 repo：MIT。
 - 影片與圖片工作流的接法與參數來自 [minimax-h3-colab](https://github.com/dseditor/minimax-h3-colab)（同作者），已經整理成可以直接送 ComfyUI 的檔案。
 - [google-colab-cli](https://pypi.org/project/google-colab-cli/)（Google，Apache-2.0）；登入流程照它的 `auth.py`。
-- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-H3-Image（PrunaAI，同上＋Apache-2.0 部分）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。
+- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-Image-OSS（原名 P-H3-Image，PrunaAI；同上，它的文字編碼器以 [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 為基礎，那部分是 Apache-2.0）、Mac 快速路徑用的 pDMD 兩步 LoRA（[pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。權重一律從來源下載、不放在這個 repo；完整來源清單見 [NOTICE](NOTICE)。
 - 前人經驗：[bockybocky/colab-gpu-runner](https://github.com/bockybocky/colab-gpu-runner)（MIT）的 Windows 補丁與排錯原則。
 - H3 官方提示詞指南不轉載，skill 會請 AI 直接讀官方固定版本。
 
