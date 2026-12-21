@@ -2,8 +2,8 @@
 """The engine command lines of every kind of job that existed before image / tts / drive_audio are frozen: adding job
 types must not change one byte of them (tests/stock_argv.json, made from the skill at 7c0cc57). Paths are written
 relative to <JOB> (the job folder), <HOME> (H3MAC_HOME) and <FFMPEG>.
-Deliberate changes since: text_16x9_preview_fast gained "--w8a8-tile 128/64/4/2" (2026-12-21, lead's decision: same
-output bits, M6 fox fast 95.8 -> 92.6 s).
+Deliberate changes since: text_16x9_preview_fast gained "--w8a8-tile 128/64/4/2" (2026-12-21: same output bits,
+M6 fox fast 95.8 -> 92.6 s).
 
   python3 -m unittest tests/test_stock_argv.py
   H3MAC_GOLDEN_WRITE=1 H3MAC_SKILL_ROOT=<an older checkout> python3 -m unittest tests/test_stock_argv.py   (regenerate)
