@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 19:43:35 +0800
-Subject: [PATCH 75/94] README: a teaser at the top, the fast-path fox
+Subject: [PATCH 075/102] README: a teaser at the top, the fast-path fox
  (864x480, 5.17 s, 91.5 s on a 24 GB M6, 4.82x same session)
 
 examples/m6-24gb-fox-fast/ holds the engine's own mp4 (md5 259629a7, the file every same-session fast-path run

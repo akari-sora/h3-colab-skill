@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 23:39:09 +0800
-Subject: [PATCH 89/94] docs: Ref2VA drift fix (LightX2V v1.0 768p adapter),
+Subject: [PATCH 089/102] docs: Ref2VA drift fix (LightX2V v1.0 768p adapter),
  v0.1 labels on the lip-sync scores, picture split-K measured
 
 - Ref2VA note in the READMEs (3 languages) and docs/audio-jobs.md: the v0.1 Ref2V Turbo adapter is the cause; LightX2V's

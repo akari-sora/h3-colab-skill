@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 15:57:05 +0800
-Subject: [PATCH 19/94] docs(M6): showcase of text, I2VA and FL2VA clips and a
- per-mode chart
+Subject: [PATCH 019/102] docs(M6): showcase of text, I2VA and FL2VA clips and
+ a per-mode chart
 
 Animated previews of one fox in three modes on a 24 GB Apple M6 (768x448,
 5 s with audio): text to video, first frame to video and first + last frame

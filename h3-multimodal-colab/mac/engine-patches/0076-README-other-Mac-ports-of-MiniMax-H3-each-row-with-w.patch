@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 19:44:32 +0800
-Subject: [PATCH 76/94] README: other Mac ports of MiniMax-H3, each row with
+Subject: [PATCH 076/102] README: other Mac ports of MiniMax-H3, each row with
  whose number it is, the chip and the steps
 
 MacOS-H3-Speedrun (EvolvingLMMs-Lab) and ComfyUI-MiniMax-H3-MLX-SolAttn (yshenaw), figures read from their READMEs

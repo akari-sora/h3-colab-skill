@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 00:28:31 +0800
-Subject: [PATCH 94/94] docs: scope attention claims to the measured dense path
+Subject: [PATCH 094/102] docs: scope attention claims to the measured dense
+ path
 
 ---
  README.md       | 3 +--

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:31:55 +0800
-Subject: [PATCH 30/94] DiT with a Turbo LoRA: fused LoRA-aware kernels, W8A8
+Subject: [PATCH 030/102] DiT with a Turbo LoRA: fused LoRA-aware kernels, W8A8
  prefetch, bounded buffer cache (all off)
 
 The existing fused kernels are skipped whenever a LoRA is loaded. These flags

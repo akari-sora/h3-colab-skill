@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:56:11 +0800
+Subject: [PATCH 100/102] Make reference and image examples runnable in all
+ three guides
+
+---
+ docs/credits.md          |  4 ++--
+ docs/credits.zh-CN.md    |  4 ++--
+ docs/credits.zh-TW.md    |  4 ++--
+ docs/image-edit.md       | 13 +++++++++----
+ docs/image-edit.zh-CN.md | 13 +++++++++----
+ docs/image-edit.zh-TW.md | 13 +++++++++----
+ docs/image.md            |  8 +++++++-
+ docs/image.zh-CN.md      |  8 +++++++-
+ docs/image.zh-TW.md      |  8 +++++++-
+ docs/int8.md             |  6 ------
+ docs/int8.zh-CN.md       |  6 ------
+ docs/int8.zh-TW.md       |  6 ------
+ docs/keyframes.md        |  2 ++
+ docs/keyframes.zh-CN.md  |  2 ++
+ docs/keyframes.zh-TW.md  |  2 ++
+ docs/references.md       | 17 ++++++++++++++---
+ docs/references.zh-CN.md | 17 ++++++++++++++---
+ docs/references.zh-TW.md | 17 ++++++++++++++---
+ docs/voice.md            |  3 ++-
+ docs/voice.zh-CN.md      |  3 ++-
+ docs/voice.zh-TW.md      |  3 ++-
+ 21 files changed, 108 insertions(+), 51 deletions(-)
+
+diff --git a/docs/credits.md b/docs/credits.md
+index bc18188..cc082ea 100644
+--- a/docs/credits.md
++++ b/docs/credits.md
+@@ -51,7 +51,7 @@ Powered by MiniMax H3.
+   "Model Derivatives" as that licence defines them (such as the INT8 DiT, the Turbo and pDMD LoRAs and the W8A8 store
+   you build), in addition to any licence of their own (the pDMD LoRA, for example, is tagged Apache-2.0). P-Image-OSS by Pruna AI
+   and the Ref2V Turbo LoRAs (Comfy-Org v0.1, LightX2V v1.0 768p) are under the same MiniMax licence; P-Image-OSS's text encoder is also based on
+-  Qwen3-VL-4B, whose parts are under Apache-2.0. That licence
++  Qwen3-VL-4B, whose parts are under Apache-2.0. The MiniMax H3 Community License
+   applies only in its "Applicable Territory", which excludes the European Union, the United Kingdom, the Republic of
+   Korea and the United States of America. It includes an Acceptable Use Policy. Read it before downloading.
+ - **Outputs:** the Acceptable Use Policy requires clearly and prominently disclosing machine-generated content shared
+@@ -61,4 +61,4 @@ Powered by MiniMax H3.
+ 
+ ---
+ 
+-← Prev: [Troubleshooting](troubleshooting.md) · [Troubleshooting](troubleshooting.md)
++← Prev: [Troubleshooting](troubleshooting.md)
+diff --git a/docs/credits.zh-CN.md b/docs/credits.zh-CN.md
+index 39ca6d2..a3d823c 100644
+--- a/docs/credits.zh-CN.md
++++ b/docs/credits.zh-CN.md
+@@ -48,7 +48,7 @@ Powered by MiniMax H3.
+ - **模型权重：** 本仓库不包含任何权重，所有链接都指向官方来源。MiniMax-H3 受 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)
+   约束；该许可证所定义的“Model Derivatives”（例如 INT8 DiT、Turbo 与 pDMD LoRA、你自己构建的 W8A8 权重目录）同样
+   受其约束，并另受各自的许可证约束（例如 pDMD LoRA 标注为 Apache-2.0）。Pruna AI 的 P-Image-OSS 与
+-  Ref2V Turbo LoRA（Comfy-Org v0.1、LightX2V v1.0 768p）同样采用 MiniMax 许可证；P-Image-OSS 的文本编码器也基于 Qwen3-VL-4B，其中这部分为 Apache-2.0。该许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
++  Ref2V Turbo LoRA（Comfy-Org v0.1、LightX2V v1.0 768p）同样采用 MiniMax 许可证；P-Image-OSS 的文本编码器也基于 Qwen3-VL-4B，其中这部分为 Apache-2.0。MiniMax H3 社区许可证只在其“Applicable Territory”（适用地区）内有效，适用地区不包括欧盟、英国、大韩民国和美利坚合众国。
+   许可证中包含可接受使用政策（Acceptable Use Policy）。下载前请先阅读。
+ - **生成内容：** 可接受使用政策要求，在公开场合发布机器生成的内容时，必须清楚、显著地标明。本仓库中的每段视频和每一帧
+   都是由 MiniMax H3 AI 生成的，图片则由 P-Image-OSS AI 生成。
+@@ -56,4 +56,4 @@ Powered by MiniMax H3.
+ 
+ ---
+ 
+-← 上一步：[排错](troubleshooting.zh-CN.md) · [排错](troubleshooting.zh-CN.md)
++← 上一步：[排错](troubleshooting.zh-CN.md)
+diff --git a/docs/credits.zh-TW.md b/docs/credits.zh-TW.md
+index 3268dea..d0522be 100644
+--- a/docs/credits.zh-TW.md
++++ b/docs/credits.zh-TW.md
+@@ -49,7 +49,7 @@ Powered by MiniMax H3.
+   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)；該授權所定義的
+   「Model Derivatives」（例如 INT8 DiT、Turbo 與 pDMD LoRA、你自行建構的 W8A8 權重檔）也同樣適用，並另受其自身授權
+   約束（例如 pDMD LoRA 標示為 Apache-2.0）。Pruna AI 的 P-Image-OSS 與 Ref2V Turbo LoRA（Comfy-Org v0.1、LightX2V v1.0 768p）同樣適用這份
+-  MiniMax 授權；P-Image-OSS 的文字編碼器也以 Qwen3-VL-4B 為基礎，其中這些部分適用 Apache-2.0。該授權只在其
++  MiniMax 授權；P-Image-OSS 的文字編碼器也以 Qwen3-VL-4B 為基礎，其中這些部分適用 Apache-2.0。MiniMax H3 社群授權只在其
+   「Applicable Territory（適用地區）」內有效，不包含歐盟、英國、大韓民國與美國，並附有可接受使用政策（Acceptable
+   Use Policy）。下載前請先閱讀。
+ - **輸出：** 可接受使用政策要求，在公開環境分享機器生成的內容時，必須清楚且顯著地揭露。本儲存庫中的每段影片與
+@@ -58,4 +58,4 @@ Powered by MiniMax H3.
+ 
+ ---
+ 
+-← 上一步：[排錯](troubleshooting.zh-TW.md) · [排錯](troubleshooting.zh-TW.md)
++← 上一步：[排錯](troubleshooting.zh-TW.md)
+diff --git a/docs/image-edit.md b/docs/image-edit.md
+index 991f622..8ef87ce 100644
+--- a/docs/image-edit.md
++++ b/docs/image-edit.md
+@@ -8,11 +8,16 @@ Edit a picture with P-Image-OSS: picture 1 is the one edited, and up to seven mo
+ prompt names as `<Picture 2>`, `<Picture 3>`, and so on. Set up the image weights first ([Images](image.md)); the
+ full switch list is in [docs/p-image.md](p-image.md#command-line).
+ 
++The example uses the first frame of the included AI-generated MiniMax H3 fox clip and the unmerged W8A8 store from [Install](install.md).
++
+ ```bash
+-python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image fox.png \
++mkdir -p out
++ffmpeg -i examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 -frames:v 1 out/fox.png
++python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image out/fox.png \
+   --width 2048 --height 2048 --seed 7 --out out/fox-scarf.png --json out/fox-scarf.json \
+-  --p-image <P-Image-OSS> --checkpoint <MiniMax-H3/FL2VA> --transformer <INT8 FL2VA DiT> \
+-  --lora <P-Image LoRA, PEFT layout> --w8a8-weights <W8A8 store>
++  --p-image models/P-Image-OSS --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 \
++  --lora models/P-Image-OSS-LoRA-PEFT/p-image-oss-lora-peft.safetensors --w8a8-weights models/H3-W8A8-hadamard
+ ```
+ 
+ - With `--image`, the prompt is wrapped as `Edit <Picture 1>. {prompt}` unless it already starts with
+@@ -22,7 +27,7 @@ python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red k
+   (before the prefetch-overlap fix) and 46.0 s on the M5 Ultra; peak memory on the M6 was 9.6 GB.
+ - `--extra-ref-max-pixels 1048576` caps pictures 2 to 8 at 1 MP in the VAE (picture 1 keeps the canvas area):
+   59.3 s instead of 85.3 s for a two-picture 2K edit on the M5 Ultra, identical to the eye in the test.
+-- A merged W8A8 store needs no `--lora`, and refuses one.
++- If your W8A8 store already includes the P-Image-OSS LoRA, point `--w8a8-weights` at it and omit the P-Image-OSS `--lora` argument.
+ 
+ Speed, parity with diffusers and the sample edits: [docs/p-image.md](p-image.md).
+ 
+diff --git a/docs/image-edit.zh-CN.md b/docs/image-edit.zh-CN.md
+index f2edacd..82499cf 100644
+--- a/docs/image-edit.zh-CN.md
++++ b/docs/image-edit.zh-CN.md
+@@ -7,11 +7,16 @@
+ 用 P-Image-OSS 编辑图片：第 1 张是要编辑的图，其余最多 7 张是参考图，提示词用 `<Picture 2>`、`<Picture 3>` 等称呼它们。
+ 先准备好图片权重（[图片](image.zh-CN.md)）；完整的开关列表在 [docs/p-image.md](p-image.md#command-line)（英文）。
+ 
++示例使用仓库中由 MiniMax H3 AI 生成的狐狸视频的首帧，并沿用[安装](install.zh-CN.md)时创建、尚未合并 LoRA 的 W8A8 权重目录。
++
+ ```bash
+-python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image fox.png \
++mkdir -p out
++ffmpeg -i examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 -frames:v 1 out/fox.png
++python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image out/fox.png \
+   --width 2048 --height 2048 --seed 7 --out out/fox-scarf.png --json out/fox-scarf.json \
+-  --p-image <P-Image-OSS> --checkpoint <MiniMax-H3/FL2VA> --transformer <INT8 FL2VA DiT> \
+-  --lora <P-Image LoRA, PEFT layout> --w8a8-weights <W8A8 store>
++  --p-image models/P-Image-OSS --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 \
++  --lora models/P-Image-OSS-LoRA-PEFT/p-image-oss-lora-peft.safetensors --w8a8-weights models/H3-W8A8-hadamard
+ ```
+ 
+ - 加了 `--image` 时，提示词会被包成 `Edit <Picture 1>. {prompt}`，除非它本来就以 `Edit <Picture N>` 开头。每张图加一次
+@@ -20,7 +25,7 @@ python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red k
+   2048x2048 编辑一张图，在 24GB 的 M6 上需 272.2 秒（预取重叠修复之前），在 M5 Ultra 上需 46.0 秒；M6 的峰值内存为 9.6 GB。
+ - `--extra-ref-max-pixels 1048576` 让第 2 到 8 张图在 VAE 里最多 1 MP（第 1 张保持画布面积）：在 M5 Ultra 上，两张图的
+   2K 编辑从 85.3 秒变为 59.3 秒，测试中肉眼看不出差异。
+-- 合并过的 W8A8 权重不需要 `--lora`，给了也会拒绝。
++- 若 W8A8 权重已合并 P-Image-OSS LoRA，请将 `--w8a8-weights` 指向该目录，并省略上面的 `--lora` 参数。
+ 
+ 速度、与 diffusers 的一致性和示例编辑：[docs/p-image.md](p-image.md)（英文）。
+ 
+diff --git a/docs/image-edit.zh-TW.md b/docs/image-edit.zh-TW.md
+index 85ee323..2684b2a 100644
+--- a/docs/image-edit.zh-TW.md
++++ b/docs/image-edit.zh-TW.md
+@@ -7,11 +7,16 @@
+ 用 P-Image-OSS 編輯圖片：第 1 張是要編輯的圖，其餘最多 7 張是參考圖，提示詞以 `<Picture 2>`、`<Picture 3>` 等稱呼它們。
+ 先準備好圖片權重（[圖片](image.zh-TW.md)）；完整的開關列表在 [docs/p-image.md](p-image.md#command-line)（英文）。
+ 
++範例使用隨附的 MiniMax H3 AI 生成狐狸影片的首格，並沿用[安裝](install.zh-TW.md)時建立、尚未合併 LoRA 的 W8A8 權重檔。
++
+ ```bash
+-python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image fox.png \
++mkdir -p out
++ffmpeg -i examples/m6-24gb-fox-fast/fox-864x480-fast.mp4 -frames:v 1 out/fox.png
++python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red knitted scarf." --image out/fox.png \
+   --width 2048 --height 2048 --seed 7 --out out/fox-scarf.png --json out/fox-scarf.json \
+-  --p-image <P-Image-OSS> --checkpoint <MiniMax-H3/FL2VA> --transformer <INT8 FL2VA DiT> \
+-  --lora <P-Image LoRA, PEFT layout> --w8a8-weights <W8A8 store>
++  --p-image models/P-Image-OSS --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/MiniMax-H3-MLX-Argus-Calibrated-INT8 \
++  --lora models/P-Image-OSS-LoRA-PEFT/p-image-oss-lora-peft.safetensors --w8a8-weights models/H3-W8A8-hadamard
+ ```
+ 
+ - 加了 `--image` 時，提示詞會被包成 `Edit <Picture 1>. {prompt}`，除非它本來就以 `Edit <Picture N>` 開頭。每張圖加一次
+@@ -21,7 +26,7 @@ python -m minimax_h3_mlx.image_cli --prompt "Give the fox in <Picture 1> a red k
+   為 9.6 GB。
+ - `--extra-ref-max-pixels 1048576` 讓第 2 到 8 張圖在 VAE 裡最多 1 MP（第 1 張保持畫布面積）：在 M5 Ultra 上，兩張圖的
+   2K 編輯從 85.3 秒變 59.3 秒，測試中肉眼看不出差異。
+-- 合併過的 W8A8 權重檔不需要 `--lora`，給了也會拒絕。
++- 若 W8A8 權重檔已合併 P-Image-OSS LoRA，請將 `--w8a8-weights` 指向該目錄，並省略上面的 `--lora` 參數。
+ 
+ 速度、與 diffusers 的一致性與範例編輯：[docs/p-image.md](p-image.md)（英文）。
+ 
+diff --git a/docs/image.md b/docs/image.md
+index 2c5e96c..285e4b4 100644
+--- a/docs/image.md
++++ b/docs/image.md
+@@ -20,12 +20,18 @@ Weights (official links only; this repository mirrors none):
+ 
+ | Job | Weights | Licence |
+ |---|---|---|
+-
+ | Images | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) and its LoRA in [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), pinned in `minimax_h3_mlx/p_image_assets.json` and fetched with `scripts/fetch_p_image.py` (about 15 GB); optionally a merged W8A8 store from `scripts/build_p_image_w8a8.py` | MiniMax H3 Community License; the text encoder's Qwen3-VL-4B parts Apache-2.0 |
+ 
+ Switches, recipes, quality gates and every measurement: [docs/audio-jobs.md](audio-jobs.md),
+ [docs/p-image.md](p-image.md), and the performance page [docs/performance.en.md](bench-method.md#voice-lines-recording-driven-clips-and-images).
+ 
++After [installation](install.md), run this once from the repository root to download and verify the image weights and convert the LoRA.
++
++```bash
++python scripts/fetch_p_image.py --models models \
++  --dit-config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json
++```
++
+ ---
+ 
+ ← Prev: [Lip-sync](lip-sync.md) · Next: [Image edits](image-edit.md) → · [Troubleshooting](troubleshooting.md)
+diff --git a/docs/image.zh-CN.md b/docs/image.zh-CN.md
+index 2ae38f7..00d78bb 100644
+--- a/docs/image.zh-CN.md
++++ b/docs/image.zh-CN.md
+@@ -18,12 +18,18 @@ M5 Ultra 上，PyTorch（MPS，BF16）上的 diffusers 生成一张 1K 图片需
+ 
+ | 任务 | 权重 | 许可证 |
+ |---|---|---|
+-
+ | 图片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 及其 LoRA（[PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy)），版本固定在 `minimax_h3_mlx/p_image_assets.json` 中，用 `scripts/fetch_p_image.py` 下载（约 15 GB）；可选：用 `scripts/build_p_image_w8a8.py` 构建合并后的 W8A8 权重目录 | MiniMax H3 Community License；文本编码器中 Qwen3-VL-4B 的部分为 Apache-2.0 |
+ 
+ 开关、做法、质量检查与全部测量：[docs/audio-jobs.md](audio-jobs.md)、[docs/p-image.md](p-image.md)（英文），
+ 以及性能页 [docs/performance.zh-CN.md](performance.zh-CN.md)。
+ 
++完成[安装](install.zh-CN.md)后，在仓库根目录运行以下命令一次，下载并验证图片权重，再转换 LoRA。
++
++```bash
++python scripts/fetch_p_image.py --models models \
++  --dit-config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json
++```
++
+ ---
+ 
+ ← 上一步：[对口型](lip-sync.zh-CN.md) · 下一步：[图片编辑](image-edit.zh-CN.md) → · [排错](troubleshooting.zh-CN.md)
+diff --git a/docs/image.zh-TW.md b/docs/image.zh-TW.md
+index a6b30c4..b8d6c40 100644
+--- a/docs/image.zh-TW.md
++++ b/docs/image.zh-TW.md
+@@ -19,12 +19,18 @@
+ 
+ | 工作 | 權重 | 授權 |
+ |---|---|---|
+-
+ | 圖片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 與它在 [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) 中的 LoRA，固定版本記錄在 `minimax_h3_mlx/p_image_assets.json`，以 `scripts/fetch_p_image.py` 下載（約 15 GB）；可選擇用 `scripts/build_p_image_w8a8.py` 建構合併的 W8A8 權重檔 | MiniMax H3 Community License；文字編碼器中的 Qwen3-VL-4B 部分為 Apache-2.0 |
+ 
+ 開關、做法、品質檢查與每一項量測：[docs/audio-jobs.md](audio-jobs.md)、[docs/p-image.md](p-image.md)（英文），
+ 以及效能頁 [docs/performance.zh-TW.md](performance.zh-TW.md)。
+ 
++完成[安裝](install.zh-TW.md)後，在儲存庫根目錄執行以下指令一次，下載並驗證圖片權重，再轉換 LoRA。
++
++```bash
++python scripts/fetch_p_image.py --models models \
++  --dit-config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json
++```
++
+ ---
+ 
+ ← 上一步：[對嘴到錄音](lip-sync.zh-TW.md) · 下一步：[圖片編輯](image-edit.zh-TW.md) → · [排錯](troubleshooting.zh-TW.md)
+diff --git a/docs/int8.md b/docs/int8.md
+index f14e141..208a9fa 100644
+--- a/docs/int8.md
++++ b/docs/int8.md
+@@ -25,12 +25,6 @@ hf download water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
+   --local-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX
+ ```
+ 
+-To use a Hugging Face mirror, set it before downloading:
+-
+-```bash
+-export HF_ENDPOINT=https://hf-mirror.com
+-```
+-
+ The DiT uses group-size-32 MLX affine INT8 for 254 linear layers while retaining four sensitivity-selected projections in BF16. Its effective files occupy approximately 37.8 GB in decimal units and do not include the text encoder or VAEs.
+ 
+ ## 2. Build the low-memory MLX 4-bit text encoder
+diff --git a/docs/int8.zh-CN.md b/docs/int8.zh-CN.md
+index 91a8b26..9b8d781 100644
+--- a/docs/int8.zh-CN.md
++++ b/docs/int8.zh-CN.md
+@@ -25,12 +25,6 @@ hf download water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
+   --local-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX
+ ```
+ 
+-需要 Hugging Face 中转站时，在命令前设置：
+-
+-```bash
+-export HF_ENDPOINT=https://hf-mirror.com
+-```
+-
+ INT8 DiT 使用 group-size 32 的 MLX affine INT8，共 254 个量化 Linear，另外 4 个敏感投影保留 BF16。模型有效文件约 37.8GB（十进制），不包含 Text Encoder 和 VAE。
+ 
+ ## 2. 构建低内存 MLX 4-bit Text Encoder
+diff --git a/docs/int8.zh-TW.md b/docs/int8.zh-TW.md
+index 7140944..3f341d6 100644
+--- a/docs/int8.zh-TW.md
++++ b/docs/int8.zh-TW.md
+@@ -25,12 +25,6 @@ hf download water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
+   --local-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX
+ ```
+ 
+-需要 Hugging Face 中繼站時，在指令前設定：
+-
+-```bash
+-export HF_ENDPOINT=https://hf-mirror.com
+-```
+-
+ INT8 DiT 使用 group-size 32 的 MLX affine INT8，共 254 個量化 Linear，另外 4 個敏感投影保留 BF16。模型有效檔案約 37.8GB（十進位），不含 Text Encoder 和 VAE。
+ 
+ ## 2. 建構低記憶體 MLX 4-bit Text Encoder
+diff --git a/docs/keyframes.md b/docs/keyframes.md
+index b09a400..6b822a3 100644
+--- a/docs/keyframes.md
++++ b/docs/keyframes.md
+@@ -4,6 +4,8 @@
+ 
+ ## Text, keyframe and reference modes on a 24 GB Apple M6 Mac mini (branch `mac-m6`)
+ 
++**All clips and keyframes on this page were AI-generated with MiniMax H3.**
++
+ | Text → video + audio | First frame → video + audio (I2VA) | First + last frame → video + audio (FL2VA) |
+ |:---:|:---:|:---:|
+ | ![Text to video](img/m6-24gb-fox-t2va.webp) | ![I2VA](img/m6-24gb-fox-i2va.webp) | ![FL2VA](img/m6-24gb-fox-fl2va.webp) |
+diff --git a/docs/keyframes.zh-CN.md b/docs/keyframes.zh-CN.md
+index ace63ec..8e8d173 100644
+--- a/docs/keyframes.zh-CN.md
++++ b/docs/keyframes.zh-CN.md
+@@ -4,6 +4,8 @@
+ 
+ ## 24GB Apple M6 Mac mini 上运行文本、关键帧和参考模式（`mac-m6` 分支）
+ 
++**本页的视频和关键帧均由 MiniMax H3 以 AI 生成。**
++
+ | 文生视频 + 音频 | 首帧 → 视频 + 音频（I2VA） | 首尾帧 → 视频 + 音频（FL2VA） |
+ |:---:|:---:|:---:|
+ | ![文生视频](img/m6-24gb-fox-t2va.webp) | ![I2VA](img/m6-24gb-fox-i2va.webp) | ![FL2VA](img/m6-24gb-fox-fl2va.webp) |
+diff --git a/docs/keyframes.zh-TW.md b/docs/keyframes.zh-TW.md
+index 93fa0a0..d75a141 100644
+--- a/docs/keyframes.zh-TW.md
++++ b/docs/keyframes.zh-TW.md
+@@ -4,6 +4,8 @@
+ 
+ ## 在 24GB Apple M6 Mac mini 上跑文字、關鍵影格與參考模式（`mac-m6` 分支）
+ 
++**本頁的影片與關鍵影格皆由 MiniMax H3 以 AI 生成。**
++
+ | 文字生成影片 + 音訊 | 首影格 → 影片 + 音訊（I2VA） | 首尾影格 → 影片 + 音訊（FL2VA） |
+ |:---:|:---:|:---:|
+ | ![文字生成影片](img/m6-24gb-fox-t2va.webp) | ![I2VA](img/m6-24gb-fox-i2va.webp) | ![FL2VA](img/m6-24gb-fox-fl2va.webp) |
+diff --git a/docs/references.md b/docs/references.md
+index 826a39e..b09ea23 100644
+--- a/docs/references.md
++++ b/docs/references.md
+@@ -19,21 +19,32 @@ ones, so `--checkpoint` stays the FL2VA folder. The default turbo adapter is Com
+ 
+ ## Minimal commands
+ 
++After [installation](install.md), also place the [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) `Ref2VA/transformer` folder under `models/MiniMax-H3/` and the [Comfy-Org v0.1 LoRA](https://huggingface.co/Comfy-Org/MiniMax-H3) in `loras/`. Supply your own `person.jpg` and `voice.wav`. Run the conversion once.
++
+ ```bash
+ python scripts/convert_comfy_lora_to_mlx.py \
+   --source loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors \
+   --config models/MiniMax-H3/Ref2VA/transformer/config.json \
+   --output-dir models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --source-repo Comfy-Org/MiniMax-H3
++```
+ 
+-python scripts/generate.py "$PROMPT_WITH_<Picture 1>_AND_<Audio 1>" \
++Make a clip, then use its last frame and the original picture to continue it. The engine uses the final 22 frames and one second of audio as context. The new clip contains only the continuation.
++
++```bash
++python scripts/generate.py 'The person in <Picture 1> waves and says "Hello!" in the voice of <Audio 1>.' \
+   --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
+   --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
+   --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
+   --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
+   --ref-image person.jpg --ref-audio voice.wav --resolution 480x864 --duration 5 --output out.mp4
+ 
+-# continue out.mp4: its last 22 frames and last second of sound are pinned at the head, then cut off again
+-python scripts/generate.py "$PROMPT" ... --ref-image person.jpg --ref-image out_last_frame.png \
++ffmpeg -sseof -1 -i out.mp4 -vf reverse -frames:v 1 out_last_frame.png
++python scripts/generate.py 'The person in <Picture 1> smiles and lowers their hand, continuing from <Picture 2>.' \
++  --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
++  --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --ref-image person.jpg --ref-image out_last_frame.png --resolution 480x864 --duration 5 \
+   --context-video out.mp4 --context-frames 22 --context-audio-frames 24 --output next.mp4
+ ```
+ 
+diff --git a/docs/references.zh-CN.md b/docs/references.zh-CN.md
+index 274a8a4..44bec43 100644
+--- a/docs/references.zh-CN.md
++++ b/docs/references.zh-CN.md
+@@ -17,21 +17,32 @@
+ 
+ ## 最小命令
+ 
++完成[安装](install.zh-CN.md)后，另将 [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) 的 `Ref2VA/transformer` 放在 `models/MiniMax-H3/` 下，将 [Comfy-Org v0.1 LoRA](https://huggingface.co/Comfy-Org/MiniMax-H3) 放在 `loras/`。请自备 `person.jpg` 和 `voice.wav`。LoRA 只需转换一次。
++
+ ```bash
+ python scripts/convert_comfy_lora_to_mlx.py \
+   --source loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors \
+   --config models/MiniMax-H3/Ref2VA/transformer/config.json \
+   --output-dir models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --source-repo Comfy-Org/MiniMax-H3
++```
+ 
+-python scripts/generate.py "$PROMPT_WITH_<Picture 1>_AND_<Audio 1>" \
++先生成视频，再用尾帧和原始参考图续写视频。引擎会参考最后 22 帧和最后一秒的声音，输出的新视频只包含续写的部分。
++
++```bash
++python scripts/generate.py 'The person in <Picture 1> waves and says "Hello!" in the voice of <Audio 1>.' \
+   --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
+   --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
+   --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
+   --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
+   --ref-image person.jpg --ref-audio voice.wav --resolution 480x864 --duration 5 --output out.mp4
+ 
+-# continue out.mp4: its last 22 frames and last second of sound are pinned at the head, then cut off again
+-python scripts/generate.py "$PROMPT" ... --ref-image person.jpg --ref-image out_last_frame.png \
++ffmpeg -sseof -1 -i out.mp4 -vf reverse -frames:v 1 out_last_frame.png
++python scripts/generate.py 'The person in <Picture 1> smiles and lowers their hand, continuing from <Picture 2>.' \
++  --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
++  --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --ref-image person.jpg --ref-image out_last_frame.png --resolution 480x864 --duration 5 \
+   --context-video out.mp4 --context-frames 22 --context-audio-frames 24 --output next.mp4
+ ```
+ 
+diff --git a/docs/references.zh-TW.md b/docs/references.zh-TW.md
+index 9d9dd3f..1924254 100644
+--- a/docs/references.zh-TW.md
++++ b/docs/references.zh-TW.md
+@@ -17,21 +17,32 @@
+ 
+ ## 最小指令
+ 
++完成[安裝](install.zh-TW.md)後，另將 [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) 的 `Ref2VA/transformer` 放在 `models/MiniMax-H3/` 下，將 [Comfy-Org v0.1 LoRA](https://huggingface.co/Comfy-Org/MiniMax-H3) 放在 `loras/`。請自備 `person.jpg` 和 `voice.wav`。LoRA 只需轉換一次。
++
+ ```bash
+ python scripts/convert_comfy_lora_to_mlx.py \
+   --source loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors \
+   --config models/MiniMax-H3/Ref2VA/transformer/config.json \
+   --output-dir models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --source-repo Comfy-Org/MiniMax-H3
++```
+ 
+-python scripts/generate.py "$PROMPT_WITH_<Picture 1>_AND_<Audio 1>" \
++先生成影片，再用尾格和原始參考圖接續影片。引擎會參考最後 22 格與最後一秒的聲音，輸出的新影片只包含接續的部分。
++
++```bash
++python scripts/generate.py 'The person in <Picture 1> waves and says "Hello!" in the voice of <Audio 1>.' \
+   --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
+   --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
+   --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
+   --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
+   --ref-image person.jpg --ref-audio voice.wav --resolution 480x864 --duration 5 --output out.mp4
+ 
+-# continue out.mp4: its last 22 frames and last second of sound are pinned at the head, then cut off again
+-python scripts/generate.py "$PROMPT" ... --ref-image person.jpg --ref-image out_last_frame.png \
++ffmpeg -sseof -1 -i out.mp4 -vf reverse -frames:v 1 out_last_frame.png
++python scripts/generate.py 'The person in <Picture 1> smiles and lowers their hand, continuing from <Picture 2>.' \
++  --checkpoint models/MiniMax-H3/FL2VA --transformer models/MiniMax-H3/Ref2VA/transformer \
++  --text-encoder models/MiniMax-H3-MLX-TextEncoder-4bit --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX --steps 5 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --ref-image person.jpg --ref-image out_last_frame.png --resolution 480x864 --duration 5 \
+   --context-video out.mp4 --context-frames 22 --context-audio-frames 24 --output next.mp4
+ ```
+ 
+diff --git a/docs/voice.md b/docs/voice.md
+index c4edd43..51f5f5e 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -16,9 +16,10 @@ Weights (official links only; this repository mirrors none):
+ 
+ | Job | Weights | Licence |
+ |---|---|---|
+-
+ | Voice lines, lip-sync | MiniMax-H3 Ref2VA transformer ([MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)) and a Ref2V Turbo 4-step LoRA converted with `scripts/convert_comfy_lora_to_mlx.py`: v0.1 by Comfy-Org ([Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)), the default; optionally v1.0 768p by LightX2V ([lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo)) for video; a 4-bit store you build with `scripts/build_stream_quant.py` (about 25 GB) or a W8A8 store with `scripts/convert_int8_w8a8.py` (about 18 GB) | MiniMax H3 Community License |
+ 
++See the [voice line recipe](audio-jobs.md#voice-line-recipe) for the full command and prompt format.
++
+ ---
+ 
+ ← Prev: [References and extend](references.md) · Next: [Lip-sync](lip-sync.md) → · [Troubleshooting](troubleshooting.md)
+diff --git a/docs/voice.zh-CN.md b/docs/voice.zh-CN.md
+index 7d60859..f95fb8d 100644
+--- a/docs/voice.zh-CN.md
++++ b/docs/voice.zh-CN.md
+@@ -15,9 +15,10 @@
+ 
+ | 任务 | 权重 | 许可证 |
+ |---|---|---|
+-
+ | 配音、对口型 | MiniMax-H3 Ref2VA transformer（[MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)）与一个用 `scripts/convert_comfy_lora_to_mlx.py` 转换的 Ref2V Turbo 4-step LoRA：默认是 Comfy-Org 的 v0.1（[Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)）；视频也可选用 LightX2V 的 v1.0 768p（[lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo)）；自己用 `scripts/build_stream_quant.py` 构建的 4-bit 权重目录（约 25 GB），或用 `scripts/convert_int8_w8a8.py` 构建的 W8A8 权重目录（约 18 GB） | MiniMax H3 Community License |
+ 
++完整命令和提示词格式见[配音示例](audio-jobs.md#voice-line-recipe)（英文）。
++
+ ---
+ 
+ ← 上一步：[参考素材与续写](references.zh-CN.md) · 下一步：[对口型](lip-sync.zh-CN.md) → · [排错](troubleshooting.zh-CN.md)
+diff --git a/docs/voice.zh-TW.md b/docs/voice.zh-TW.md
+index eb9eb73..3da7745 100644
+--- a/docs/voice.zh-TW.md
++++ b/docs/voice.zh-TW.md
+@@ -15,9 +15,10 @@
+ 
+ | 工作 | 權重 | 授權 |
+ |---|---|---|
+-
+ | 配音、對嘴 | MiniMax-H3 Ref2VA transformer（[MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)）與一個以 `scripts/convert_comfy_lora_to_mlx.py` 轉換的 Ref2V Turbo 4-step LoRA：預設是 Comfy-Org 的 v0.1（[Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)）；影片也可選用 LightX2V 的 v1.0 768p（[lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo)）；你用 `scripts/build_stream_quant.py` 自行建構的 4-bit 權重檔（約 25 GB），或用 `scripts/convert_int8_w8a8.py` 建構的 W8A8 權重檔（約 18 GB） | MiniMax H3 Community License |
+ 
++完整指令與提示詞格式見[配音範例](audio-jobs.md#voice-line-recipe)（英文）。
++
+ ---
+ 
+ ← 上一步：[參考素材與延伸](references.zh-TW.md) · 下一步：[對嘴到錄音](lip-sync.zh-TW.md) → · [排錯](troubleshooting.zh-TW.md)

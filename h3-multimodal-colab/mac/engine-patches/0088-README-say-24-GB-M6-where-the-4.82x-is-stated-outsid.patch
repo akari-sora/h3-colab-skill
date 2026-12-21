@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 23:33:41 +0800
-Subject: [PATCH 88/94] README: say "24 GB M6" where the 4.82x is stated
+Subject: [PATCH 088/102] README: say "24 GB M6" where the 4.82x is stated
  outside the M6 heading
 
 The 4.82x is measured on the M6 only; the split section's opener and the FAQ line now say so.

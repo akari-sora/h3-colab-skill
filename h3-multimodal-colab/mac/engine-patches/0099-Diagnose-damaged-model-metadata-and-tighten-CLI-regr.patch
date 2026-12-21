@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:56:11 +0800
+Subject: [PATCH 099/102] Diagnose damaged model metadata and tighten CLI
+ regression checks
+
+---
+ minimax_h3_mlx/cli_presets.py     | 52 ++++++++++++++++++++++---------
+ minimax_h3_mlx/generate_cli.py    | 31 +++++++++---------
+ minimax_h3_mlx/image_cli.py       |  3 +-
+ scripts/make_perf_figures.py      | 12 ++++---
+ tests/data/golden_dump.py         | 10 ++++--
+ tests/docs_model.py               |  3 +-
+ tests/test_generate_cli_preset.py | 25 ++++++++++++++-
+ 7 files changed, 96 insertions(+), 40 deletions(-)
+
+diff --git a/minimax_h3_mlx/cli_presets.py b/minimax_h3_mlx/cli_presets.py
+index 9a2a167..7f082fa 100644
+--- a/minimax_h3_mlx/cli_presets.py
++++ b/minimax_h3_mlx/cli_presets.py
+@@ -26,7 +26,7 @@ import shutil
+ import subprocess
+ from dataclasses import dataclass
+ from pathlib import Path
+-from typing import Mapping
++from typing import Mapping, TypedDict
+ 
+ DEFAULT_MODELS_DIR = "models"
+ FAST_24GB = "fast-24gb"
+@@ -180,8 +180,13 @@ def _missing_weights(root: Path) -> list[str]:
+     index = root / "model.safetensors.index.json"
+     if index.is_file():
+         try:
+-            shards = sorted(set(json.loads(index.read_text())["weight_map"].values()))
+-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
++            weights = json.loads(index.read_text())["weight_map"]
++            if not isinstance(weights, dict) or not weights or not all(
++                isinstance(name, str) and name for name in weights.values()
++            ):
++                raise ValueError("invalid weight map")
++            shards = sorted(set(weights.values()))
++        except (OSError, ValueError, KeyError, TypeError):
+             return missing + ["model.safetensors.index.json (unreadable)"]
+         missing += [shard for shard in shards if not (root / shard).is_file()]
+     elif not any(root.glob("*.safetensors")):
+@@ -196,7 +201,16 @@ def _missing_w8a8(root: Path) -> list[str]:
+     try:
+         manifest = json.loads(manifest_path.read_text())
+         blocks = manifest["blocks"]
+-        expected = int(manifest["source"]["num_layers"])
++        expected = manifest["source"]["num_layers"]
++        if type(expected) is not int or expected < 1 or not isinstance(blocks, dict):
++            raise ValueError("invalid block table")
++        for key, entry in blocks.items():
++            if not key.isdecimal() or str(int(key)) != key or int(key) >= expected or not isinstance(entry, dict):
++                raise ValueError("invalid block")
++            if not isinstance(entry.get("file"), str) or not entry["file"]:
++                raise ValueError("invalid block file")
++            if "bytes" in entry and (type(entry["bytes"]) is not int or entry["bytes"] < 1):
++                raise ValueError("invalid block size")
+     except (OSError, ValueError, KeyError, TypeError):
+         return [f"{_W8A8_MANIFEST} (unreadable)"]
+     if manifest.get("format") != _W8A8_FORMAT:
+@@ -205,10 +219,10 @@ def _missing_w8a8(root: Path) -> list[str]:
+     if len(blocks) != expected:
+         missing.append(f"{expected - len(blocks)} of {expected} blocks not converted")
+     for entry in blocks.values():
+-        path = root / str(entry.get("file", ""))
++        path = root / entry["file"]
+         if not path.is_file():
+-            missing.append(str(entry.get("file")))
+-        elif "bytes" in entry and path.stat().st_size != int(entry["bytes"]):
++            missing.append(entry["file"])
++        elif "bytes" in entry and path.stat().st_size != entry["bytes"]:
+             missing.append(f"{entry['file']} (size differs from the manifest)")
+     return missing
+ 
+@@ -236,11 +250,11 @@ def check_assets(args, env: Mapping[str, str] | None = None) -> list[MissingAsse
+     if problems:
+         repo, rev = CHECKPOINT_REPO
+         local = checkpoint.parent if checkpoint.name == "FL2VA" else Path("DIR")
+-        fix = [f'hf download {repo} --revision {rev} --include "FL2VA/*" --exclude "FL2VA/transformer/*" '
+-               f"--local-dir {_q(local)}"]
++        checkpoint_fix = [f'hf download {repo} --revision {rev} --include "FL2VA/*" --exclude "FL2VA/transformer/*" '
++                          f"--local-dir {_q(local)}"]
+         if checkpoint.name != "FL2VA":
+-            fix.append("then pass DIR/FL2VA as --checkpoint")
+-        found.append(MissingAsset("--checkpoint", str(checkpoint), _summarise(problems), tuple(fix)))
++            checkpoint_fix.append("then pass DIR/FL2VA as --checkpoint")
++        found.append(MissingAsset("--checkpoint", str(checkpoint), _summarise(problems), tuple(checkpoint_fix)))
+ 
+     roles = (
+         ("--transformer", args.transformer, lambda p: (
+@@ -250,13 +264,13 @@ def check_assets(args, env: Mapping[str, str] | None = None) -> list[MissingAsse
+             "--bits 4 --group-size 64 --num-layers 50",
+             f"{clone_note}; it reads the checkpoint's BF16 text_encoder, so download the checkpoint first")),
+     )
+-    for flag, value, fix in roles:
++    for flag, value, make_fix in roles:
+         if not value:
+             continue
+         root = Path(value)
+         problems = ["folder not found"] if not root.is_dir() else _missing_weights(root)
+         if problems:
+-            found.append(MissingAsset(flag, str(root), _summarise(problems), fix(root)))
++            found.append(MissingAsset(flag, str(root), _summarise(problems), make_fix(root)))
+ 
+     w8a8 = getattr(args, "w8a8_weights", None)
+     if w8a8:
+@@ -272,6 +286,7 @@ def check_assets(args, env: Mapping[str, str] | None = None) -> list[MissingAsse
+     if args.turbo_lora and not Path(args.turbo_lora).is_file():
+         lora = Path(args.turbo_lora)
+         repo, rev = LORA_REPO
++        fix: tuple[str, ...]
+         if lora.name == LORA_FILE:
+             fix = (f"hf download {repo} {LORA_FILE} --revision {rev} --local-dir {_q(lora.parent)}",)
+         else:
+@@ -297,7 +312,16 @@ def _nearest_existing(path: Path) -> Path:
+     return path
+ 
+ 
+-def disk_report(args, missing: list[MissingAsset], models_dir: str) -> dict[str, object]:
++class DiskReport(TypedDict):
++    estimate: bool
++    complete_install_bytes: int
++    to_download_or_build_bytes: int
++    first_run_cache_bytes: int
++    free_bytes: int | None
++    free_at: str
++
++
++def disk_report(args, missing: list[MissingAsset], models_dir: str) -> DiskReport:
+     """An estimate of the disk space still needed: missing assets plus first-run caches, and the free space."""
+ 
+     missing_flags = {item.flag for item in missing}
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 9cc9be8..62e42d3 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -793,11 +793,11 @@ def resolve_args(
+             return args, None
+         explicit = _explicit_dests(build_parser(), tokens)
+         resolved = ResolvedCommand(argv=[])
+-        for dest, env_var in ENV_FOR_DEST.items():
+-            if dest not in explicit and env_map.get(env_var):
++        for dest, variable in ENV_FOR_DEST.items():
++            if dest not in explicit and env_map.get(variable):
+                 flag = "--" + dest.replace("_", "-")
+-                resolved.argv += [flag, env_map[env_var]]
+-                resolved.from_env[flag] = env_var
++                resolved.argv += [flag, env_map[variable]]
++                resolved.from_env[flag] = variable
+         resolved.argv += _drop_options(parser, tokens, _META_DESTS)
+         return args, resolved
+ 
+@@ -991,6 +991,8 @@ def report_resolved(
+     """
+ 
+     printing = args.print_argv or args.print_argv_json
++    memory = cli_presets.host_memory_bytes()
++    disk = None
+     report: dict[str, object] = {
+         "argv": resolved.argv,
+         "command": resolved.command,
+@@ -1004,13 +1006,14 @@ def report_resolved(
+         "from_env": resolved.from_env,
+         "missing": None,
+         "disk": None,
+-        "memory_bytes": cli_presets.host_memory_bytes(),
++        "memory_bytes": memory,
+     }
+     missing: list[cli_presets.MissingAsset] = []
+     if resolved.preset is not None:
+         missing = cli_presets.check_assets(args, env)
+         report["missing"] = [item.to_dict() for item in missing]
+-        report["disk"] = cli_presets.disk_report(args, missing, resolved.models_dir or cli_presets.DEFAULT_MODELS_DIR)
++        disk = cli_presets.disk_report(args, missing, resolved.models_dir or cli_presets.DEFAULT_MODELS_DIR)
++        report["disk"] = disk
+     if args.print_argv_json:
+         print(json.dumps(report, indent=1))
+         return 0
+@@ -1025,16 +1028,14 @@ def report_resolved(
+         print(f"your flags replace the preset's {' '.join(resolved.replaced)}", file=err)
+     for flag, env_var in resolved.from_env.items():
+         print(f"{flag} from {env_var}", file=err)
+-    disk = report["disk"]
+     if disk is not None:
+         print(f"disk (estimate): {cli_presets.gb(disk['to_download_or_build_bytes'])} still to download or build, "
+               f"{cli_presets.gb(disk['first_run_cache_bytes'])} of first-run caches; "
+               f"{cli_presets.gb(disk['free_bytes'])} free at {disk['free_at']}", file=err)
+-        need = int(disk["to_download_or_build_bytes"]) + int(disk["first_run_cache_bytes"])
+-        if disk["free_bytes"] is not None and need > int(disk["free_bytes"]):
++        need = disk["to_download_or_build_bytes"] + disk["first_run_cache_bytes"]
++        if disk["free_bytes"] is not None and need > disk["free_bytes"]:
+             print("warning: that is more than the free space", file=err)
+-    memory = report["memory_bytes"]
+-    if resolved.preset is not None and memory is not None and int(memory) < 24 * 1024**3:
++    if resolved.preset is not None and memory is not None and memory < 24 * 1024**3:
+         print(f"warning: this Mac has {cli_presets.gb(memory)} of memory; --preset {resolved.preset} is measured "
+               "on 24 GB Macs and may swap here", file=err)
+     for item in missing:
+@@ -1155,12 +1156,12 @@ def main(argv: Sequence[str] | None = None) -> int:
+ 
+         images = [ImageOps.exif_transpose(Image.open(p).convert("RGB")) for p in args.image]
+     anchors = tuple(args.anchor or ())
+-    references = None
+-    if args.ref_image or args.ref_video or args.ref_audio:
++    references: list[dict] = []
++    if args.ref_image:
+         from PIL import Image, ImageOps
+ 
+         references = [{"kind": "image", "image": ImageOps.exif_transpose(Image.open(p)).convert("RGB")}
+-                      for p in args.ref_image or ()]
++                      for p in args.ref_image]
+ 
+     profiler = ForwardPassProfiler() if args.forward_profile_json else None
+     if profiler is not None:
+@@ -1251,7 +1252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 else None
+             ),
+             cache_text_conditioning=args.cache_text_conditioning,
+-            references=references,
++            references=references or None,
+             ref_image_size=args.ref_image_size,
+             ref_video_size=args.ref_video_size,
+             motion_context=motion_context,
+diff --git a/minimax_h3_mlx/image_cli.py b/minimax_h3_mlx/image_cli.py
+index e43c4b8..1a21a55 100644
+--- a/minimax_h3_mlx/image_cli.py
++++ b/minimax_h3_mlx/image_cli.py
+@@ -154,7 +154,8 @@ def load_noise(path: str | None) -> dict | None:
+ def main(argv: list[str] | None = None) -> int:
+     for stream in (sys.stdout, sys.stderr):
+         try:
+-            stream.reconfigure(line_buffering=True)
++            if hasattr(stream, "reconfigure"):
++                stream.reconfigure(line_buffering=True)
+         except (AttributeError, OSError, ValueError):
+             pass
+     args = build_parser().parse_args(argv)
+diff --git a/scripts/make_perf_figures.py b/scripts/make_perf_figures.py
+index 5ba352b..9c8554b 100644
+--- a/scripts/make_perf_figures.py
++++ b/scripts/make_perf_figures.py
+@@ -198,7 +198,7 @@ def chart_walltime(data: dict) -> str:
+     head = [r for r in cur if r.get("headline") or r.get("headline_tile")][-1]
+     cur_stock = med(cur[0]["runs_s"])
+     order = ["stock", "earlier", "final"]
+-    groups = [(None, f"Fox prompt, same-session control ({ss['date']})")]
++    groups: list[tuple[str | None, str]] = [(None, f"Fox prompt, same-session control ({ss['date']})")]
+     groups += [("fox", "Fox prompt, first claim (2026-12-20)"), ("speech", "Speech prompt, first claim (2026-12-20)")]
+     row_h, bar_h = 40, 18
+     x0, x1 = 300.0, 690.0
+@@ -373,7 +373,6 @@ def chart_switches(data: dict) -> str:
+         ],
+     )
+     lo, hi = -10, 6
+-    xl = zero + lo * px_per_s
+     xr = zero + hi * px_per_s
+     plot_bottom = top + row_h * len(rows) - 6
+     for v in range(lo, hi + 1, 2):
+@@ -404,7 +403,7 @@ def chart_switches(data: dict) -> str:
+ 
+ def chart_audio(data: dict) -> str:
+     aq = data["audio_quality"]
+-    groups = []  # one group per configuration, one row per seed, in first-seen order
++    groups: list[tuple[str, str, list[dict]]] = []  # one group per configuration, one row per seed, in first-seen order
+     for r in aq["rows"]:
+         g = next((g for g in groups if g[0] == r["id"]), None)
+         if g is None:
+@@ -428,7 +427,10 @@ def chart_audio(data: dict) -> str:
+     )
+     xs = svg.swatch(24, 100, SLOT[0], "SIG (speech signal)", "circle")
+     svg.swatch(xs, 100, SLOT[1], "OVRL (overall)", "circle")
+-    sx = lambda v: x0 + (x1 - x0) * (v - vmin) / (vmax - vmin)
++
++    def sx(v: float) -> float:
++        return x0 + (x1 - x0) * (v - vmin) / (vmax - vmin)
++
+     y = top
+     plot_top = top - 8
+     rows_out = []
+@@ -568,7 +570,7 @@ CHARTS = {
+ 
+ def placeholders(data: dict) -> dict:
+     by = data["by_id"]
+-    fin, stock = by["final"], by["stock"]
++    fin = by["final"]
+     out = {}
+     for p in ("fox", "speech"):
+         runs = fin["runs_s"][p]
+diff --git a/tests/data/golden_dump.py b/tests/data/golden_dump.py
+index 694fd17..c83a1d5 100644
+--- a/tests/data/golden_dump.py
++++ b/tests/data/golden_dump.py
+@@ -1,6 +1,10 @@
+ """Dump vars(parse_args(argv, env)) for a matrix of argvs (and error exits) from the CLI in <repo>. -> JSON on stdout."""
+-import contextlib, io, json, sys
++import contextlib
++import io
++import json
++import sys
+ from pathlib import Path
++
+ repo = Path(sys.argv[1]).resolve()
+ sys.path.insert(0, str(repo))
+ from minimax_h3_mlx import generate_cli as g  # noqa: E402
+@@ -29,7 +33,7 @@ cases = {
+     "double_dash": (CK + ["--seed", "5", "--", "-a fox, seen from below"], {}),
+     "short_glued": ([P, "-cmodels/MiniMax-H3/FL2VA", "-s3", "-d5", "-ox.mp4"], {}),
+ }
+-errors = {
++errors: dict[str, tuple[list[str], dict[str, str]]] = {
+     "missing_checkpoint": ([P], {}),
+     "bad_resolution": ([P] + CK + ["--resolution", "865x480"], {}),
+     "res_and_width": ([P] + CK + ["--resolution", "864x480", "--width", "480"], {}),
+@@ -47,7 +51,7 @@ def jsonable(v):
+         return str(v)
+     return v
+ 
+-out = {"about": "vars(parse_args(argv, env)), parse-error messages and the option table of "
++out: dict = {"about": "vars(parse_args(argv, env)), parse-error messages and the option table of "
+        "minimax_h3_mlx/generate_cli.py at 8338da8, before --preset existed; tests/test_generate_cli_preset.py "
+        "checks the CLI without --preset still gives exactly these."
+        " Regenerate: python tests/data/golden_dump.py <checkout of 8338da8> > tests/data/generate_cli_golden.json.", "cases": {}, "errors": {}, "options": {opt: a.dest for a in g.build_parser()._actions for opt in a.option_strings}}
+diff --git a/tests/docs_model.py b/tests/docs_model.py
+index 0726819..658995f 100644
+--- a/tests/docs_model.py
++++ b/tests/docs_model.py
+@@ -39,7 +39,8 @@ def lines_outside_fences(text: str):
+ 
+ def headings(text: str):
+     """[(line, level, text, id)] with GitHub's -1, -2 suffixes for repeats."""
+-    seen, out = {}, []
++    seen: dict[str, int] = {}
++    out = []
+     for i, line in lines_outside_fences(text):
+         m = HEADING.match(line)
+         if not m:
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 64c6d39..29227c9 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -277,7 +277,7 @@ def _fake_install(models: Path) -> Path:
+     _write(models / "H3-W8A8-hadamard" / "w8a8_manifest.json", json.dumps(
+         {"format": "minimax-h3-w8a8-hadamard-v1", "source": {"num_layers": 50}, "blocks": blocks}))
+     for entry in blocks.values():
+-        _write(models / "H3-W8A8-hadamard" / entry["file"])
++        _write(models / "H3-W8A8-hadamard" / str(entry["file"]))
+     _write(models / "pdmd_2NFE_lora" / "lora_model_0.safetensors")
+     ffmpeg = models.parent / "bin" / "ffmpeg"
+     _write(ffmpeg, "#!/bin/sh\nexit 0\n")
+@@ -323,6 +323,29 @@ def test_missing_file_diagnosis_names_each_gap_with_its_fix():
+         assert "--ffmpeg" in {item.flag for item in cli_presets.check_assets(args, {})}
+ 
+ 
++def test_damaged_model_metadata_has_an_actionable_error():
++    with tempfile.TemporaryDirectory() as tmp:
++        models = Path(tmp) / "m"
++        ffmpeg = _fake_install(models)
++        argv = [P, "--preset", "fast-24gb", "--models-dir", str(models), "--ffmpeg", str(ffmpeg)]
++        args, _ = resolve(argv)
++        index = Path(args.transformer) / "model.safetensors.index.json"
++        manifest = Path(args.w8a8_weights) / "w8a8_manifest.json"
++        raw = json.loads(manifest.read_text())
++        for weight_map, blocks in (
++            ({}, []),
++            ({"w": None}, {"0": None}),
++            ({"w": ""}, {"0": {"file": "block_000.safetensors", "bytes": "oops"}}),
++        ):
++            index.write_text(json.dumps({"weight_map": weight_map}))
++            manifest.write_text(json.dumps({**raw, "blocks": blocks}))
++            code, out, err = run_main(argv, Path(tmp))
++            assert code == 2 and out == ""
++            assert f"{index.name} (unreadable)" in err and "hf download" in err
++            assert f"{manifest.name} (unreadable)" in err and "convert_int8_w8a8.py" in err
++            assert "nothing was generated" in err
++
++
+ def test_a_preset_run_creates_the_output_folder_and_printing_does_not():
+     with tempfile.TemporaryDirectory() as tmp:
+         models = Path(tmp) / "m"

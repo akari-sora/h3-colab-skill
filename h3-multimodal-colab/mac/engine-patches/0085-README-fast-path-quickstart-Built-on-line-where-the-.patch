@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 22:57:18 +0800
-Subject: [PATCH 85/94] README: fast-path quickstart, Built on line, where the
- 4.82x comes from, FAQ
+Subject: [PATCH 085/102] README: fast-path quickstart, Built on line, where
+ the 4.82x comes from, FAQ
 
 All three languages, from an outside review of what a newcomer would hit:
 - Clone this fork (`-b mac-m6`), not upstream, in the install steps.
