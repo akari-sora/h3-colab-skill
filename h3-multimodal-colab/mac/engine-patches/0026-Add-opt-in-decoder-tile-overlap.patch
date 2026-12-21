@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 02:54:34 +0800
-Subject: [PATCH 26/74] Add opt-in decoder tile overlap
+Subject: [PATCH 26/77] Add opt-in decoder tile overlap
 
 ---
  minimax_h3_mlx/generate_cli.py         |   9 ++

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:50:17 +0800
-Subject: [PATCH 69/74] w8a8: int8_gemm_splitk, K cut into slices run as
+Subject: [PATCH 69/77] w8a8: int8_gemm_splitk, K cut into slices run as
  separate threadgroups plus one exact reduction (same bits); probe uses it
 
 Not wired into any projection yet: scripts/probe_fc2_splitk.py decides whether fc2 (K = 14,336) gains on the M6.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:39:31 +0800
-Subject: [PATCH 41/74] docs: final claim round in the data file; per-pair
+Subject: [PATCH 41/77] docs: final claim round in the data file; per-pair
  range, cold-cache cost, determinism
 
 Final runs and interleaved controls (n=3 per prompt, /usr/bin/time real), the

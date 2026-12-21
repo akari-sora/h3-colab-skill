@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:40:07 +0800
-Subject: [PATCH 42/74] docs: fill the claim numbers (fox 3.91x, speech 3.93x,
+Subject: [PATCH 42/77] docs: fill the claim numbers (fox 3.91x, speech 3.93x,
  n=3 interleaved)
 
 make_perf_figures.py --fill, run once: medians 113.24 s vs 443.10 s (fox) and
