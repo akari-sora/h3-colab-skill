@@ -243,6 +243,17 @@ def w8a8_args(h) -> list[str]:
     return ["--w8a8-weights", str(ref_w8a8_dir(h)), "--w8a8-prefetch"]
 
 
+def weights_label(h, base: str, argv) -> str:
+    """results.json "weights" of a job on the Ref2VA DiT (Ref2VA video, drive_audio, tts), read off the engine
+    command it ran: W8A8 projections, the 4-bit DiT, or the BF16 DiT streamed (base)."""
+    argv = [str(a) for a in argv]
+    if "--w8a8-weights" in argv:
+        return base.replace("BF16 streamed", "BF16 with W8A8 projections built here")
+    if "--transformer" in argv and argv[argv.index("--transformer") + 1] == str(h.TTS_Q4):
+        return base.replace("BF16 streamed", "4-bit built here")
+    return base
+
+
 def build_ref_w8a8(h):
     """setup: build the store from the BF16 Ref2VA DiT, then check every block file against mac/ref2va-w8a8.sha256;
     on a mismatch it is removed and Ref2VA jobs keep the BF16 projections."""

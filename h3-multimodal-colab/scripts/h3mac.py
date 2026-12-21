@@ -108,6 +108,10 @@ FAST_W8A8 = "H3-W8A8-hadamard"
 FAST_DRAFT = {(864, 480): "448x256"}
 FAST_FRAMES = 124
 FAST_EST_S = 115.0
+# one int8 GEMM tile for the fast path's W8A8 projections (engine --w8a8-tile, same output bits): M6, fox fast path,
+# interleaved: 95.8 s median -> 92.6 s, mp4 259629a7 / wav 4255ecff unchanged. Not for pictures: a 2K picture
+# was slower with it (8.84 -> 9.6 s per forward).
+FAST_W8A8_TILE = "128/64/4/2"
 FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
 CACHE = HOME / "cache"
 
@@ -1027,14 +1031,22 @@ def run_image_batch(jobs, plans, work, out_dir, t_batch, lock_fd=None, on_done=N
     results, t0 = {}, time.time()
     mark = t0
 
-    def collect():
+    def collect(final=False):
         nonlocal mark
         for j in jobs:
             jid = j["id"]
             tmp, report = files[jid]
             if jid not in results and report.is_file() and tmp.is_file():
+                # The engine's own time for this picture (its stages; the shared loads count for the first one). The
+                # PNGs of a stage-by-stage batch all appear in its last seconds, so the time between them says nothing.
+                try:
+                    own = float(json.loads(report.read_text(encoding="utf-8"))["seconds"]["total"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    if not final:
+                        continue  # report still being written: the next look picks it up
+                    own = time.time() - mark  # the engine has exited and left no readable time
                 now = time.time()
-                res = image_result(plans[jid], mark, round(now - mark, 1), log)
+                res = image_result(plans[jid], mark, round(own, 1), log)
                 res["batch"] = {"with": [x["id"] for x in jobs], "process_seconds": None}
                 results[jid] = finish_image(jid, plans[jid], res, tmp, report, out_dir)
                 mark = now
@@ -1064,9 +1076,16 @@ def run_image_batch(jobs, plans, work, out_dir, t_batch, lock_fd=None, on_done=N
                 except (ProcessLookupError, subprocess.TimeoutExpired):
                     continue
             raise
-    collect()
+    collect(final=True)
     peak, total = peak_memory_gb(log), round(time.time() - t0, 1)
     tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
+    # what no picture's own time covers (interpreter start, imports) goes to the first picture, as the shared loads do,
+    # so the pictures' seconds_used add up to the process
+    done = [j["id"] for j in jobs if j["id"] in results and results[j["id"]].get("status") == "done"]
+    if done:
+        rest = round(total - sum(results[k]["seconds_used"] for k in done), 1)
+        if rest > 0:
+            results[done[0]]["seconds_used"] = round(results[done[0]]["seconds_used"] + rest, 1)
     for j in jobs:
         jid = j["id"]
         if jid in results:
@@ -1299,7 +1318,7 @@ def engine_cmd(plan, output, profile_json):
                 "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
                 "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
                 "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
-                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144"]
+                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--w8a8-tile", FAST_W8A8_TILE]
         return cmd
     if plan.get("kind") == "tts":
         import h3mac_audio as A
@@ -1353,7 +1372,7 @@ def engine_cmd(plan, output, profile_json):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
         import h3mac_audio as A
-        if A.ref_w8a8_on(sys.modules[__name__]):  # H3MAC_REF_W8A8=1 and the store is there (off by default)
+        if A.ref_w8a8_on(sys.modules[__name__]):  # the store is built and H3MAC_REF_W8A8 is not 0
             cmd += A.w8a8_args(sys.modules[__name__])
         return cmd
     if plan.get("images"):
@@ -1803,7 +1822,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": REF_WEIGHTS if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else WEIGHTS,
+           "peak_memory_gb": peak_memory_gb(log), "weights": ref_weights(cmd) if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else WEIGHTS,
            "path": "fast" if plan.get("fast_path") else "standard",
            "audio_only_forwards": 1 if plan.get("fast_path") else 0,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
@@ -1856,13 +1875,21 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     return res
 
 
+def ref_weights(argv) -> str:
+    """The weights a Ref2VA-DiT job ran with, read off its engine command (W8A8 / 4-bit / BF16)."""
+    import h3mac_audio as A
+    return A.weights_label(sys.modules[__name__], REF_WEIGHTS, argv)
+
+
 def tts_result(j, plan, proc, log, wav, out_dir, t0):
     """results.json entry of a tts job: the engine's WAV, cut after the lead-in like the Colab route."""
+    argv = Path(log).with_name(f"{j['id']}.cmd.json")  # written by run_job and by the worker before the line runs
     res = {"type": "tts", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
            "final_prompt": plan["prompt"][:4000], "seconds": plan["seconds"], "frames": plan["frames"],
            "steps": plan["steps"], "nfe": plan["steps"] - 1, "voices": len(plan["voices"]), "tw2s": plan["tw2s"],
            "peak_memory_gb": peak_memory_gb(log), "canvas": "32x32 (sound only)",
-           "weights": REF_WEIGHTS.replace("BF16 streamed", "4-bit built here") if plan.get("q4") else REF_WEIGHTS,
+           "weights": ref_weights(json.loads(argv.read_text(encoding="utf-8"))) if argv.is_file() else
+           REF_WEIGHTS.replace("BF16 streamed", "4-bit built here") if plan.get("q4") else REF_WEIGHTS,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
     if proc.returncode != 0 or not wav.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
@@ -2012,6 +2039,7 @@ def run(args):
                     try:
                         tts_worker.close()  # the pictures need the memory a kept voice-line worker holds
                         run_image_batch(group, plans, work, out_dir, t_batch, lock.fileno(), on_done=record)
+                        save()  # the final seconds_used / process_seconds / peak of the group
                     except BaseException as e:
                         for k in group:
                             if res[k["id"]].get("status") == "running":

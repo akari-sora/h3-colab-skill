@@ -1229,7 +1229,7 @@ for n, it in enumerate(items):
         print("boom"); sys.exit(3)
     print(f"  step 8/8  0.1s", flush=True)
     png(it["out"], it["width"], it["height"])
-    Path(it["json"]).write_text(json.dumps({"seconds": {"total": 1.5}}))
+    Path(it["json"]).write_text(json.dumps({"seconds": {"total": 1.5 + n}}))
     print(f"wrote {it['out']}", flush=True)
 """
 
@@ -1267,10 +1267,15 @@ for n, it in enumerate(items):
         res, single, engine = self.run_with_fake_engine(jobs)
         self.assertEqual(single, [])  # no picture went through the one-picture runner
         self.assertEqual([res[k]["status"] for k in ("img01", "img02", "edit01")], ["done"] * 3)
-        for k in ("img01", "img02", "edit01"):
+        for n, k in enumerate(("img01", "img02", "edit01")):
             self.assertEqual(h3mac.image_size(self.dir / "out" / f"{k}.png"), (1024, 1024 if k != "edit01" else 768))
             self.assertEqual(res[k]["batch"]["with"], ["img01", "img02", "edit01"])
-            self.assertEqual(res[k]["timings"], {"total": 1.5})
+            self.assertEqual(res[k]["timings"], {"total": 1.5 + n})
+        # each picture's time is the engine's own; the first also carries what no picture covers, so they add up
+        self.assertEqual([res[k]["seconds_used"] for k in ("img02", "edit01")], [2.5, 3.5])
+        process = res["img01"]["batch"]["process_seconds"]
+        self.assertAlmostEqual(sum(res[k]["seconds_used"] for k in ("img01", "img02", "edit01")), max(process, 7.5),
+                               delta=0.15)
         argv = json.loads((engine / "scripts" / "argv.json").read_text())
         self.assertIn("--batch", argv)
         self.assertNotIn("--prompt-file", argv)  # prompts go through the batch file, never argv
@@ -1490,3 +1495,17 @@ class RefW8A8(unittest.TestCase):
         os.environ["H3MAC_REF_W8A8"] = "1"
         (self.models / self.A.REF_W8A8_NAME / "block_007.safetensors").unlink()
         self.assertTrue(all("--w8a8-weights" not in c for c in self.cmds(256)))
+
+    def test_results_name_the_weights_the_job_ran_with(self):
+        ref, drive, tts = self.cmds(256)
+        for c in (ref, drive, tts):
+            self.assertIn("W8A8 projections", h3mac.ref_weights(["/usr/bin/time", "-l"] + c))
+        ref, drive, tts = self.cmds(24)
+        self.assertIn("W8A8 projections", h3mac.ref_weights(ref))
+        self.assertEqual(h3mac.ref_weights(drive), h3mac.REF_WEIGHTS.replace("BF16 streamed",
+                                                                             "BF16 with W8A8 projections built here"))
+        self.assertIn("4-bit built here", h3mac.ref_weights(tts))
+        os.environ["H3MAC_REF_W8A8"] = "0"
+        ref, drive, tts = self.cmds(256)
+        self.assertEqual([h3mac.ref_weights(c) for c in (ref, drive)], [h3mac.REF_WEIGHTS] * 2)
+        self.assertIn("4-bit built here", h3mac.ref_weights(tts))
