@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:22:09 +0800
-Subject: [PATCH 54/77] image: --batch, resident blocks, 4-bit codes in the
+Subject: [PATCH 54/79] image: --batch, resident blocks, 4-bit codes in the
  merged store, decoder cache pruning
 
 --batch runs several pictures stage by stage in one process, each component loaded once; every PNG is

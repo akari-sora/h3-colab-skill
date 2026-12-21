@@ -1,0 +1,346 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:02:16 +0800
+Subject: [PATCH 78/79] tests: the default MLX device is set per module, not at
+ import; each baseline export has its own package name
+
+- Ten test modules called mx.set_default_device(mx.cpu) at import. That leaked into every module pytest imported
+  later, so test_dit_smoke.py (5 tests) and the MacSol tests (11) passed in a full run only because of the order:
+  run alone, on the GPU, they fail. tests/conftest.py now makes the CPU the default device only while a module that
+  sets MLX_DEFAULT_DEVICE = "cpu" runs, and restores the previous default after each test. Script entry points
+  (python tests/x.py) set the CPU themselves.
+- test_dit_smoke.py and the MacSol tests set MLX_DEFAULT_DEVICE = "cpu" explicitly. They hold equivalent code
+  paths to 1e-6, which holds on the CPU; on the GPU Metal rounds differently (1e-4 to 1.6e-3 apart on an Apple M6).
+- test_audio_extra and test_audio_jobs both exported their baseline as the package minimax_h3_mlx_base, so the
+  module that ran second imported the first one's baseline from sys.modules (in reversed order, test_audio_extra
+  failed 18 tests against the wrong baseline). Each export is now minimax_h3_mlx_base_<commit>.
+
+Every test file passes alone, and the full suite passes in normal order, reversed order and eight random orders
+(213 passed, 6 skipped over the 33 pytest files).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/conftest.py                      | 23 +++++++++++++++++++++++
+ tests/test_audio_extra.py              | 16 ++++++++++------
+ tests/test_audio_jobs.py               | 11 +++++++----
+ tests/test_dit_resident.py             |  2 +-
+ tests/test_dit_smoke.py                |  5 +++++
+ tests/test_draft_refine.py             |  3 ++-
+ tests/test_macsol_metal.py             |  6 ++++++
+ tests/test_macsol_reference.py         |  5 +++++
+ tests/test_stream_quant.py             |  2 +-
+ tests/test_video_vae_decode_overlap.py |  3 ++-
+ tests/test_video_vae_rope_cache.py     |  3 ++-
+ tests/test_video_vae_tight_tiles.py    |  3 ++-
+ tests/test_worker.py                   |  2 +-
+ 13 files changed, 67 insertions(+), 17 deletions(-)
+ create mode 100644 tests/conftest.py
+
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..c5e0e09
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,23 @@
++"""The default MLX device for each test module.
++
++Some modules compare results that only agree exactly on the CPU. They set ``MLX_DEFAULT_DEVICE = "cpu"``, and the
++fixture below makes the CPU the default device for that module's tests only, restoring the previous default after
++each test. Setting it at import instead (``mx.set_default_device`` at module level) leaks into every module pytest
++imports later, so their results depended on the test order.
++"""
++import mlx.core as mx
++import pytest
++
++
++@pytest.fixture(autouse=True)
++def _mlx_default_device(request):
++    want = getattr(request.module, "MLX_DEFAULT_DEVICE", None)
++    if want is None:
++        yield
++        return
++    previous = mx.default_device()
++    mx.set_default_device(mx.cpu if want == "cpu" else mx.gpu)
++    try:
++        yield
++    finally:
++        mx.set_default_device(previous)
+diff --git a/tests/test_audio_extra.py b/tests/test_audio_extra.py
+index c71411a..a13799a 100644
+--- a/tests/test_audio_extra.py
++++ b/tests/test_audio_extra.py
+@@ -1,13 +1,14 @@
+ """CPU tests for ``--audio-extra-steps``: schedules, canvas per forward, K=0 identity, tiny DiT.
+ 
+ No weights needed. The baseline engine (the commit just before ``--audio-extra-steps`` was added) is
+-exported next to the tests as the package ``minimax_h3_mlx_base``, so K=0 is compared against the engine
++exported next to the tests as the package ``minimax_h3_mlx_base_<commit>``, so K=0 is compared against the engine
+ without the feature. Those tests skip when that commit is not in the checkout (a shallow clone or a
+ source export).
+ """
+ 
+ from __future__ import annotations
+ 
++import importlib
+ import subprocess
+ import sys
+ import tarfile
+@@ -22,7 +23,7 @@ import pytest
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ 
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ # "DiT with a Turbo LoRA: fused LoRA-aware kernels, W8A8 prefetch, bounded buffer cache (all off)", the parent
+ # of the commit that added --audio-extra-steps.
+@@ -40,11 +41,14 @@ def base(tmp_path_factory):
+         pytest.skip(f"baseline commit {BASE_COMMIT[:7]} is not in this checkout (shallow clone or source export)")
+     with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+         tar.extractall(out, filter="data")
+-    (out / "minimax_h3_mlx").rename(out / "minimax_h3_mlx_base")
++    # a package name per baseline commit: test_audio_jobs exports another baseline, and one shared name would make
++    # whichever module runs second import the first one's code from sys.modules
++    name = f"minimax_h3_mlx_base_{BASE_COMMIT[:7]}"
++    (out / "minimax_h3_mlx").rename(out / name)
+     sys.path.insert(0, str(out))
+-    import minimax_h3_mlx_base.pipeline as base_pipeline  # noqa: E402
+-    import minimax_h3_mlx_base.dit as base_dit  # noqa: E402
+-    import minimax_h3_mlx_base.packing as base_packing  # noqa: E402
++    base_pipeline = importlib.import_module(f"{name}.pipeline")
++    base_dit = importlib.import_module(f"{name}.dit")
++    base_packing = importlib.import_module(f"{name}.packing")
+ 
+     return SimpleNamespace(pipeline=base_pipeline, dit=base_dit, packing=base_packing)
+ 
+diff --git a/tests/test_audio_jobs.py b/tests/test_audio_jobs.py
+index b0ef4d9..dd8e90c 100644
+--- a/tests/test_audio_jobs.py
++++ b/tests/test_audio_jobs.py
+@@ -1,7 +1,7 @@
+ """CPU tests for sound-only output, audio-only references and the locked recording (--drive-audio).
+ 
+ No weights: a tiny real DiT, recording mocks for the encoders and VAEs. The stock path is compared
+-against the baseline engine (``BASE_COMMIT``, exported next to the tests as ``minimax_h3_mlx_base``).
++against the baseline engine (``BASE_COMMIT``, exported next to the tests as ``minimax_h3_mlx_base_<commit>``).
+ 
+     PYTHONPATH=<pytest> ./.venv/bin/python -m pytest -q tests/test_audio_jobs.py
+ """
+@@ -9,6 +9,7 @@ against the baseline engine (``BASE_COMMIT``, exported next to the tests as ``mi
+ from __future__ import annotations
+ 
+ import io
++import importlib
+ import subprocess
+ import sys
+ import tarfile
+@@ -21,7 +22,7 @@ import pytest
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ BASE_COMMIT = "96d3a81"
+ 
+@@ -40,9 +41,11 @@ def base(tmp_path_factory):
+         pytest.skip(f"baseline commit {BASE_COMMIT} is not in this checkout (shallow clone or source export)")
+     with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+         tar.extractall(out, filter="data")
+-    (out / "minimax_h3_mlx").rename(out / "minimax_h3_mlx_base")
++    # a package name per baseline commit (test_audio_extra exports another baseline; see there)
++    name = f"minimax_h3_mlx_base_{BASE_COMMIT[:7]}"
++    (out / "minimax_h3_mlx").rename(out / name)
+     sys.path.insert(0, str(out))
+-    import minimax_h3_mlx_base.pipeline as base_pipeline  # noqa: E402
++    base_pipeline = importlib.import_module(f"{name}.pipeline")
+ 
+     return SimpleNamespace(pipeline=base_pipeline)
+ 
+diff --git a/tests/test_dit_resident.py b/tests/test_dit_resident.py
+index 609f469..177b9a2 100644
+--- a/tests/test_dit_resident.py
++++ b/tests/test_dit_resident.py
+@@ -13,7 +13,7 @@ import mlx.core as mx
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ sys.path.insert(0, str(ROOT / "tests"))
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ from minimax_h3_mlx import streaming  # noqa: E402
+ from minimax_h3_mlx.adaln import ModulationCache  # noqa: E402
+diff --git a/tests/test_dit_smoke.py b/tests/test_dit_smoke.py
+index 237ff61..94b8b9a 100644
+--- a/tests/test_dit_smoke.py
++++ b/tests/test_dit_smoke.py
+@@ -11,6 +11,10 @@ import mlx.nn as nn
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ 
++# These checks hold equivalent code paths to 1e-6 (or exact). On the CPU they agree; on the GPU, Metal kernels
++# round in a different order (1e-4 to 1.6e-3 apart on an Apple M6), so the module runs on the CPU (tests/conftest.py).
++MLX_DEFAULT_DEVICE = "cpu"
++
+ from minimax_h3_mlx.adaln import ModulationCache, drop_adaln_weights, schedule_timesteps
+ from minimax_h3_mlx.block_cache import BlockCacheConfig, BlockResidualCache
+ from minimax_h3_mlx.config import MODALITY_NUM, TAG_AUDIO, TAG_TEXT, TAG_VIDEO, DiTConfig
+@@ -2517,6 +2521,7 @@ def _flatten(tree, prefix=""):
+ 
+ 
+ if __name__ == "__main__":
++    mx.set_default_device(mx.cpu)
+     test_archived_hotpath_candidates_are_decollected_and_not_manually_invoked()
+     test_schedule_timesteps()
+     test_ffn_fc2_tiled_dense_dequant_candidate_exact_for_quantized_tiny_fc2()
+diff --git a/tests/test_draft_refine.py b/tests/test_draft_refine.py
+index 87e02f4..2881730 100644
+--- a/tests/test_draft_refine.py
++++ b/tests/test_draft_refine.py
+@@ -19,7 +19,7 @@ import mlx.core as mx
+ import mlx.nn as nn
+ import numpy as np
+ 
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ from minimax_h3_mlx.config import TAG_TEXT, DiTConfig, PipelineConfig
+ from minimax_h3_mlx.dit import MiniMaxH3DiT
+@@ -356,6 +356,7 @@ def test_cli_flags_default_off_and_reach_the_pipeline_arguments():
+ 
+ 
+ if __name__ == "__main__":
++    mx.set_default_device(mx.cpu)
+     for name, fn in list(globals().items()):
+         if name.startswith("test_") and callable(fn):
+             fn()
+diff --git a/tests/test_macsol_metal.py b/tests/test_macsol_metal.py
+index 2fedd59..6f40e52 100644
+--- a/tests/test_macsol_metal.py
++++ b/tests/test_macsol_metal.py
+@@ -11,6 +11,11 @@ import numpy as np
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ 
++# The Metal kernels are compared with a dense reference computed on the default device; the tolerances are set
++# for a CPU reference, and a GPU reference rounds differently (2e-4 to 6e-4 apart on an Apple M6), so the module's
++# default device is the CPU (tests/conftest.py).
++MLX_DEFAULT_DEVICE = "cpu"
++
+ from minimax_h3_mlx.macsol_metal import (  # noqa: E402
+     MACSOL_METAL_STATUS,
+     MACSOL_METAL_V2_STATUS,
+@@ -267,4 +272,5 @@ def main() -> int:
+ 
+ 
+ if __name__ == "__main__":
++    mx.set_default_device(mx.cpu)
+     raise SystemExit(main())
+diff --git a/tests/test_macsol_reference.py b/tests/test_macsol_reference.py
+index bdd3320..4a71f6f 100644
+--- a/tests/test_macsol_reference.py
++++ b/tests/test_macsol_reference.py
+@@ -11,6 +11,10 @@ import numpy as np
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ 
++# The reference is compared with dense attention to tight tolerances that hold on the CPU; on the GPU, Metal rounds
++# differently (about 4e-4 apart on an Apple M6), so the module runs on the CPU (tests/conftest.py).
++MLX_DEFAULT_DEVICE = "cpu"
++
+ from minimax_h3_mlx.macsol_reference import (  # noqa: E402
+     H3PackedLengths,
+     MacSolReferenceConfig,
+@@ -160,4 +164,5 @@ def main() -> int:
+ 
+ 
+ if __name__ == "__main__":
++    mx.set_default_device(mx.cpu)
+     raise SystemExit(main())
+diff --git a/tests/test_stream_quant.py b/tests/test_stream_quant.py
+index f26d8b5..be2bc2e 100644
+--- a/tests/test_stream_quant.py
++++ b/tests/test_stream_quant.py
+@@ -16,7 +16,7 @@ from mlx.utils import tree_flatten, tree_map
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ sys.path.insert(0, str(ROOT / "tests"))
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ from minimax_h3_mlx.adaln import ModulationCache  # noqa: E402
+ from minimax_h3_mlx.dit import MiniMaxH3DiT  # noqa: E402
+diff --git a/tests/test_video_vae_decode_overlap.py b/tests/test_video_vae_decode_overlap.py
+index 584b5b2..8fe4b4b 100644
+--- a/tests/test_video_vae_decode_overlap.py
++++ b/tests/test_video_vae_decode_overlap.py
+@@ -6,7 +6,7 @@ from pathlib import Path
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+ import mlx.core as mx
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ from minimax_h3_mlx.video_vae import VideoVAE, VideoVAEConfig
+ from minimax_h3_mlx.generate_cli import parse_args, main
+ from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
+@@ -118,6 +118,7 @@ def test_pipeline_decode_forward():
+ 
+ 
+ if __name__=="__main__":
++    mx.set_default_device(mx.cpu)
+     test_tile_counts_and_invalid_before_work()
+     test_real_cpu_decode_and_encoder_isolation()
+     test_cli_and_main_forward()
+diff --git a/tests/test_video_vae_rope_cache.py b/tests/test_video_vae_rope_cache.py
+index 73f6004..fda3361 100644
+--- a/tests/test_video_vae_rope_cache.py
++++ b/tests/test_video_vae_rope_cache.py
+@@ -4,7 +4,7 @@ from pathlib import Path
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+ import mlx.core as mx
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ from minimax_h3_mlx.video_vae import decoder_rope_cache, ViTRotaryPosEmbed
+ from minimax_h3_mlx.generate_cli import parse_args
+ from test_video_vae_decode_cache import model
+@@ -85,6 +85,7 @@ def test_pipeline_wraps_only_opted_in_decode():
+ 
+ 
+ if __name__ == "__main__":
++    mx.set_default_device(mx.cpu)
+     test_tiled_chunked_decode_matches_and_reuses()
+     test_cli_default_and_flag()
+     test_pipeline_wraps_only_opted_in_decode()
+diff --git a/tests/test_video_vae_tight_tiles.py b/tests/test_video_vae_tight_tiles.py
+index cc12aed..7286494 100644
+--- a/tests/test_video_vae_tight_tiles.py
++++ b/tests/test_video_vae_tight_tiles.py
+@@ -8,7 +8,7 @@ from unittest.mock import patch
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+ import mlx.core as mx
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ from minimax_h3_mlx.video_vae import VideoVAEConfig, ViTDecoder3d
+ from minimax_h3_mlx.generate_cli import main, parse_args
+ from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
+@@ -94,4 +94,5 @@ class TightTileTests(unittest.TestCase):
+         self.assertEqual(p.video_vae.last,{"decode_overlap":32,"tight_tiles":True})
+ 
+ if __name__=="__main__":
++    mx.set_default_device(mx.cpu)
+     unittest.main()
+diff --git a/tests/test_worker.py b/tests/test_worker.py
+index 0c4f067..8adab06 100644
+--- a/tests/test_worker.py
++++ b/tests/test_worker.py
+@@ -20,7 +20,7 @@ import pytest
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+-mx.set_default_device(mx.cpu)
++MLX_DEFAULT_DEVICE = "cpu"  # the CPU while this module's tests run (tests/conftest.py); a module-level switch would leak into later modules
+ 
+ from minimax_h3_mlx import pipeline as pipeline_module  # noqa: E402
+ from minimax_h3_mlx import worker as worker_module  # noqa: E402
