@@ -375,6 +375,9 @@ class Run(unittest.TestCase):
         for v in res.values():
             self.assertEqual(v["status"], "skipped")
             self.assertTrue(v["reason"])
+        # a kind this Mac cannot make is marked for services (counted apart from failures); a bad input is not
+        self.assertTrue(res["line01"].get("unsupported"))
+        self.assertNotIn("unsupported", res["shot02"])
 
     def test_two_videos_need_confirmation(self):
         path = self.manifest([text_job(id="a"), text_job(id="b")])
@@ -394,6 +397,45 @@ class Run(unittest.TestCase):
         path = self.manifest([text_job(id="bad id")])
         with self.assertRaises(SystemExit):
             h3mac.run(self.args(path))
+
+
+class Caps(unittest.TestCase):
+    def tearDown(self):
+        for t in h3mac.CAP_TYPES:
+            h3mac.__dict__.pop(f"{t}_ready", None)
+
+    def test_types_without_a_ready_probe_are_not_offered(self):
+        c = h3mac.capabilities()
+        self.assertEqual(set(c["types"]), {"video", "image", "tts", "drive_audio"})
+        self.assertEqual(c["engine_pin"], h3mac.ENGINE_COMMIT)
+        for t in h3mac.CAP_TYPES:
+            self.assertFalse(c["types"][t]["ok"])
+            self.assertTrue(c["types"][t]["reason"])
+
+    def test_a_ready_probe_offers_its_type_only_with_the_pinned_engine(self):
+        h3mac.image_ready = lambda: (True, None)
+        h3mac.tts_ready = lambda: (False, "no weights")
+        h3mac.drive_audio_ready = lambda: 1 / 0
+        real = h3mac.engine_ready
+        try:
+            h3mac.engine_ready = lambda: (True, None)
+            c = h3mac.capabilities()["types"]
+            self.assertEqual(c["image"], {"ok": True})
+            self.assertEqual(c["tts"], {"ok": False, "reason": "no weights"})
+            self.assertFalse(c["drive_audio"]["ok"])               # a broken probe hides only its own type
+            self.assertIn("ZeroDivisionError", c["drive_audio"]["reason"])
+            h3mac.engine_ready = lambda: (False, "engine mismatch")
+            c = h3mac.capabilities()["types"]
+            self.assertEqual(c["image"], {"ok": False, "reason": "engine mismatch"})
+            self.assertFalse(c["video"]["ok"])
+        finally:
+            h3mac.engine_ready = real
+
+    def test_caps_prints_json_through_the_cli(self):
+        out = subprocess.run([sys.executable, "-I", str(ROOT / "h3-multimodal-colab" / "scripts" / "h3mac.py"), "caps"],
+                             capture_output=True, text=True, env=dict(os.environ, H3MAC_HOME=TMP_HOME), timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("types", json.loads(out.stdout))
 
 
 class Pins(unittest.TestCase):

@@ -9,6 +9,7 @@ without Xcode's command line tools has no working python3 or git).
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
   sh h3mac.sh setup                         install / download what is missing (idempotent, ~185 GB once)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
+  sh h3mac.sh caps                          what this install generates (JSON, file checks only)
 
 What runs here: video jobs with mode "ref" (Ref2VA: pictures, videos and audio clips as references, @圖片N /
 @影片N / @音訊N), "extend" (continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last
@@ -1119,6 +1120,8 @@ def run(args):
                 plans[jid] = plan
             if "skip" in plan:
                 res[jid] = {"type": j["type"], "status": "skipped", "reason": plan["skip"]}
+                if plan.get("unsupported") or plan["skip"] in {SKIP.get(t) for t in CAP_TYPES}:
+                    res[jid]["unsupported"] = True  # this Mac cannot make this kind: not a failure of the job
                 say(f"⏭️ {jid}：{plan['skip']}")
                 save()
                 continue
@@ -1152,10 +1155,49 @@ def run(args):
         f"檔案在 {out_dir}")
 
 
+# ---------------------------------------------------------------- capabilities
+# What this install generates, for a job service in front of h3mac and for agents: `h3mac.sh caps`.
+# A type beyond video is offered only when its <type>_ready() exists and says so; each returns (ok, reason) from
+# file checks alone (no MLX import), so this answers in well under a second. A skip of such a type carries
+# "unsupported": true in results.json, which a service counts apart from failures.
+CAP_TYPES = ("image", "tts", "drive_audio")
+
+
+def engine_ready():
+    """(ok, reason): the pinned engine is installed and every file matches its manifest."""
+    have = installed_version(ENGINE)
+    if not PY.is_file() or have != ENGINE_COMMIT:
+        return False, f"引擎不是這個 skill 要的 {ENGINE_COMMIT[:12]}（VERSION {str(have)[:12]}）：跑 setup"
+    bad = tree_mismatches(ENGINE, read_manifest(ENGINE_MANIFEST))
+    if bad:
+        return False, f"引擎有 {len(bad)} 個檔案 sha256 不符（{', '.join(bad[:3])}）：跑 setup"
+    return True, None
+
+
+def capabilities():
+    eng_ok, eng_why = engine_ready()
+    refs = eng_ok and ref_ready()
+    types = {"video": {"ok": eng_ok, "modes": {"text": eng_ok, "frames": eng_ok, "ref": refs, "extend": refs}}}
+    if not eng_ok:
+        types["video"]["reason"] = eng_why
+    for t in CAP_TYPES:
+        ready = globals().get(f"{t}_ready")
+        try:
+            ok, why = ready() if ready else (False, SKIP[t])
+        except Exception as e:  # one broken probe must not hide the other types
+            ok, why = False, f"{t}_ready: {type(e).__name__}: {e}"
+        types[t] = {"ok": bool(ok and eng_ok)}
+        if not types[t]["ok"]:
+            types[t]["reason"] = (why or SKIP.get(t, "")) if eng_ok else eng_why
+    return {"skill": installed_version(SKILL), "engine": installed_version(ENGINE), "engine_pin": ENGINE_COMMIT,
+            "fast_path": fast_path_ready(), "types": types}
+
+
 def main():
     ap = argparse.ArgumentParser(description="H3 Mac mode (MLX on Apple Silicon)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
+    sub.add_parser("caps")
     sub.add_parser("setup")
     r = sub.add_parser("run")
     r.add_argument("manifest")
@@ -1165,6 +1207,9 @@ def main():
     args = ap.parse_args()
     if args.cmd == "check":
         sys.exit(0 if check() else 1)
+    if args.cmd == "caps":
+        print(json.dumps(capabilities(), ensure_ascii=False, indent=1))
+        return
     try:
         {"setup": setup, "run": run}[args.cmd](args)
     except KeyboardInterrupt as e:  # Ctrl-C, SIGTERM, SIGHUP: the engine is already stopped, results.json written
