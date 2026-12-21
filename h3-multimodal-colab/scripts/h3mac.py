@@ -13,9 +13,10 @@ without Xcode's command line tools has no working python3 or git).
 
 What runs here: video jobs with mode "ref" (Ref2VA: pictures, videos and audio clips as references, @圖片N /
 @影片N / @音訊N), "extend" (continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last
-keyframe: I2VA / FL2VA / L2VA).
-Image, tts and drive_audio jobs are not generated and get status "skipped" with the reason in
-out/results.json. Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
+keyframe: I2VA / FL2VA / L2VA); video jobs with drive_audio (the recording locked into the clip, the picture made to
+match it); tts jobs (a voice line from H3 on a 32x32 canvas, only the sound decoded, up to 3 voices).
+Image jobs are not generated and get status "skipped" with the reason in out/results.json. Nothing is silently
+changed: anything the engine cannot honour is a skip or a warning.
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
 import argparse
@@ -158,16 +159,59 @@ EXTEND_TAIL_S = float(G.EXTEND["tail_seconds"])
 EXTEND_FRAMES = int(G.EXTEND["context_length"])
 EXTEND_AUDIO_FRAMES = int(G.EXTEND["audio_context_length"])
 
+# ---------------------------------------------------------------- tts and drive_audio
+# tts: the Colab graph (h3_tts32_api.json) on the MLX engine: H3 on a 32x32 canvas with the reference-mode weights
+# (Ref2VA DiT + Ref2V turbo), up to 3 voices as <Audio 1..3> (--ref-audio alone), only the sound decoded
+# (--audio-only). The prompt, the Traditional -> Simplified dialogue and the seconds come from h3graph (tts_prompt,
+# tts_seconds); the cut after the sacrificial lead-in is h3graph.lead_cut with this stack's own timing: its 「嗯」 is
+# 0.12-0.3 s, may start 0.13 s in, and the line resumes 1.2-2.45 s in. Measured over 38 clips (M6, 4 lines and 2
+# voice prompts, seeds 1-4, BF16 / 4-bit / FL2VA weights): Colab's thresholds (0.2 s lead from 0.15 s, resume by 2.0 s)
+# find 10, these 38; every cut lands in the pause (whisper reads the full line after it, without the 嗯). The 嗯 lasts
+# 0.14-0.35 s; lines made without a lead (lead_in false, 3 clips) start with a 0.64-0.77 s phrase, so a first sound
+# over 0.5 s is taken as an eaten lead: no cut (without max_lead those would have lost their first phrase).
+TTS_SIZE = (32, 32)
+TTS_STEPS = 5                      # 4 NFE: what the Ref2V turbo LoRA is made for
+TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lead": 0.5}
+# Voice lines run a 4-bit build of the Ref2VA DiT, made here by setup from the BF16 one (the engine's
+# scripts/build_stream_quant.py: attention / FFN at 4 bits, group 64, AdaLN at 8; every file checked against
+# mac/ref2va-4bit.sha256): 32x32 forwards are short, so reading the BF16 weights (35 GB per forward) was the whole
+# cost. Measured on the M6 24 GB, 5 s line, warm: BF16 49 s, 4-bit 20 s, 4-bit with its blocks kept between the four
+# forwards (--dit-resident-gb, 12 GB, no swap) 18 s; same CER (0) and DNSMOS SIG (3.4 vs 3.5), speaker similarity
+# 0.91 to the BF16 line of the same seed. Only voice lines use it; without it they run the BF16 DiT.
+TTS_Q4 = MODELS / "MiniMax-H3-Ref2VA-MLX-4bit"
+TTS_Q4_MANIFEST = MAC / "ref2va-4bit.sha256"
+TTS_Q4_RESIDENT_GB = 12
+# drive_audio: engine switches whose output is bit-identical (fused LoRA/AdaLN kernels, buffer recycling, faster text
+# encoder stream, a decoder-only video VAE); the two caches are added with their paths
+DRIVE_SAME_OUTPUT = ["--text-encoder-fast-stream", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
+                     "--adaln-affine-metal", "--dit-cache-mb", "6144", "--video-vae-cache-mb", "256",
+                     "--video-vae-decoder-only"]
+# ... and the fast path's video VAE decode: int8 fused decoder projections, fused Q/K norm, rotary cache, tighter tiles
+# (not bit-identical: PSNR 44.5 dB / SSIM 0.988 against the exact decode, same lip sync by SyncNet)
+DRIVE_FAST_VAE = ["--video-vae-fast-qk-norm", "--video-vae-rope-cache", "--video-vae-decode-overlap", "32",
+                  "--video-vae-tight-tiles", "--video-vae-w8a8", "fused"]
+# drive_audio on a Mac with the memory for it: all 50 BF16 blocks (38.5 GB) stay loaded after the first forward instead of
+# being read again for every step (same output, md5 equal). M5 Ultra 256 GB, 480x864: 150 -> 80 s, 63 s with the fast
+# VAE decode, peak 48 GB; the largest case at that size (15 s with a picture, 45,268 rows) 330 s, peak 57.1 GB, no swap.
+# Only measured up to 480P: larger canvases stay streamed
+DRIVE_RESIDENT = {"min_total_gb": 128, "resident_gb": 40, "memory_limit_gb": 64, "max_pixels": 480 * 864}
+TTS_EST_S = {True: 15.5, False: 40.0}  # 4-bit / BF16, M6 24 GB, 5 s line, warm (measured 15.45 / 39.6 s)
+OPENCC = "opencc"                  # imported by the engine's own Python (engine dependency opencc-python-reimplemented)
+# drive_audio: the recording is locked into the clip's audio (--drive-audio: clean, never denoised) and also given as
+# the first audio reference, so the prompt's <Audio 1> / @音訊1 is the recording (as the Colab route does). The mp4's
+# sound is the recording itself. Reference-mode weights; frames mode, extend and other audio inputs are refused by
+# h3graph.plan_video, exactly as on Colab.
+
 OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電腦做這種工作。"
 SKIP = {
     "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）：跑 `sh h3mac.sh setup` 會下載。"
            "這一段沒有生成（純文字與頭尾格不受影響）。",
     "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
              "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
-    "tts": "Mac 版不做配音（type: tts）：skill 的 TTS 是 ComfyUI 的 32×32 Ref2VA 只解聲音工作流（加 pika LoRA），"
-           "Mac 版沒有那條流程（小畫布純文字影片會附聲音，但當配音沒有驗證過）。這一段沒有生成。" + OTHER_ROUTE,
-    "drive_audio": "Mac 版不能鎖音（drive_audio）：那是 ComfyUI 的 T8 lock_source 節點，MLX 引擎沒有聲音條件輸入。"
-                   "這一段沒有生成。" + OTHER_ROUTE,
+    "tts": "這台 Mac 還沒有配音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
+           "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
+    "drive_audio": "這台 Mac 還沒有鎖音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
+                   "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
 }
 
 
@@ -510,6 +554,125 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
     return g, None
 
 
+def tw2s_batch(texts):
+    """OpenCC Traditional(Taiwan) -> Simplified for several lines in one engine-Python call, or None (no OpenCC)."""
+    if not texts:
+        return []
+    code = ("import json, sys, opencc; c = opencc.OpenCC('tw2s'); "
+            "print(json.dumps([c.convert(t) for t in json.load(sys.stdin)], ensure_ascii=False))")
+    try:
+        r = subprocess.run([str(PY), "-I", "-c", code], input=json.dumps(texts, ensure_ascii=False),
+                           capture_output=True, text=True, timeout=60)
+        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        out = None
+    return out if isinstance(out, list) and len(out) == len(texts) else None
+
+
+def tts_prompt(text, lead):
+    """h3graph.tts_prompt with the dialogue converted in one batch. Returns (prompt, chars, converted?)."""
+    seen = []
+    G.tts_prompt(text, lead=lead, convert=lambda t: seen.append(t) or t)   # which lines would be converted
+    done = tw2s_batch(seen)
+    if seen and done is None:
+        prompt, chars = G.tts_prompt(text, lead=lead, convert=None)
+        return prompt, chars, False
+    table = dict(zip(seen, done or []))
+    prompt, chars = G.tts_prompt(text, lead=lead, convert=lambda t: table.get(t, t))
+    return prompt, chars, bool(seen)
+
+
+def tts_q4_ready():
+    """The 4-bit voice-line DiT is complete (every file its manifest names; hashes are checked by setup)."""
+    return TTS_Q4_MANIFEST.is_file() and all((TTS_Q4 / rel).is_file() for rel in read_manifest(TTS_Q4_MANIFEST))
+
+
+def plan_tts(job, base, profile, rng=None, batch_ids=()):
+    """A voice line on the 32x32 canvas: sound only, up to 3 voice references (files, or @id of an earlier tts /
+    video job's output)."""
+    if not ref_ready():
+        return {"skip": SKIP["tts"]}
+    base = Path(base or ".")
+    voices, deferred = [], False
+    for ref in (job.get("voices") or [])[:3]:
+        path, produced = batch_file(ref, base, batch_ids)
+        if path is None:
+            if produced:
+                deferred = True
+                continue
+            return {"skip": f"voices：{ref} 找不到"}
+        kind = media_kind(path)
+        if kind not in ("audio", "video") or (kind == "video" and not probe(path)[2]):
+            return {"skip": f"voices 只能放聲音檔（或有聲音的影片）：{path.name}"}
+        voices.append(str(path))
+    lead = job.get("lead_in", True)
+    prompt, chars, converted = tts_prompt(job["prompt"], lead)
+    seconds = G.tts_seconds(chars, job.get("seconds"), lead)
+    width, height = TTS_SIZE
+    plan = {"kind": "tts", "width": width, "height": height, "seconds": seconds, "frames": frames_for(seconds),
+            "seed": G.pick_seed(job.get("seed"), rng), "steps": TTS_STEPS, "profile": dict(PROFILES[profile]),
+            "prompt": prompt, "warnings": [], "mode": "tts", "task": "Ref2VA" if (voices or deferred) else "T2VA",
+            "voices": voices, "lead_in": bool(lead), "tw2s": converted, "images": [], "q4": tts_q4_ready()}
+    plan["estimate_s"] = TTS_EST_S[plan["q4"]]
+    if deferred:
+        plan["deferred"] = True
+    if chars and not converted and any(m.group(1).strip().lower() in G.CHINESE_TAGS for m in G.D_RE.finditer(job["prompt"])):
+        plan["warnings"].append("沒有 OpenCC：台詞照原文送出（繁體比較容易讀錯字）")
+    if job.get("model_set") or job.get("intensity", "off") != "off":
+        plan["warnings"].append("model_set／intensity 對配音沒有作用")
+    return plan
+
+
+def plan_drive(job, base, profile, rng=None, batch_ids=()):
+    """A video locked to a recording (drive_audio): h3graph.plan_video with drive=, so the refusals, the clip length
+    (the recording's, at most 15 s) and <Audio 1> = the recording are the Colab route's. Returns (plan_video's plan,
+    the recording's path) or (None, skip reason); a deferred plan when a file comes from an earlier job of this batch."""
+    base = Path(base or ".")
+    work = base / ".h3mac" / "refs"
+    work.mkdir(parents=True, exist_ok=True)
+    path, produced = batch_file(job["drive_audio"], base, batch_ids)
+    deferred = path is None and produced
+    if path is None and not produced:
+        return None, f"drive_audio：{job['drive_audio']} 找不到"
+    items = []
+    for n, ref in enumerate(job.get("inputs") or []):
+        p, made = batch_file(ref, base)
+        if p is None:
+            if made:
+                deferred = True
+                continue
+            return None, f"inputs：{ref} 找不到"
+        try:
+            items.append(ref_item(p, work, f"{job['id']}_in{n}"))
+        except ValueError as e:
+            return None, str(e)
+    if deferred:
+        return {"deferred": True}, None
+    try:
+        drive = ref_item(path, work, f"{job['id']}_drive")
+    except ValueError as e:
+        return None, str(e)
+    job = dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"])
+    try:
+        g = G.plan_video(job, inputs=items if job.get("mode", "ref") == "ref" else (), rng=rng, drive=drive)
+    except ValueError as e:
+        return None, str(e)
+    chosen = g["chosen"]
+    sound = sum(1 for v in chosen["video"] if v.get("has_audio"))
+    if sound:
+        # the engine packs a reference video's own sound as an <Audio j> before the audio clips: the recording's label
+        # (every <Audio N> here is the recording, plan_video refuses other audio) moves up by that many
+        g["final_prompt"] = re.sub(r"<Audio (\d+)>", lambda m: f"<Audio {int(m.group(1)) + sound}>", g["final_prompt"])
+    for v in chosen["video"]:
+        if not v.get("width") or not v.get("seconds"):
+            return None, f"讀不到參考影片 {v['name']} 的畫面"
+    g["images"] = [i["path"] for i in chosen["image"]]
+    g["videos"] = [(i["path"], i["width"], i["height"], i["seconds"], i.get("has_audio", False)) for i in chosen["video"]]
+    g["drive_path"] = str(path)
+    g["drive_seconds"] = drive.get("seconds")
+    return g, None
+
+
 def ref_ready():
     """The Ref2VA DiT (every shard its index names) and the converted Turbo LoRA are on disk."""
     index = REF_TRANSFORMER / "model.safetensors.index.json"
@@ -523,10 +686,12 @@ def ref_ready():
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
     t, mode = job.get("type"), job.get("mode", "ref")
+    if t == "tts":
+        return plan_tts(job, base, profile, rng, batch_ids)
     if t != "video":
         return {"skip": SKIP[t]}
     if job.get("drive_audio"):
-        return {"skip": SKIP["drive_audio"]}
+        return plan_drive_job(job, profile, rng, base, batch_ids)
     if mode not in ("text", "frames", "first_last", "ref"):
         return {"skip": f"未知的 mode：{mode}"}
     p = dict(PROFILES[profile])
@@ -611,6 +776,46 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     return plan
 
 
+def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
+    """plan_job for a video job with drive_audio."""
+    if job.get("mode", "ref") in ("frames", "first_last") or job.get("extend"):
+        try:  # plan_video words the refusal (and the way out) as the Colab route does
+            G.plan_video(dict(job, seconds=job.get("seconds", 5)), drive={"kind": "audio", "name": "x", "seconds": 5},
+                         extend={"width": 1, "height": 1} if job.get("extend") else None)
+        except ValueError as e:
+            return {"skip": str(e)}
+    if not ref_ready():
+        return {"skip": SKIP["drive_audio"]}
+    g, why = plan_drive(job, base, profile, rng, batch_ids)
+    if why:
+        return {"skip": why}
+    p = dict(PROFILES[profile])
+    if g.get("deferred"):
+        seconds = float(job.get("seconds", 10))
+        width, height = canvas(job, profile)
+        return {"deferred": True, "width": width, "height": height, "seconds": seconds, "frames": frames_for(seconds),
+                "steps": p["steps"], "profile": p, "estimate_s": REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"]),
+                "warnings": [], "mode": job.get("mode", "ref"), "task": "Ref2VA"}
+    width, height, seconds = g["width"], g["height"], float(g["seconds"])
+    if width * height > MAX_PIXELS:
+        return {"skip": f"{width}×{height} 超過 H3 的畫布上限（768×1344 像素），引擎不收。改用 720P 以下。"}
+    frames = frames_for(seconds)
+    warnings = []
+    if g.get("unused_inputs"):
+        warnings.append("inputs 裡沒有用 @ 點名的素材沒有用到：" + "、".join(g["unused_inputs"]))
+    if job.get("intensity", "off") != "off":
+        warnings.append(f"intensity={job['intensity']}：動作 LoRA 只有 ComfyUI 版有，這一段照 off 生成")
+    if g["drive_seconds"] and g["drive_seconds"] > seconds + 0.05:
+        warnings.append(f"錄音 {g['drive_seconds']:.2f} 秒，這一段只用前 {seconds:g} 秒（最長 {G.DRIVE_MAX_SECONDS:g} 秒）")
+    if not re.search(r"<Audio \d+>", g["final_prompt"]):
+        warnings.append("提示詞沒有提到 @音訊1（錄音）：嘴型照樣跟錄音走，但寫出誰在說／唱，畫面會比較對")
+    est = REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
+    return {"kind": "drive", "width": width, "height": height, "seconds": seconds, "frames": frames, "seed": g["seed"],
+            "steps": p["steps"], "profile": p, "prompt": g["final_prompt"], "warnings": warnings,
+            "mode": g["mode"], "task": "Ref2VA", "images": [], "ref_images": g["images"], "ref_audios": [g["drive_path"]],
+            "ref_videos": [v[0] for v in g["videos"]], "extend_src": None, "drive": g["drive_path"], "estimate_s": est}
+
+
 def engine_cmd(plan, output, profile_json):
     """The engine command line. Every switch is explicit (the engine's own presets change defaults)."""
     p = plan["profile"]
@@ -651,6 +856,22 @@ def engine_cmd(plan, output, profile_json):
                 "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
                 "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144"]
         return cmd
+    if plan.get("kind") == "tts":
+        cmd[cmd.index("--transformer") + 1] = str(TTS_Q4 if plan.get("q4") else REF_TRANSFORMER)
+        if plan.get("q4"):
+            cmd += ["--dit-resident-gb", str(TTS_Q4_RESIDENT_GB)]
+        cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
+        cmd.remove("--require-muxed-mp4")
+        cmd[cmd.index("--video-vae-dtype"):cmd.index("--video-vae-dtype") + 2] = []
+        # no forward profiler: it synchronizes around every op, which at ~600 rows costs 1.7 s of a 18 s line (M6)
+        cmd[cmd.index("--forward-profile-json"):cmd.index("--forward-profile-json") + 2] = []
+        cmd += ["--audio-only", "--adaln-disk-cache", str(CACHE / "adaln"), "--text-encoder-fast-stream",
+                # same output (md5 of the WAV unchanged, with and without a voice, 4-bit and BF16), one call per op
+                # instead of one per head or per term
+                "--lora-fused-swiglu", "--lora-fused-residual", "--adaln-affine-metal", "--sdpa-serial-heads", "0"]
+        for path in plan["voices"]:
+            cmd += ["--ref-audio", str(Path(path).resolve())]
+        return cmd
     if plan.get("task") == "Ref2VA":
         cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
         cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
@@ -663,6 +884,16 @@ def engine_cmd(plan, output, profile_json):
             cmd += ["--ref-video-size", REF_VIDEO_SIZE]
         for path in plan["ref_audios"]:
             cmd += ["--ref-audio", str(Path(path).resolve())]
+        if plan.get("drive"):  # the same recording, locked into the clip's own audio
+            cmd += ["--drive-audio", str(Path(plan["drive"]).resolve())]
+            # same mp4 (md5) as without them: 511 -> 462 s on M6 24 GB at 480x864 (text only), 474 -> 417 s with a
+            # picture; then the fast path's video VAE decode (PSNR 44.5 dB against the exact decode): 397 s
+            cmd += DRIVE_SAME_OUTPUT + DRIVE_FAST_VAE + ["--adaln-disk-cache", str(CACHE / "adaln"),
+                                                         "--video-vae-param-cache", str(CACHE / "vae-param")]
+            if ((total_memory_gb() or 0) >= DRIVE_RESIDENT["min_total_gb"]  # keep the BF16 blocks after their first forward
+                    and plan["width"] * plan["height"] <= DRIVE_RESIDENT["max_pixels"]):
+                cmd[cmd.index("--memory-limit-gb") + 1] = f"{DRIVE_RESIDENT['memory_limit_gb']:g}"
+                cmd += ["--dit-resident-gb", f"{DRIVE_RESIDENT['resident_gb']:g}"]
         if plan.get("tail"):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
@@ -680,12 +911,14 @@ def engine_cmd(plan, output, profile_json):
 def spec_summary(m, plans, profile):
     vids = [(j, plans[j["id"]]) for j in m["jobs"] if j["type"] == "video"]
     run = [(j, p) for j, p in vids if "skip" not in p]
+    lines = [(j, plans[j["id"]]) for j in m["jobs"] if j["type"] == "tts" and "skip" not in plans[j["id"]]]
     skipped = [j["id"] for j in m["jobs"] if "skip" in plans[j["id"]]]
     secs = sum(p["seconds"] for _, p in run)
     sizes = sorted({f"{p['width']}x{p['height']}" for _, p in run})
-    est = sum(p["estimate_s"] for _, p in run) / 60
-    line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}），"
-            f"估計約 {est:.0f} 分鐘")
+    est = sum(p["estimate_s"] for _, p in run + lines) / 60
+    line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}）"
+            + (f"、配音 {len(lines)} 句（共 {sum(p['seconds'] for _, p in lines):g} 秒）" if lines else "")
+            + f"，估計約 {est:.0f} 分鐘")
     if skipped:
         line += f"；這台 Mac 不做、會標成 skipped：{', '.join(skipped)}"
     return line
@@ -785,8 +1018,15 @@ def check(args=None, quiet=False):
     if ok:
         out.append(f"✅ 模型齊全：{MODELS}")
     # optional: without them ref / extend jobs are skipped, text and frames still run
-    out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了" if ref_ready() else
-               "⚠️ 沒有參考生成的權重：ref／extend 工作會跳過（setup 會下載約 68 GB）")
+    out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了：ref／extend、配音（tts）、鎖音（drive_audio）可以做"
+               if ref_ready() else
+               "⚠️ 沒有參考生成的權重：ref／extend、配音、鎖音工作會跳過（setup 會下載約 68 GB）")
+    if ref_ready():
+        out.append("✅ 配音用的 4-bit Ref2VA 也轉好了" if tts_q4_ready() else
+                   "⚠️ 配音用的 4-bit Ref2VA 還沒轉：配音照做，用 BF16 的 DiT（約慢 2.5 倍）；跑 setup 會轉（不到一分鐘）")
+    probe_cc = subprocess.run([str(PY), "-I", "-c", "import opencc"], capture_output=True) if PY.is_file() else None
+    if probe_cc is not None and probe_cc.returncode != 0:
+        out.append("⚠️ 引擎的 Python 沒有 OpenCC：配音的中文台詞不會先轉簡體（跑 setup）")
     ff = ffmpeg_exe()
     enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if ff else ""
     if not ff or "libx264" not in enc or " aac " not in enc:
@@ -927,8 +1167,31 @@ def setup(args):
         sh([PY, ENGINE / "scripts" / "convert_comfy_lora_to_mlx.py", "--source", src,
             "--config", REF_TRANSFORMER / "config.json", "--output-dir", REF_TURBO,
             "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
+    say(f"⑥ 配音用的 4-bit Ref2VA → {TTS_Q4}")
+    build_tts_q4()
     say("✅ setup 完成")
     check()
+
+
+def build_tts_q4():
+    """The voice-line DiT: built from the BF16 Ref2VA DiT shard by shard (about 25 GB, under a minute), then every
+    file checked against mac/ref2va-4bit.sha256. On a mismatch it is removed and voice lines keep the BF16 DiT."""
+    manifest = read_manifest(TTS_Q4_MANIFEST)
+    if tts_q4_ready():
+        say("   已經有了")
+        return
+    if not ref_ready():
+        say("   先要有 Ref2VA DiT（上一步），這次跳過")
+        return
+    shutil.rmtree(TTS_Q4, ignore_errors=True)
+    sh([PY, ENGINE / "scripts" / "build_stream_quant.py", "--src", REF_TRANSFORMER, "--out", TTS_Q4,
+        "--bits", "4", "--group-size", "64", "--adaln-bits", "8"])
+    bad = tree_mismatches(TTS_Q4, manifest)
+    if bad:
+        shutil.rmtree(TTS_Q4, ignore_errors=True)
+        say(f"   ⚠️ 轉出來的檔案和 {TTS_Q4_MANIFEST.name} 對不上（{', '.join(bad[:3])}），已刪掉：配音照樣用 BF16 的 DiT（較慢）")
+    else:
+        say(f"   {len(manifest)} 個檔案 sha256 相符")
 
 
 # ---------------------------------------------------------------- run
@@ -989,7 +1252,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     """One engine process under /usr/bin/time -l; progress every 10 s; the mp4 is decode-checked.
     The engine inherits the batch lock, so the lock is held as long as any engine runs."""
     jid = j["id"]
-    log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}.mp4"
+    tts = plan.get("kind") == "tts"
+    log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}{'.wav' if tts else '.mp4'}"
     src = plan.get("extend_src")
     if src:  # the source's last seconds at this clip's size: the engine pins their last frames and sound
         plan["tail"] = str(work / f"{jid}_tail.mp4")
@@ -1003,9 +1267,12 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                                 pass_fds=(lock_fd,) if lock_fd is not None else (), start_new_session=True,
                                 env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
         try:
-            while proc.poll() is None:
-                time.sleep(10)
-                say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
+            while True:  # wait, not sleep: the next job starts when this one ends, not at the next 10 s tick
+                try:
+                    proc.wait(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
         except BaseException:
             for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
                 try:
@@ -1015,6 +1282,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                 except (ProcessLookupError, subprocess.TimeoutExpired):
                     continue
             raise
+    if tts:
+        return tts_result(j, plan, proc, log, tmp, out_dir, t0)
     res = {"type": "video", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
@@ -1035,6 +1304,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     if plan["task"] == "Ref2VA":
         res.update(references={"pictures": len(plan["ref_images"]), "audio": len(plan["ref_audios"])},
                    ref_image_size=REF_IMAGE_SIZE)
+    if plan.get("drive"):  # the mp4's sound is the recording itself, cut or padded to the clip
+        res.update(drive_audio=Path(plan["drive"]).name, audio_source="recording")
     if src:  # extension: the new part (pinned head already cut by the engine) joined onto the conformed source
         part = out_dir / f"{jid}_part.mp4"
         shutil.copy(tmp, part)
@@ -1070,6 +1341,42 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     return res
 
 
+def tts_result(j, plan, proc, log, wav, out_dir, t0):
+    """results.json entry of a tts job: the engine's WAV, cut after the lead-in like the Colab route."""
+    res = {"type": "tts", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
+           "final_prompt": plan["prompt"][:4000], "seconds": plan["seconds"], "frames": plan["frames"],
+           "steps": plan["steps"], "nfe": plan["steps"] - 1, "voices": len(plan["voices"]), "tw2s": plan["tw2s"],
+           "peak_memory_gb": peak_memory_gb(log), "canvas": "32x32 (sound only)",
+           "weights": REF_WEIGHTS.replace("BF16 streamed", "4-bit built here") if plan.get("q4") else REF_WEIGHTS,
+           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
+    if proc.returncode != 0 or not wav.is_file():
+        tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
+        return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
+    warn = list(plan["warnings"])
+    dst = out_dir / f"{j['id']}.wav"
+    cut = G.lead_cut(G.level_curve(wav), **TTS_LEAD_CUT) if plan["lead_in"] else None
+    if cut is not None:
+        r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-ss", f"{cut:.2f}", "-i", str(wav), str(dst)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return dict(res, status="error", error=f"切掉開頭失敗：{r.stderr[-400:]}")
+        res["lead_cut"] = round(cut, 2)
+    else:
+        shutil.copy(wav, dst)
+        if plan["lead_in"]:
+            warn.append("lead-in not found: listen to the first second (head eaten or filler)")
+    info, err = media_check(dst)
+    res.update(info)
+    if err:
+        return dict(res, status="error", error=err)
+    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
+    if info.get("audio_mean_db") is not None and info["audio_mean_db"] < -60:
+        warn.append(f"聲音幾乎是靜音（平均 {info['audio_mean_db']} dB）：聽一下")
+    if warn:
+        res["warning"] = "；".join(warn)
+    return res
+
+
 def run(args):
     m, base = load_manifest(args.manifest)
     m = skip_finished(m, base, args.force)
@@ -1080,9 +1387,10 @@ def run(args):
             p["profile_name"] = args.profile
     say("這一批：" + spec_summary(m, plans, args.profile))
     vids = [j for j in m["jobs"] if j["type"] == "video" and "skip" not in plans[j["id"]]]
+    lines = [j for j in m["jobs"] if j["type"] == "tts" and "skip" not in plans[j["id"]]]
     if len(vids) >= 2 and not args.confirmed:
         sys.exit("兩支以上的影片：先把上面這行規格給使用者確認，確認後加 --confirmed 再跑")
-    if vids and not check(quiet=True):
+    if (vids or lines) and not check(quiet=True):
         check()
         sys.exit(1)
 
@@ -1127,12 +1435,12 @@ def run(args):
                 continue
             say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
                 f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
-            res[jid] = {"type": "video", "status": "running"}
+            res[jid] = {"type": j["type"], "status": "running"}
             save()
             try:
                 res[jid] = run_job(j, plan, work, out_dir, t_batch, lock.fileno())
             except BaseException as e:
-                res[jid] = {"type": "video", "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
+                res[jid] = {"type": j["type"], "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
                 raise
             save()
             r = res[jid]
@@ -1172,6 +1480,16 @@ def engine_ready():
     if bad:
         return False, f"引擎有 {len(bad)} 個檔案 sha256 不符（{', '.join(bad[:3])}）：跑 setup"
     return True, None
+
+
+def tts_ready():
+    """Voice lines need the Ref2VA weights (the 4-bit build and OpenCC only make them faster / read better)."""
+    return (True, None) if ref_ready() else (False, SKIP["tts"])
+
+
+def drive_audio_ready():
+    """A locked recording runs on the Ref2VA stack (text or ref mode)."""
+    return (True, None) if ref_ready() else (False, SKIP["drive_audio"])
 
 
 def capabilities():

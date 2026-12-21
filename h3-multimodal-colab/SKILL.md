@@ -1,6 +1,6 @@
 ---
 name: h3-multimodal-colab
-description: Generate pictures, talking videos, video extensions and voice (TTS) with MiniMax H3 on the user's own Google Colab GPU, driven entirely from this computer through google-colab-cli. Use when the user asks to 生圖／改圖／生成影片／延伸影片／配音／TTS／讓角色說話／把分鏡生出來, or wants storyboard frames, clips or voice lines made with H3 — including when you yourself have no image or video tool. Runs on Google Colab (needs Google AI Pro; the user's computer needs no GPU) or, if the user prefers, on their own ComfyUI Desktop (local mode, scripts/h3local.py) or, on an Apple Silicon Mac with 24 GB+, locally with MLX (reference video from pictures, videos and audio, extensions, text-to-video and first/last-frame video; scripts/h3mac.sh).
+description: Generate pictures, talking videos, video extensions and voice (TTS) with MiniMax H3 on the user's own Google Colab GPU, driven entirely from this computer through google-colab-cli. Use when the user asks to 生圖／改圖／生成影片／延伸影片／配音／TTS／讓角色說話／把分鏡生出來, or wants storyboard frames, clips or voice lines made with H3 — including when you yourself have no image or video tool. Runs on Google Colab (needs Google AI Pro; the user's computer needs no GPU) or, if the user prefers, on their own ComfyUI Desktop (local mode, scripts/h3local.py) or, on an Apple Silicon Mac with 24 GB+, locally with MLX (reference video from pictures, videos and audio, extensions, text-to-video, first/last-frame video, audio-locked lip-sync video and voice lines; scripts/h3mac.sh).
 ---
 
 # H3 多模態生成（Colab GPU）
@@ -44,7 +44,7 @@ G4 約 11 點；每次開機先下載模型 3–5 分鐘，之後每段影片 L4
 
 - **Apple Silicon Mac（M 系列、24 GB 以上）**：使用者選「本地」、而這台是 Mac 時，不是 ComfyUI Desktop，
   而是 Mac 版 `scripts/h3mac.sh`（MLX，見下面「本地版（Apple Silicon Mac）」）。它做**參考生成（圖片、影片、聲音當參考）、
-  延伸、純文字、頭尾格影片**；鎖音、圖片、配音在 Mac 上會被標成 skipped，要先跟使用者說清楚。
+  延伸、純文字、頭尾格影片、鎖音（drive_audio）、配音（tts）**；只有圖片在 Mac 上會被標成 skipped，要先跟使用者說清楚。
 - 「官方」和「本地」可以疊：本地＋官方＝`h3local.py setup --official-only`，manifest 頂層寫 `official`。
 - 本地要提醒：**ComfyUI Desktop 要先自己安裝好並打開**（https://comfy.org/download），而且需要 NVIDIA 顯示卡、
   16 GB 以上顯示卡記憶體、約 50 GB 硬碟。沒有就用 Colab。
@@ -73,6 +73,7 @@ python scripts/h3local.py run h3job/manifest.json [--confirmed]
 完整說明在 localguide.md 的「Apple Silicon Mac 版」。同一份 manifest、同一套提示詞規則，差別：
 ```
 sh scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
+sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些類型（JSON：types 每種 ok／reason，只看檔案，不到一秒）
 sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 185 GB 模型（可以重跑）
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
@@ -101,10 +102,15 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     已經有那張圖（例如之前用 Colab 做好）時才找得到，否則這一段 skipped。
     `aspect` 寫 `auto` 就照首格的比例。results.json 會多 `first_frame_match`／`last_frame_match`
     （第一格／最後一格和圖片的 PSNR、SSIM），低於 20 dB 會有 warning：看一下第一格。480P、5 秒 preview 約 9 分鐘。
-  `drive_audio`／`image`／`tts` 會寫成 `"status": "skipped"` 和原因，不會生成。
-  **在這台 Mac 上，那幾種請改用 Colab 版或有 NVIDIA 顯示卡的電腦。**
-  - `image`：MLX 引擎沒有任何生圖路徑。`tts`：引擎不收參考聲音，也沒有 skill 那種只解聲音的流程
-    （小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過，所以不做）。
+  - `drive_audio`（鎖音）：和 Colab 同樣的規則（`ref` 或 `text` 模式、不能 `frames`／`extend`、inputs 不放聲音、
+    一段 ≤ 15 秒、長度＝錄音長度），提示詞的 `@音訊1` 就是這段錄音。錄音直接鎖進影片的聲音（不重新生成），
+    畫面跟著它對嘴；成品的聲音就是原錄音（照它自己的取樣率，剪或補到影片長度），results.json 寫
+    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。
+  - `tts`（配音）：和 Colab 同一套提示詞處理（開頭祭品「嗯。」、繁轉簡、秒數），32×32 只解聲音，`voices` 最多 3 條
+    （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
+    `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
+  `image` 會寫成 `"status": "skipped"`、`"unsupported": true` 和原因，不會生成（MLX 引擎沒有任何生圖路徑）。哪些類型這台會做，以 `h3mac.sh caps` 為準。
+  **在這台 Mac 上，生圖請改用 Colab 版或有 NVIDIA 顯示卡的電腦。**
 - `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P 16:9、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重或 `H3MAC_FAST_PATH=0` 時照舊。480P、16:9、5 秒一段實測 8.0／13.8 分鐘，記憶體峰值約 8.6 GB。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落時間約兩倍半。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；

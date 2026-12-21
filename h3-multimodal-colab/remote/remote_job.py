@@ -521,17 +521,7 @@ def tw2s():
         return None
 
 
-def level_curve(wav, hop_s=0.01):
-    """dB per 10 ms of a 16-bit WAV (mono mix)."""
-    import array, math, wave
-    w = wave.open(str(wav)); ch = w.getnchannels(); sr = w.getframerate()
-    a = array.array("h", w.readframes(w.getnframes())); w.close()
-    hop = int(sr * hop_s) * ch
-    out = []
-    for i in range(0, len(a) - hop, hop):
-        seg = a[i:i + hop]
-        out.append(10 * math.log10(sum(x * x for x in seg) / len(seg) / 32768 ** 2 + 1e-12))
-    return out
+level_curve = G.level_curve  # dB per 10 ms of a 16-bit WAV (mono mix); shared with the Mac mode
 
 
 def run_tts(j):

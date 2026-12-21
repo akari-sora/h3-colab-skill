@@ -109,7 +109,7 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
 | 模型 | 約 50 GB | 約 185 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo，全部在 `~/h3` |
-| 能做什麼 | 全部 | **參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）**；鎖音、圖片、配音標成 `skipped`（見下表） |
+| 能做什麼 | 全部 | **參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）、鎖音（`drive_audio`）、配音（`tts`）**；圖片標成 `skipped`（見下表） |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
 純文字與頭尾格用 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
@@ -124,6 +124,7 @@ Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所�
 
 ```
 sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
+sh <skill>/scripts/h3mac.sh caps                   # 這台會做哪些類型（JSON，給代理或前面的服務看）
 sh <skill>/scripts/h3mac.sh setup                  # 第一次：裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
 sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
@@ -165,9 +166,21 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | `video` + `mode: "ref"`：`@影片N`（參考影片） | ✅ 生成（慢） | 這個 fork 加了影片參考：24 fps 解碼（直拍影片轉正）、只取這一段的長度，文字編碼器每秒看 2 格。ComfyUI 把參考影片放到 768 短邊，直拍手機影片在 480P 5 秒旁邊會變成約 5.4 萬列，這台跑不動，所以縮到畫面的面積（約 3.1 萬列）。它的聲音自己算一個 `<Audio>`，排在聲音檔前面 |
 | `video` + `extend` | ✅ 生成 | H3 Motion Context 的做法：原片最後 22 格（編成 7 個潛空間影格）釘在新片開頭、最後 1 秒的聲音結束在接點、原片最後一格當最後一張參考圖；生成後切掉開頭再接回原片。`out/<id>.mp4` 是完整版，`out/<id>_part.mp4` 是新的那段 |
 | `video` + `mode: "frames"`（首格、尾格或兩張） | ✅ 生成 | 這個 fork 讓低記憶體路徑收圖片：串流的 4-bit 文字編碼器＋BF16 視覺塔，VAE 先把首尾格編好、放掉，才載入 DiT。results.json 會寫第一格／最後一格和圖片的 PSNR、SSIM |
-| `video` + `drive_audio` | ⏭️ skipped | 鎖音是 ComfyUI 的 T8 節點，引擎沒有聲音條件輸入 |
+| `video` + `drive_audio` | ✅ 生成 | 這個 fork 加了 `--drive-audio`：錄音編碼一次放進影片自己的聲音列，每一步都標成乾淨（t = 1）、不去噪，模型聽著它畫畫面；同一段錄音也當 `<Audio 1>` 參考（和 Colab 的 T8 lock_source 一樣）。成品的聲音就是原錄音。規則和 Colab 一樣（不能 frames／extend、≤ 15 秒） |
 | `image` | ⏭️ skipped | MLX 引擎沒有任何生圖路徑；P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
-| `tts` | ⏭️ skipped | 配音是 ComfyUI 的 32×32 只解聲音工作流（Ref2VA＋pika LoRA＋參考聲音）；引擎不收參考聲音。小畫布的純文字影片確實會附聲音，但拿來當配音沒有驗證過 |
+| `tts` | ✅ 生成 | 這個 fork 加了 `--audio-only`（不載影片 VAE、只寫 WAV）、`--ref-audio` 可以單獨用（音色參考）。32×32、和 Colab 同一套提示詞處理；權重是 setup 從 Ref2VA 轉的 4-bit 版（只給配音用）。Colab 是社群合併模型＋pika LoRA，這裡是官方 Ref2VA＋Ref2V Turbo，聲音不會一模一樣 |
+
+配音與鎖音實測（M6 24 GB 與 M5 Ultra 256 GB；同一台同一段時間內各跑 3 次取中位數，另註的除外；不是剛建快取後的第一次）：
+
+| 工作 | M6 24 GB | M5 Ultra 256 GB | 成品 |
+|---|---:|---:|---|
+| 配音一句（5.1 秒，17 字），引擎原樣指令＋解畫面 | 64.3／64.7 秒（2 次） | | |
+| 配音一句，這版的指令（4-bit DiT 常駐、不開剖析器、融合核心） | **15.5 秒** | **6.1 秒** | 4 種聲音、2 個 seed：whisper 逐字對（數字寫法 9／九 不算錯），DNSMOS SIG 2.7–3.6（小女孩喊叫那句最低）；開頭「嗯。」38／38 句都切得到 |
+| 配音一句，沒有 4-bit 版時（BF16 DiT） | 39.6 秒 | | 同一套 WAV（md5 相同）|
+| 配音 15 秒（63 字） | 31.5 秒（原樣 78.0 秒） | 11.9 秒 | 字錯率和原樣 BF16 一樣（0.063，同樣 3 個同音字） |
+| 配音＋一條參考聲音 | 24.4 秒（1 次） | | 和參考聲音的相似度 0.76–0.78（不給 0.47–0.69，換人 0.06–0.35） |
+| 鎖音 480×864、5.15 秒、只有文字 | 397 秒（原樣 512 秒，1 次） | 63 秒（原樣 150 秒） | 聲音就是錄音（相關 0.99998）；SyncNet 位移 0、信心 5.8–6.0，不鎖、把錄音配上去的對照 4.7–5.5 |
+| 鎖音＋一張參考圖（側臉 3/4） | 417 秒（只換成同結果的開關，1 次） | | 位移 0；側臉 SyncNet 本來就低（約 4），鎖不鎖差不多 |
 
 參考生成與延伸實測（480P 直式 480×864、5 秒、preview 4 步；參考是 iPhone 直拍照，存成橫的、EXIF 轉 6）：
 
@@ -181,7 +194,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 
 （Turbo v4 LoRA 是 FL2VA 用的，用在 Ref2VA 上整個畫面會有紅綠條紋，所以參考生成改用 Ref2V Turbo。）
 
-skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"reason"`），其他段照跑。
+skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"reason"`），其他段照跑；這台不做的類型（例如 `image`）另外標 `"unsupported": true`，前面的服務可以把它和失敗分開算。`h3mac.sh caps` 印出這台現在會做哪些類型（`types.<類型>.ok`，不行的附 `reason`），只看檔案、不載模型。
 引擎做不到、但照樣生成的地方一律寫成 `warning`，不會默默改掉：
 
 - `intensity` 不是 `off`：動作 LoRA 只有 ComfyUI 版有，這一段照 off 生成。

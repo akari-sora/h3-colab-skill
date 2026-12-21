@@ -58,10 +58,10 @@ class Plan(unittest.TestCase):
                 p = h3mac.plan_job(job, "preview")
                 self.assertIn("skip", p)
                 self.assertGreater(len(p["skip"]), 20)
-        # without the Ref2VA weights a ref job says how to get them; text / frames are not affected
-        self.assertIn("setup", h3mac.plan_job(cases["ref"], "preview")["skip"])
-        for name in ("image", "tts", "drive_audio"):  # every refusal names the way out
-            self.assertIn("Colab", h3mac.plan_job(cases[name], "preview")["skip"])
+        # without the Ref2VA weights a ref / tts / drive job says how to get them; text / frames are not affected
+        for name in ("ref", "tts", "drive_audio"):
+            self.assertIn("setup", h3mac.plan_job(cases[name], "preview")["skip"])
+        self.assertIn("Colab", h3mac.plan_job(cases["image"], "preview")["skip"])  # every refusal names the way out
 
     def test_what_the_engine_cannot_honour_is_a_warning_not_silence(self):
         p = h3mac.plan_job(text_job(intensity="high", model_set="official", seconds=2), "preview")
@@ -242,6 +242,265 @@ class Reference(unittest.TestCase):
         self.assertAlmostEqual(info["duration"], 8.0, delta=0.2)
 
 
+TTS_PROMPT = """subject_definitions:
+<Subject 1> is an adult woman.
+
+detailed_description:
+[Shot 1] <Subject 1> (S1) speaks calmly, <d>[Mandarin] 今天的天氣很好，我們一起去公園散步吧。</d>
+"""
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class TTS(unittest.TestCase):
+    """type tts on the 32x32 canvas: sound only, voices as <Audio N>, the lead-in cut (weights check stubbed)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-tts-"))
+        ff = h3mac.ffmpeg_exe()
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", str(self.dir / "v.wav")],
+                       check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24:duration=1",
+                        str(self.dir / "mute.mp4")], check=True)
+        self._ready, self._tw2s = h3mac.ref_ready, h3mac.tw2s_batch
+        h3mac.ref_ready = lambda: True
+        table = {"今天的天氣很好，我們一起去公園散步吧。": "今天的天气很好，我们一起去公园散步吧。", "嗯。": "嗯。"}
+        h3mac.tw2s_batch = lambda texts: [table[t] for t in texts]
+
+    def tearDown(self):
+        h3mac.ref_ready, h3mac.tw2s_batch = self._ready, self._tw2s
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def job(self, **kw):
+        return dict({"id": "line01", "type": "tts", "prompt": TTS_PROMPT, "seed": 5}, **kw)
+
+    def test_a_line_is_the_colab_prompt_on_a_32x32_sound_only_run(self):
+        p = h3mac.plan_job(self.job(), "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual((p["width"], p["height"]), (32, 32))
+        want, chars = h3mac.G.tts_prompt(TTS_PROMPT, lead=True, convert=lambda t: t.replace("天氣", "天气").replace(
+            "們", "们").replace("園", "园"))
+        self.assertEqual(p["prompt"], want)                   # h3graph's lead-in and Simplified dialogue
+        self.assertIn("<d>[Mandarin] 嗯。</d>", p["prompt"])
+        self.assertTrue(p["tw2s"])
+        self.assertEqual(p["seconds"], h3mac.G.tts_seconds(chars, None, True))  # 17 characters -> 5.1 s
+        self.assertEqual(p["seconds"], 5.1)
+        self.assertEqual(p["frames"], 124)
+        cmd = h3mac.engine_cmd(p, Path("/x/line01.wav"), Path("/x/p.json"))
+        s = " ".join(cmd)
+        for flag in ("--audio-only", "--resolution 32x32", f"--steps {h3mac.TTS_STEPS}", "--duration 5.1", "--seed 5",
+                     "--text-encoder-fast-stream", "--adaln-disk-cache", "--lora-fused-swiglu", "--lora-fused-residual",
+                     "--adaln-affine-metal", "--sdpa-serial-heads 0"):
+            self.assertIn(flag, s)
+        self.assertEqual(cmd[cmd.index("--output") + 1], "/x/line01.wav")
+        for flag in ("--require-muxed-mp4", "--ref-audio", "--video-vae-dtype", "--ref-image", "--forward-profile-json",
+                     "/x/p.json", "--lora-fused-qkv"):  # the Ref2V LoRA has no separate q/k/v targets
+            self.assertNotIn(flag, cmd)
+
+    def test_the_4bit_voice_dit_is_used_when_it_is_there(self):
+        manifest = h3mac.read_manifest(h3mac.TTS_Q4_MANIFEST)
+        self.assertEqual(len(manifest), 16)                      # config, index, quant_config, 13 shards
+        self.assertIn("quant_config.json", manifest)
+        self.assertFalse(h3mac.tts_q4_ready())                   # nothing built in the test home
+        p = h3mac.plan_job(self.job(), "preview", base=self.dir)
+        cmd = h3mac.engine_cmd(p, Path("/x/o.wav"), Path("/x/p.json"))
+        self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))
+        self.assertNotIn("--dit-resident-gb", cmd)
+        self.assertEqual(p["estimate_s"], h3mac.TTS_EST_S[False])
+        for rel in manifest:
+            (h3mac.TTS_Q4 / rel).parent.mkdir(parents=True, exist_ok=True)
+            (h3mac.TTS_Q4 / rel).write_bytes(b"")
+        try:
+            p = h3mac.plan_job(self.job(), "preview", base=self.dir)
+            cmd = h3mac.engine_cmd(p, Path("/x/o.wav"), Path("/x/p.json"))
+            self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.TTS_Q4))
+            self.assertEqual(cmd[cmd.index("--dit-resident-gb") + 1], str(h3mac.TTS_Q4_RESIDENT_GB))
+            self.assertEqual(p["estimate_s"], h3mac.TTS_EST_S[True])
+            # a drive job (a picture is made) never takes the 4-bit DiT
+        finally:
+            shutil.rmtree(h3mac.TTS_Q4, ignore_errors=True)
+
+    def test_voices_become_audio_references_in_order(self):
+        (self.dir / "out").mkdir()
+        shutil.copy(self.dir / "v.wav", self.dir / "out" / "first.wav")
+        p = h3mac.plan_job(self.job(voices=["v.wav", "@first"]), "preview", base=self.dir, batch_ids=["first"])
+        self.assertEqual(p["task"], "Ref2VA")
+        cmd = h3mac.engine_cmd(p, Path("/x/o.wav"), Path("/x/p.json"))
+        self.assertEqual([cmd[i + 1] for i, c in enumerate(cmd) if c == "--ref-audio"],
+                         [str((self.dir / "v.wav").resolve()), str((self.dir / "out" / "first.wav").resolve())])
+        self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))
+
+    def test_a_voice_from_a_job_not_made_yet_is_planned_when_it_runs(self):
+        p = h3mac.plan_job(self.job(voices=["@first"]), "preview", base=self.dir, batch_ids=["first"])
+        self.assertTrue(p.get("deferred"))
+
+    def test_what_a_voice_cannot_be_is_a_skip(self):
+        for voices, why in ((["nope.wav"], "找不到"), (["mute.mp4"], "聲音")):
+            with self.subTest(voices):
+                self.assertIn(why, h3mac.plan_job(self.job(voices=voices), "preview", base=self.dir)["skip"])
+
+    def test_without_opencc_the_line_goes_as_written_with_a_warning(self):
+        h3mac.tw2s_batch = lambda texts: None
+        p = h3mac.plan_job(self.job(), "preview", base=self.dir)
+        self.assertIn("天氣", p["prompt"])
+        self.assertFalse(p["tw2s"])
+        self.assertTrue(any("OpenCC" in w for w in p["warnings"]))
+
+    def test_the_lead_in_is_cut_at_the_silence_after_it(self):
+        ff = h3mac.ffmpeg_exe()
+        raw = self.dir / "raw.wav"
+        # 0.5 s silence, a 0.15 s 嗯, 1.3 s silence, then the line: this stack's timing (the Colab thresholds miss it)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=32000:cl=stereo:d=0.5", "-f", "lavfi", "-i",
+                        "sine=frequency=200:sample_rate=32000:duration=0.15", "-f", "lavfi", "-i",
+                        "anullsrc=r=32000:cl=stereo:d=1.3", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=32000:duration=2",
+                        "-filter_complex", "[1]aformat=channel_layouts=stereo[b];[3]aformat=channel_layouts=stereo[d];"
+                        "[0][b][2][d]concat=n=4:v=0:a=1", "-c:a", "pcm_s16le", str(raw)], check=True)
+        db = h3mac.G.level_curve(raw)
+        self.assertIsNone(h3mac.G.lead_cut(db))                        # Colab's thresholds: no lead found
+        cut = h3mac.G.lead_cut(db, **h3mac.TTS_LEAD_CUT)
+        self.assertAlmostEqual(cut, 1.91, delta=0.03)
+        out = self.dir / "out"
+        out.mkdir()
+        plan = h3mac.plan_job(self.job(), "preview", base=self.dir)
+        proc = __import__("types").SimpleNamespace(returncode=0)
+        log = self.dir / "e.log"
+        log.write_text("x", encoding="utf-8")
+        r = h3mac.tts_result(self.job(), plan, proc, log, raw, out, 0.0)
+        self.assertEqual(r["status"], "done")
+        self.assertEqual(r["file"], "line01.wav")
+        self.assertEqual(r["lead_cut"], round(cut, 2))
+        self.assertAlmostEqual(r["duration"], 3.95 - round(cut, 2), delta=0.05)
+        self.assertEqual(r["type"], "tts")
+        # an eaten lead: the first sound is a 0.7 s phrase, not a 嗯, so nothing is cut off the line
+        eaten = self.dir / "eaten.wav"
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=32000:cl=stereo:d=0.3", "-f", "lavfi", "-i",
+                        "sine=frequency=200:sample_rate=32000:duration=0.7", "-f", "lavfi", "-i",
+                        "anullsrc=r=32000:cl=stereo:d=0.9", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=32000:duration=2",
+                        "-filter_complex", "[1]aformat=channel_layouts=stereo[b];[3]aformat=channel_layouts=stereo[d];"
+                        "[0][b][2][d]concat=n=4:v=0:a=1", "-c:a", "pcm_s16le", str(eaten)], check=True)
+        self.assertIsNone(h3mac.G.lead_cut(h3mac.G.level_curve(eaten), **h3mac.TTS_LEAD_CUT))
+        r = h3mac.tts_result(self.job(id="line02"), plan, proc, log, eaten, out, 0.0)
+        self.assertNotIn("lead_cut", r)
+        self.assertIn("lead-in not found", r["warning"])
+        # the line starting at once (a 0.34 s word from 0.05 s, a short gap, more words): the first word is not a
+        # lead-in. The level-curve head of a real clip like that: 0.05 s quiet, 0.34 s sound, 0.04 s quiet, ...
+        q, l = -80.0, -10.0
+        at_once = [q] * 5 + [l] * 34 + [q] * 4 + [l] * 30 + [q] * 10 + [l] * 120 + [q] * 50
+        self.assertIsNone(h3mac.G.lead_cut(at_once, **h3mac.TTS_LEAD_CUT))
+        self.assertIsNotNone(h3mac.G.lead_cut([q] * 50 + [l] * 15 + [q] * 130 + [l] * 200, **h3mac.TTS_LEAD_CUT))
+
+
+@unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
+class Drive(unittest.TestCase):
+    """drive_audio: the recording locked into the clip and given as <Audio 1> (weights check stubbed)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-drive-"))
+        ff = h3mac.ffmpeg_exe()
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3.4", str(self.dir / "rec.wav")],
+                       check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=20", str(self.dir / "song.wav")],
+                       check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=540x960:duration=1", "-frames:v", "1",
+                        str(self.dir / "face.png")], check=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:rate=24:duration=3", "-f", "lavfi",
+                        "-i", "sine=duration=3", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        str(self.dir / "dance.mp4")], check=True)
+        self._ready = h3mac.ref_ready
+        h3mac.ref_ready = lambda: True
+
+    def tearDown(self):
+        h3mac.ref_ready = self._ready
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def job(self, **kw):
+        return dict({"id": "sing01", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 9,
+                     "inputs": ["face.png"], "drive_audio": "rec.wav",
+                     "prompt": "@圖片1 sings @音訊1 to the camera, close-up."}, **kw)
+
+    def test_the_recording_is_locked_and_is_audio_1(self):
+        p = h3mac.plan_job(self.job(), "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual(p["task"], "Ref2VA")
+        self.assertEqual(p["seconds"], 3.4)                        # the recording's length
+        self.assertEqual(p["prompt"], "<Picture 1> sings <Audio 1> to the camera, close-up.")
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        rec = str((self.dir / "rec.wav").resolve())
+        self.assertEqual([cmd[i + 1] for i, c in enumerate(cmd) if c == "--ref-audio"], [rec])
+        self.assertEqual(cmd[cmd.index("--drive-audio") + 1], rec)
+        self.assertEqual(len([c for c in cmd if c == "--ref-image"]), 1)
+        self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))
+        self.assertIn("--require-muxed-mp4", cmd)
+        s = " ".join(cmd)                                          # the same-output speedups, with their caches
+        self.assertIn(" ".join(h3mac.DRIVE_SAME_OUTPUT), s)
+        self.assertIn(" ".join(h3mac.DRIVE_FAST_VAE), s)
+        self.assertIn(f"--adaln-disk-cache {h3mac.CACHE / 'adaln'}", s)
+        self.assertIn(f"--video-vae-param-cache {h3mac.CACHE / 'vae-param'}", s)
+        orig = h3mac.total_memory_gb
+        try:
+            for total, resident in ((24, False), (None, False), (256, True)):  # only a Mac with the memory keeps blocks
+                h3mac.total_memory_gb = lambda: total
+                c = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+                self.assertEqual("--dit-resident-gb" in c, resident)
+                self.assertEqual(c[c.index("--memory-limit-gb") + 1],
+                                 "64" if resident else f"{p['profile']['memory_limit_gb']:g}")
+            big = dict(p, width=720, height=1280)                       # 720P was not measured: streamed
+            self.assertNotIn("--dit-resident-gb", h3mac.engine_cmd(big, Path("/x/o.mp4"), Path("/x/p.json")))
+        finally:
+            h3mac.total_memory_gb = orig
+        plain = h3mac.engine_cmd(h3mac.plan_job(self.job(drive_audio=None, prompt="@圖片1 waves."), "preview",
+                                                base=self.dir), Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertNotIn("--drive-audio", plain)                   # a plain reference clip keeps its command
+        for flag in ("--video-vae-decoder-only", "--video-vae-w8a8", "--dit-resident-gb"):
+            self.assertNotIn(flag, plain)
+
+    def test_text_mode_drive_has_only_the_recording_as_reference(self):
+        p = h3mac.plan_job(self.job(mode="text", inputs=[], prompt="A singer on a stage sings <Audio 1>."), "preview",
+                           base=self.dir)
+        self.assertNotIn("skip", p)
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertNotIn("--ref-image", cmd)
+        self.assertIn("--drive-audio", cmd)
+        self.assertEqual(len([c for c in cmd if c == "--ref-audio"]), 1)
+
+    def test_a_voice_line_of_the_same_batch_drives_a_clip(self):
+        """tts -> drive_audio in one batch: "@line01" is planned once out/line01.wav exists (deferred before)."""
+        ids = ["line01", "sing01"]
+        job = self.job(drive_audio="@line01")
+        p = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=ids)
+        self.assertTrue(p.get("deferred"))
+        (self.dir / "out").mkdir(exist_ok=True)
+        shutil.copy(self.dir / "rec.wav", self.dir / "out" / "line01.wav")
+        p = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=ids)
+        self.assertNotIn("deferred", p)
+        self.assertEqual(p["kind"], "drive")
+        self.assertEqual(Path(p["drive"]).name, "line01.wav")
+
+    def test_a_long_song_is_cut_to_15_seconds(self):
+        p = h3mac.plan_job(self.job(drive_audio="song.wav"), "preview", base=self.dir)
+        self.assertEqual(p["seconds"], 15.0)
+        self.assertTrue(any("15" in w for w in p["warnings"]))
+
+    def test_a_sounded_reference_video_moves_the_recording_label(self):
+        p = h3mac.plan_job(self.job(inputs=["face.png", "dance.mp4"],
+                                    prompt="@圖片1 dances like @影片1 and sings @音訊1."), "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertIn("sings <Audio 2>", p["prompt"])              # <Audio 1> is the reference video's own sound
+        cmd = h3mac.engine_cmd(p, Path("/x/o.mp4"), Path("/x/p.json"))
+        self.assertIn("--ref-video", cmd)
+
+    def test_what_the_colab_route_refuses_is_refused_here_too(self):
+        cases = {"frames": self.job(mode="frames", first="face.png", inputs=[]),
+                 "extend": self.job(extend="dance.mp4"),
+                 "audio input": self.job(inputs=["face.png", "rec.wav"]),
+                 "not audio": self.job(drive_audio="face.png"),
+                 "missing": self.job(drive_audio="nope.wav")}
+        for name, job in cases.items():
+            with self.subTest(name):
+                self.assertIn("skip", h3mac.plan_job(job, "preview", base=self.dir))
+        self.assertIn("frames", h3mac.plan_job(cases["frames"], "preview", base=self.dir)["skip"])
+        self.assertIn("extend", h3mac.plan_job(cases["extend"], "preview", base=self.dir)["skip"])
+
+
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
 class Frames(unittest.TestCase):
     def setUp(self):
@@ -400,11 +659,19 @@ class Run(unittest.TestCase):
 
 
 class Caps(unittest.TestCase):
+    def setUp(self):
+        self.saved = {t: h3mac.__dict__.get(f"{t}_ready") for t in h3mac.CAP_TYPES}
+
     def tearDown(self):
-        for t in h3mac.CAP_TYPES:
-            h3mac.__dict__.pop(f"{t}_ready", None)
+        for t, f in self.saved.items():
+            if f is None:
+                h3mac.__dict__.pop(f"{t}_ready", None)
+            else:
+                setattr(h3mac, f"{t}_ready", f)
 
     def test_types_without_a_ready_probe_are_not_offered(self):
+        for t in h3mac.CAP_TYPES:
+            h3mac.__dict__.pop(f"{t}_ready", None)
         c = h3mac.capabilities()
         self.assertEqual(set(c["types"]), {"video", "image", "tts", "drive_audio"})
         self.assertEqual(c["engine_pin"], h3mac.ENGINE_COMMIT)
@@ -430,6 +697,20 @@ class Caps(unittest.TestCase):
             self.assertFalse(c["video"]["ok"])
         finally:
             h3mac.engine_ready = real
+
+    def test_voice_types_follow_the_ref2va_weights(self):
+        real_ready, real_engine = h3mac.ref_ready, h3mac.engine_ready
+        try:
+            h3mac.engine_ready = lambda: (True, None)
+            for have in (True, False):
+                h3mac.ref_ready = lambda: have
+                c = h3mac.capabilities()["types"]
+                for t in ("tts", "drive_audio"):
+                    self.assertEqual(c[t]["ok"], have, t)
+                    if not have:
+                        self.assertIn("setup", c[t]["reason"])
+        finally:
+            h3mac.ref_ready, h3mac.engine_ready = real_ready, real_engine
 
     def test_caps_prints_json_through_the_cli(self):
         out = subprocess.run([sys.executable, "-I", str(ROOT / "h3-multimodal-colab" / "scripts" / "h3mac.py"), "caps"],
@@ -529,6 +810,25 @@ h3mac.run(argparse.Namespace(manifest={str(d / "manifest.json")!r}, confirmed=Fa
         import fcntl
         with open(d / "home" / "run.lock", "w") as lock:  # released: a new batch can start
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        shutil.rmtree(d)
+
+
+class Wait(unittest.TestCase):
+    def test_a_finished_engine_is_seen_at_once_not_at_the_next_poll(self):
+        """A 6 s voice line must not cost 10 s: the job ends when the engine does, not at a 10 s progress tick."""
+        import time
+        d = Path(tempfile.mkdtemp())
+        plan = h3mac.plan_job(text_job(), "preview")
+        plan["profile_name"] = "preview"
+        orig = h3mac.engine_cmd
+        h3mac.engine_cmd = lambda plan, out, prof: ["sleep", "0.2"]
+        try:
+            t0 = time.time()
+            res = h3mac.run_job(text_job(), plan, d, d, t0)
+        finally:
+            h3mac.engine_cmd = orig
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual(res["status"], "error")  # no clip was written
         shutil.rmtree(d)
 
 

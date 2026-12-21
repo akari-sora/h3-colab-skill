@@ -492,11 +492,28 @@ def tts_seconds(chars, given=None, lead=True):
     return round(min(15.0, max(2.0, chars / TTS_DENSITY + 0.4 + (TTS_LEAD_SECONDS if lead else 0))), 2)
 
 
-def lead_cut(db, hop_s=0.01):
+def level_curve(wav, hop_s=0.01):
+    """dB per 10 ms of a 16-bit WAV (mono mix): the input of lead_cut."""
+    import array, math, wave
+    w = wave.open(str(wav)); ch = w.getnchannels(); sr = w.getframerate()
+    a = array.array("h", w.readframes(w.getnframes())); w.close()
+    hop = int(sr * hop_s) * ch
+    out = []
+    for i in range(0, len(a) - hop, hop):
+        seg = a[i:i + hop]
+        out.append(10 * math.log10(sum(x * x for x in seg) / len(seg) / 32768 ** 2 + 1e-12))
+    return out
+
+
+def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_lead=None):
     """End of the silence after the lead-in, from a level curve (dB per hop).
 
-    The lead is the first stretch of sound lasting >= 0.2 s that starts 0.15–1.2 s in (a click or breath already there
-    at 0.00 s is an onset artifact, measured 2026-11-09: 1 of 15 clips had one); the silence after it must last >= 0.08 s. The cut is 40 ms before the line resumes.
+    The lead is the first stretch of sound lasting >= min_lead s that starts min_start–1.2 s in (a click or breath
+    already there at 0.00 s is an onset artifact, measured 2026-11-09: 1 of 15 clips had one); the silence after it must last
+    >= 0.08 s. The cut is 40 ms before the line resumes, which must be by max_resume s. With max_lead, a first sound
+    longer than that is a phrase, not the lead (it was eaten): no cut; and a sound of >= min_lead that is already there
+    in the first min_start s is the line itself starting at once (no cut). The defaults are the Colab graph's; another
+    model stack times the lead differently and passes its own (scripts/h3mac.py).
     None when there is no such pattern (the lead was eaten, or ran into the line): listen to the head."""
     if len(db) < 20:
         return None
@@ -511,10 +528,14 @@ def lead_cut(db, hop_s=0.01):
     for n, (s0, e0, is_on) in enumerate(runs):
         if s0 * hop_s > 1.2:
             break
-        if is_on and (e0 - s0) * hop_s >= 0.2 and s0 * hop_s >= 0.15:   # a sound already there at 0.00 s is an onset artifact
+        if max_lead is not None and is_on and s0 * hop_s < min_start and (e0 - s0) * hop_s >= min_lead:
+            return None                                # speech from the first frames: the line, not a lead, starts here
+        if is_on and (e0 - s0) * hop_s >= min_lead and s0 * hop_s >= min_start:   # a sound already there at 0.00 s is an onset artifact
+            if max_lead is not None and (e0 - s0) * hop_s > max_lead:
+                return None                            # a phrase, not the lead: the lead was eaten
             for ps, pe, p_on in runs[n + 1:]:          # the first real pause after the lead
                 if not p_on and (pe - ps) * hop_s >= 0.08 and pe < len(on):
-                    return max(0.0, pe * hop_s - 0.04) if pe * hop_s <= 2.0 else None
+                    return max(0.0, pe * hop_s - 0.04) if pe * hop_s <= max_resume else None
                 if p_on and (pe - ps) * hop_s >= 0.5:  # ran into a long phrase without a pause: lead glued on
                     return None
             return None
