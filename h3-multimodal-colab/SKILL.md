@@ -104,9 +104,9 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     （送給 H3 前自動改號），影片自己的聲音不用、也不能點名。
     **參考影片很貴**：一支 5 秒的參考影片讓這一段變成約 29 分鐘、峰值 13.3 GB（序列長一倍、每步慢三倍），
     3 秒的約 18 分鐘、10.2 GB。超過 4 萬列（例如兩支 5 秒的參考影片）直接 skipped，reason 寫估計的分鐘數和記憶體。
-    **已知問題（2026-12-21）**：Ref2VA 用 v0.1 的 Ref2V Turbo 轉接器（4 步；preview 和 quality 都用它）時，主角會在片中慢慢
-    往旁邊漂移。原因在那個轉接器或它的 4 步排程，不是移植。`ref` 和 `extend` 要人物定在畫面裡時改用 `frames`（那張圖當首格）；
-    `drive_audio`（鎖音）走同一條路，skill 裡目前沒有替代做法。修正進行中，修好就拿掉這段。
+    **Ref2VA 畫面漂移（2026-12-21）**：目前公開的 Mac skill 執行 `ref`、`extend`、`drive_audio` 時，preview 和 quality 都使用 Ref2V Turbo v0.1，主角可能往旁邊漂移。
+    一組 480×864 對照使用相同參考圖、提示詞和 seed，v0.1 的橫向位移為 -182 px，LightX2V v1.0 768p 為 -0.2 px（各一支影片）。
+    若只需指定首格，可建議使用 `frames`，但它無法取代鎖音或自動接片。要試用 v1.0，請依[引擎手動轉換步驟](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/audio-jobs.md#ref2va-the-v10-768p-adapter)直接執行引擎。
   - `extend`：寫前面某個 job 的 id（同一批，會等它做好再規劃）或一支影片檔。原片最後 22 格和最後 1 秒的聲音釘在新片開頭、
     原片最後一格加成最後一張參考圖，生成後切掉開頭、接回原片：`out/<id>.mp4` 是接好的完整版，`out/<id>_part.mp4` 是新的那一段。
     `seconds` 是新生成的長度（含被切掉的 0.92 秒），所以新的部分比 seconds 短將近一秒。480P、5 秒 preview 約 13 分鐘。

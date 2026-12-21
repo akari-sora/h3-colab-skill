@@ -1,4 +1,10 @@
-# H3 多模態生成 Skill（Colab GPU）
+# H3 多模態生成 Skill（Apple Silicon、Colab GPU、ComfyUI）
+
+**在 Mac 上使用 MLX**　請先看 [Mac 安裝與空間需求](localguide.md#mac-mlx)。這個 fork 的 `mac-mlx` 分支包含 Mac 後端，以下 Colab 安裝連結指向上游專案。
+
+[引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)　同一段 864×480 狐狸影片提示詞，暖快取快速路徑的生成時間中位數為 M6 24 GB 91.46 秒、M5 Ultra 256 GB 25.10 秒。每台各測三次。
+
+## Colab GPU
 
 讓 Claude、Codex（ChatGPT 桌面版）、Hermes 這類 AI，**在你自己的 Google Colab GPU 上**用 MiniMax H3 生成：
 
@@ -40,8 +46,9 @@ AI 開始時會問你要用 Colab 還是本地。完整說明：**[localguide.md
 **Apple Silicon Mac**（M 系列、24 GB 以上統一記憶體）也能在本機跑：用 MLX 引擎，不用 ComfyUI、不用先裝任何東西（`sh scripts/h3mac.sh setup`），
 做**參考生成（圖片、影片、聲音）、延伸、純文字與頭尾格影片、配音（TTS）、鎖音（畫面照一段錄音對嘴）與圖片（P-Image-OSS 文生圖與改圖）**。
 `sh scripts/h3mac.sh caps` 會列出這台裝好、能做的類型；setup 另外準備配音用的 4-bit 權重（約 25 GB）、Ref2VA W8A8 權重（約 18–19 GB）與 P-Image-OSS（約 15 GB）。
-說明在 localguide.md 的「Apple Silicon Mac 版」。
-**已知問題（2026-12-21）**：Mac 版的參考生成、延伸和鎖音（Ref2VA）用 v0.1 的 Ref2V Turbo 轉接器（4 步），主角會在片中往旁邊漂移；原因在那個轉接器或它的 4 步排程，不是移植。參考生成和延伸要人物定在畫面裡時改用首格模式（`frames`）；鎖音目前沒有替代做法。修正進行中，修好就拿掉這段。
+請在 `h3-multimodal-colab/` 目錄執行上述指令，詳見 [Mac 版指南](localguide.md#mac-mlx)。
+
+**Ref2VA 畫面漂移（2026-12-21）**：目前公開的 Mac skill 在參考生成、延伸和鎖音時使用 Ref2V Turbo v0.1，主角可能往旁邊漂移。在一組 480×864 的對照中，使用相同參考圖、提示詞和 seed，v0.1 的橫向位移為 -182 px，LightX2V v1.0 768p 為 -0.2 px（各一支影片）。若只需指定首格，可改用 `frames`。要試用 v1.0，請依[引擎手動轉換步驟](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/audio-jobs.md#ref2va-the-v10-768p-adapter)直接執行引擎。
 
 ## 需要什麼
 
