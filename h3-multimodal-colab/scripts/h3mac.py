@@ -791,7 +791,9 @@ IMAGE_EXTRA_REF_PIXELS = 1_048_576
 # bfloat16 decoder), its converted weights kept in cache/image-vae (bit-identical to converting each run)
 IMAGE_SPEED = ["--lora-fused-qkv", "--lora-fused-swiglu", "--lora-fused-residual", "--adaln-affine-metal",
                "--sdpa-out-concat", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--vae-w8a8", "fused",
-               "--vae-batch-tiles", "16"]
+               "--vae-batch-tiles", "16",
+               # the DiT's fc2 as 2 K-slices plus one exact reduction, same bits (engine --w8a8-fc2-split-k)
+               "--w8a8-fc2-split-k", "2"]
 
 
 def chip_name():
