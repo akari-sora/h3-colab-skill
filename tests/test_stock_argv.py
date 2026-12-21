@@ -3,7 +3,8 @@
 types must not change one byte of them (tests/stock_argv.json, made from the skill at 7c0cc57). Paths are written
 relative to <JOB> (the job folder), <HOME> (H3MAC_HOME) and <FFMPEG>.
 Deliberate changes since: text_16x9_preview_fast gained "--w8a8-tile 128/64/4/2" (2026-12-21: same output bits,
-M6 fox fast 95.8 -> 92.6 s).
+M6 fox fast 95.8 -> 92.6 s); then "--w8a8-fc2-split-k 2" (2026-12-21: same output bits; fc2 about -1.5 s per
+clip by profile, within the run-to-run spread).
 
   python3 -m unittest tests/test_stock_argv.py
   H3MAC_GOLDEN_WRITE=1 H3MAC_SKILL_ROOT=<an older checkout> python3 -m unittest tests/test_stock_argv.py   (regenerate)

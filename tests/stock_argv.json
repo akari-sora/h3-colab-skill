@@ -86,7 +86,9 @@
   "--dit-cache-mb",
   "6144",
   "--w8a8-tile",
-  "128/64/4/2"
+  "128/64/4/2",
+  "--w8a8-fc2-split-k",
+  "2"
  ],
  "text_16x9_preview_stock": [
   "<HOME>/minimax-h3-mac/.venv/bin/python",

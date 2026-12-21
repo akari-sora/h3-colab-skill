@@ -112,6 +112,10 @@ FAST_EST_S = 115.0
 # interleaved: 95.8 s median -> 92.6 s, mp4 259629a7 / wav 4255ecff unchanged. Not for pictures: a 2K picture
 # was slower with it (8.84 -> 9.6 s per forward).
 FAST_W8A8_TILE = "128/64/4/2"
+# the DiT's fc2 (K = 14,336) as 2 K-slices plus one exact reduction (engine --w8a8-fc2-split-k, same output bits):
+# M6 fox fast + tile 92.15 -> 90.22 s median (n=3 interleaved; the profile shows fc2 about -1.5 s per clip, within the
+# run-to-run spread, so no new multiple is claimed), mp4 259629a7 / wav 4255ecff unchanged; M5 Ultra neutral.
+FAST_FC2_SPLIT_K = "2"
 FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
 CACHE = HOME / "cache"
 
@@ -1320,7 +1324,8 @@ def engine_cmd(plan, output, profile_json):
                 "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
                 "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
                 "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
-                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--w8a8-tile", FAST_W8A8_TILE]
+                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--w8a8-tile", FAST_W8A8_TILE,
+                "--w8a8-fc2-split-k", FAST_FC2_SPLIT_K]
         return cmd
     if plan.get("kind") == "tts":
         import h3mac_audio as A
