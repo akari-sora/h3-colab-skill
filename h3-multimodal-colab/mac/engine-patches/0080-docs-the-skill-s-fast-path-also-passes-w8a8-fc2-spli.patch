@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:09:51 +0800
+Subject: [PATCH 80/80] docs: the skill's fast path also passes
+ --w8a8-fc2-split-k 2 (same output; no new claim)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                 | 3 ++-
+ README.zh-CN.md           | 3 ++-
+ README.zh-TW.md           | 3 ++-
+ docs/performance.en.md    | 3 ++-
+ docs/performance.zh-CN.md | 3 ++-
+ docs/performance.zh-TW.md | 3 ++-
+ 6 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index b79a6e5..f0d65d2 100644
+--- a/README.md
++++ b/README.md
+@@ -29,7 +29,8 @@ On a Mac mini with an Apple M6 and 24 GB, an 864x480, 5-second clip with stereo
+ path interleaved, n=3 each, the engine command timed with `/usr/bin/time` (real), the profiler on in both arms as the
+ production tooling runs, and every repeat of an arm giving the same output (md5). The fast path here is the command
+ the skill runs: the two-step preset below plus `--dit-cache-mb 6144`, `--video-vae-w8a8 fused` and
+-`--w8a8-tile 128/64/4/2`, on an engine with the prefetch-overlap fix (94.3 s, 4.68x, without the tile). Its 6 GB buffer cache raises peak memory to about 10 GB (6.1 GB without it; stock 7.9-8.5
++`--w8a8-tile 128/64/4/2`, on an engine with the prefetch-overlap fix (94.3 s, 4.68x, without the tile). The skill has since added
++`--w8a8-fc2-split-k 2`: same output, timing within run-to-run variation. Its 6 GB buffer cache raises peak memory to about 10 GB (6.1 GB without it; stock 7.9-8.5
+ GB).
+ 
+ The first claim (2026-12-20), without those two flags, was 113.2 s against 443.1 s for the fox prompt (3.91x) and
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 7e81be2..756d94a 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -25,7 +25,8 @@
+ 而不是 441.3 s：4.82x**。这是同一会话的对照（2026-12-21）：原版命令与快速路径交替运行，各 3 次，用
+ `/usr/bin/time`（real）计时引擎命令，两边都像生产工具一样开着剖析器，每组重复运行的输出都相同（md5）。这里的快速
+ 路径是 skill 实际运行的命令：下面的两步预设加上 `--dit-cache-mb 6144`、`--video-vae-w8a8 fused` 和
+-`--w8a8-tile 128/64/4/2`，引擎已包含预取重叠的修复（不加 tile 为 94.3 s，4.68x）。它的 6 GB 缓冲缓存让峰值内存升到约 10 GB（不用它为 6.1 GB；原版命令 7.9-8.5 GB）。
++`--w8a8-tile 128/64/4/2`，引擎已包含预取重叠的修复（不加 tile 为 94.3 s，4.68x）。skill 之后另外加上 `--w8a8-fc2-split-k 2`：输出相同，耗时变化在每次运行的
++波动范围内。它的 6 GB 缓冲缓存让峰值内存升到约 10 GB（不用它为 6.1 GB；原版命令 7.9-8.5 GB）。
+ 
+ 第一次结论（2026-12-20）没有这两个参数：狐狸提示词 113.2 s 对 443.1 s（3.91x），语音提示词 113.0 s 对 443.9 s
+ （3.93x），各 3 次交替运行；当时冷启动的第一次运行约 118 秒，不开剖析的检查为 3.75x。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index d5adf69..a0c6d79 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -25,7 +25,8 @@
+ 原本需 441.3 s：4.82x**。這是同一工作階段的對照（2026-12-21）：原始指令與快速路徑交錯執行，各 3 次，以
+ `/usr/bin/time`（real）計時引擎指令，兩邊都和正式使用的工具一樣開著剖析器，每一組的重複執行輸出都相同（md5）。
+ 這裡的快速路徑是 skill 實際執行的指令：下面的兩步預設組合，加上 `--dit-cache-mb 6144`、`--video-vae-w8a8 fused` 與
+-`--w8a8-tile 128/64/4/2`，引擎已含預取重疊的修正（不加 tile 為 94.3 s，4.68x）。它的 6 GB 緩衝快取讓峰值記憶體升到約 10 GB（不用它是 6.1 GB；原始指令 7.9-8.5 GB）。
++`--w8a8-tile 128/64/4/2`，引擎已含預取重疊的修正（不加 tile 為 94.3 s，4.68x）。skill 之後另外加上 `--w8a8-fc2-split-k 2`：輸出相同，時間變化在每次執行的
++差異範圍內。它的 6 GB 緩衝快取讓峰值記憶體升到約 10 GB（不用它是 6.1 GB；原始指令 7.9-8.5 GB）。
+ 
+ 第一次加速宣稱（2026-12-20）沒有這兩個參數：狐狸提示詞 113.2 s 對 443.1 s（3.91x），語音提示詞 113.0 s 對
+ 443.9 s（3.93x），各 3 次交錯執行；當時冷啟動的第一次執行約 118 秒，不開剖析的檢查為 3.75x。
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index f7c03bc..8d1c122 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -23,7 +23,8 @@ The added flags are in the switch table: `--dit-cache-mb 6144` (md5-identical, p
+ 6.1 GB), the fused int8 video decoder (PSNR 51.9 dB against bf16) and the GEMM tile (md5-identical; both fast-path
+ arms gave the same mp4 and WAV). The prefetch-overlap fix
+ of `--w8a8-prefetch`, which landed with the image path, took this command from 102.2 s to 95.8 s before this round
+-(medians of 3 and 4, same output).
++(medians of 3 and 4, same output). Since this round the skill also passes `--w8a8-fc2-split-k 2`: the same mp4 and
++WAV (md5), and a timing change within run-to-run variation, so it adds no claim and the figures above stand.
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](img/perf-walltime.svg)
+ 
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index e3aa78e..a94993d 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -20,7 +20,8 @@
+ 
+ 加上的参数都在开关表里：`--dit-cache-mb 6144`（md5 相同，峰值约 9.8 GB，而不是 6.1 GB）、融合的 int8 视频解码器
+ （相对 bf16 的 PSNR 51.9 dB）和 GEMM tile（md5 相同；两组快速路径的 mp4 和 WAV 都相同）。`--w8a8-prefetch` 的预取重叠修复随图片路径一起加入，在这一轮之前
+-已让这个命令从 102.2 s 降到 95.8 s（3 次和 4 次的中位数，输出相同）。
++已让这个命令从 102.2 s 降到 95.8 s（3 次和 4 次的中位数，输出相同）。这一轮之后 skill 另外加上
++`--w8a8-fc2-split-k 2`：mp4 和 WAV 相同（md5），耗时变化在每次运行的波动范围内，所以不另外声明，上面的数字不变。
+ 
+ ![耗时：原版、早期快速路径与快速路径](img/perf-walltime.svg)
+ 
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 17cb8be..d8780bf 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -20,7 +20,8 @@
+ 
+ 加上的參數都在開關表裡：`--dit-cache-mb 6144`（md5 相同，峰值約 9.8 GB，而非 6.1 GB）、融合的 int8 影片解碼器
+ （相對 bf16 的 PSNR 51.9 dB）與 GEMM tile（md5 相同；兩組快速路徑的 mp4 與 WAV 都相同）。`--w8a8-prefetch` 的預取重疊修正隨圖片路徑一起加入，在這一輪
+-之前已讓這個指令從 102.2 s 降到 95.8 s（3 次與 4 次的中位數，輸出相同）。
++之前已讓這個指令從 102.2 s 降到 95.8 s（3 次與 4 次的中位數，輸出相同）。這一輪之後 skill 另外加上
++`--w8a8-fc2-split-k 2`：mp4 與 WAV 相同（md5），時間的變化在每次執行的差異範圍內，所以不另外宣稱，上面的數字不變。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](img/perf-walltime.svg)
+ 

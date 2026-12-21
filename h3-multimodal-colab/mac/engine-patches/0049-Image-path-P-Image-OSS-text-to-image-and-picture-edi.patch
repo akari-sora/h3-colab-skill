@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:22:09 +0800
-Subject: [PATCH 49/79] Image path: P-Image-OSS text-to-image and picture
+Subject: [PATCH 49/80] Image path: P-Image-OSS text-to-image and picture
  editing (image_cli; off unless called)
 
 New modules beside the video path (image_pipeline, image_text_encoder, image_vae, image_cli): the P-Image-OSS DiT

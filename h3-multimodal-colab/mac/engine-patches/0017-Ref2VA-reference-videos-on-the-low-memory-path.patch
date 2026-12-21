@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 19:03:32 +0800
-Subject: [PATCH 17/79] Ref2VA reference videos on the low-memory path
+Subject: [PATCH 17/80] Ref2VA reference videos on the low-memory path
 
 --ref-video adds a reference video: decoded with ffmpeg at 24 fps (rotation
 applied), cut to the target's length and down to 17n+5 frames, VAE-encoded
