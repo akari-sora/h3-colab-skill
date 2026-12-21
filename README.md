@@ -38,7 +38,9 @@ AI 會先跟你說明，你同意才安裝。接著問你兩件事（不回答�
 AI 開始時會問你要用 Colab 還是本地。完整說明：**[localguide.md](localguide.md)**。
 
 **Apple Silicon Mac**（M 系列、24 GB 以上統一記憶體）也能在本機跑：用 MLX 引擎，不用 ComfyUI、不用先裝任何東西（`sh scripts/h3mac.sh setup`），
-做**參考生成（圖片、影片、聲音）、延伸、純文字與頭尾格影片**（鎖音、圖片、配音會標成 skipped）。說明在 localguide.md 的「Apple Silicon Mac 版」。
+做**參考生成（圖片、影片、聲音）、延伸、純文字與頭尾格影片、配音（TTS）、鎖音（畫面照一段錄音對嘴）與圖片（P-Image-OSS 文生圖與改圖）**。
+`sh scripts/h3mac.sh caps` 會列出這台裝好、能做的類型；setup 另外準備配音用的 4-bit 權重（約 25 GB）、Ref2VA W8A8 權重（約 18–19 GB）與 P-Image-OSS（約 15 GB）。
+說明在 localguide.md 的「Apple Silicon Mac 版」。
 
 ## 需要什麼
 
