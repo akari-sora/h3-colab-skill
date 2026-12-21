@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:13:41 +0800
+Subject: [PATCH 71/74] --w8a8-fc2-split-k S (video and image CLIs, default 0):
+ fc2 as S K-slices plus one exact reduction, same bits
+
+Apple M6, fc2 GEMM alone: 15,476 rows 129.6 ms -> 80.7 ms (S=2, tile 128/64/4/2), 4,133 rows 34.0 -> 22.1 ms. The
+int32 slices need S x M x N x 4 bytes; above 1 GiB (the largest pictures) fc2 keeps the one-pass kernel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py | 17 +++++++++++
+ minimax_h3_mlx/image_cli.py    |  9 ++++++
+ minimax_h3_mlx/w8a8.py         | 33 ++++++++++++++++++--
+ tests/test_w8a8_splitk.py      | 55 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 111 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_w8a8_splitk.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 8e75b7e..44c32fe 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -640,6 +640,14 @@ def build_parser() -> argparse.ArgumentParser:
+         help="with --w8a8-weights: one int8 GEMM tile for every W8A8 projection (same output bits; Apple M6 fox fast "
+         "path 95.8 -> 92.6 s with 128/64/4/2; default: the per-shape choice)",
+     )
++    parser.add_argument(
++        "--w8a8-fc2-split-k",
++        type=int,
++        default=0,
++        metavar="S",
++        help="with --w8a8-weights: run fc2 as S K-slices plus one exact reduction (2 or 4; same output bits; Apple M6 "
++        "fc2 1.6x at 15k rows; default 0 = one pass)",
++    )
+     parser.add_argument(
+         "--lora-fused-qkv",
+         action="store_true",
+@@ -816,10 +824,19 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 set_w8a8_tile(args.w8a8_tile)
+             except ValueError as exc:
+                 raise SystemExit(str(exc)) from None
++        if args.w8a8_fc2_split_k:
++            from minimax_h3_mlx.w8a8 import set_w8a8_fc2_split_k
++
++            try:
++                set_w8a8_fc2_split_k(args.w8a8_fc2_split_k)
++            except ValueError as exc:
++                raise SystemExit(str(exc)) from None
+     elif args.w8a8_prefetch:
+         raise SystemExit("--w8a8-prefetch needs --w8a8-weights")
+     elif args.w8a8_tile:
+         raise SystemExit("--w8a8-tile needs --w8a8-weights")
++    elif args.w8a8_fc2_split_k:
++        raise SystemExit("--w8a8-fc2-split-k needs --w8a8-weights")
+     if args.w8a8_capture:
+         if not (args.stream_blocks or args.low_memory):
+             raise SystemExit("--w8a8-capture needs --stream-blocks or --low-memory")
+diff --git a/minimax_h3_mlx/image_cli.py b/minimax_h3_mlx/image_cli.py
+index afa14aa..ed5cb0b 100644
+--- a/minimax_h3_mlx/image_cli.py
++++ b/minimax_h3_mlx/image_cli.py
+@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
+     ap.add_argument("--w8a8-tile", default=None, metavar="TM/TN/NSG/SWZ", help="one int8 GEMM tile for every W8A8 "
+                     "projection, DiT and image decoder (same output bits; on the Apple M6 128/64/4/2 was slower for a "
+                     "2K picture and equal at 1K); default: the per-shape choice")
++    ap.add_argument("--w8a8-fc2-split-k", type=int, default=0, metavar="S", help="run fc2 as S K-slices plus one exact "
++                    "reduction (2 or 4; same output bits); default 0 = one pass")
+     ap.add_argument("--dit-cache-mb", type=float, default=0.0)
+     ap.add_argument("--fc2-split-k", type=int, default=0)
+     ap.add_argument("--sdpa-serial-heads", type=int, default=1)
+@@ -192,6 +194,13 @@ def main(argv: list[str] | None = None) -> int:
+             set_w8a8_tile(args.w8a8_tile)
+         except ValueError as exc:
+             raise SystemExit(str(exc)) from None
++    if args.w8a8_fc2_split_k:
++        from .w8a8 import set_w8a8_fc2_split_k
++
++        try:
++            set_w8a8_fc2_split_k(args.w8a8_fc2_split_k)
++        except ValueError as exc:
++            raise SystemExit(str(exc)) from None
+     merged = False
+     if args.w8a8_weights:
+         from .w8a8 import W8A8Store, set_w8a8_prefetch, set_w8a8_weights
+diff --git a/minimax_h3_mlx/w8a8.py b/minimax_h3_mlx/w8a8.py
+index ab96f26..54cf7bf 100644
+--- a/minimax_h3_mlx/w8a8.py
++++ b/minimax_h3_mlx/w8a8.py
+@@ -387,6 +387,14 @@ class W8A8Projection:
+         self.bias = bias
+         n, k = codes.shape
+         self.tile = pick_tile(int(k), int(n))
++        self.split_k = 0  # set on fc2 by attach_block when --w8a8-fc2-split-k is on
++
++    def _gemm(self, q: mx.array, sx: mx.array, out_dtype) -> mx.array:
++        m, n = int(q.shape[0]), int(self.codes.shape[0])
++        s = self.split_k
++        if s > 1 and int(self.codes.shape[1]) % (32 * s) == 0 and s * m * n * 4 <= _SPLIT_K_MAX_BYTES:
++            return int8_gemm_splitk(q, self.codes, sx, self.scale, splits=s, out_dtype=out_dtype, **_SPLIT_K_TILE)
++        return int8_gemm(q, self.codes, sx, self.scale, out_dtype=out_dtype, **self.tile)
+ 
+     def __call__(self, x: mx.array) -> mx.array:
+         if int(x.shape[-1]) != int(self.codes.shape[1]):
+@@ -394,7 +402,7 @@ class W8A8Projection:
+         lead = x.shape[:-1]
+         x2 = x.reshape(-1, x.shape[-1])
+         q, sx = quant_rows_int8_hadamard(x2, self.hb)
+-        y = int8_gemm(q, self.codes, sx, self.scale, out_dtype=x.dtype, **self.tile)
++        y = self._gemm(q, sx, x.dtype)
+         if self.bias is not None:
+             y = y + self.bias.astype(y.dtype)
+         return y.reshape(*lead, y.shape[-1])
+@@ -406,16 +414,35 @@ class W8A8Projection:
+             raise ValueError(f"W8A8 SwiGLU projection expects {2 * k} fused features, got {fused.shape[-1]}")
+         lead = fused.shape[:-1]
+         q, sx = quant_swiglu_rows_int8_hadamard(fused.reshape(-1, 2 * k), self.hb)
+-        y = int8_gemm(q, self.codes, sx, self.scale, out_dtype=fused.dtype, **self.tile)
++        y = self._gemm(q, sx, fused.dtype)
+         if self.bias is not None:
+             y = y + self.bias.astype(y.dtype)
+         return y.reshape(*lead, y.shape[-1])
+ 
+ 
++# --w8a8-fc2-split-k: fc2 (K = 14,336, the one projection far below the int8 peak) runs as split-K slices plus one exact
++# reduction (same bits). Apple M6, fc2 GEMM alone at 15,476 rows: 129.6 ms one pass (110.1 ms at tile 128/64/4/2) ->
++# 80.7 ms with 2 slices at 128/64/4/2 (scripts/probe_fc2_splitk.py). The int32 slices need splits x M x N x 4 bytes;
++# above _SPLIT_K_MAX_BYTES (the largest pictures) fc2 keeps the one-pass kernel.
++_FC2_SPLIT_K = 0
++_SPLIT_K_TILE = dict(tm=128, tn=64, nsg=4, swz=2)
++_SPLIT_K_MAX_BYTES = 1 << 30
++
++
++def set_w8a8_fc2_split_k(splits: int) -> None:
++    global _FC2_SPLIT_K
++    if splits not in (0, 1, 2, 4):
++        raise ValueError(f"--w8a8-fc2-split-k must be 0, 2 or 4, got {splits}")
++    _FC2_SPLIT_K = int(splits)
++
++
+ def attach_block(block, projections: dict | None) -> None:
+     """Route a TransformerBlock's four projections through W8A8 (``None`` restores the default path)."""
+     for path, (owner, attr) in LAYERS.items():
+-        setattr(getattr(block, owner), attr, None if projections is None else projections.get(path))
++        proj = None if projections is None else projections.get(path)
++        if proj is not None and path == "mlp.fc2":
++            proj.split_k = _FC2_SPLIT_K
++        setattr(getattr(block, owner), attr, proj)
+ 
+ 
+ class W8A8Store:
+diff --git a/tests/test_w8a8_splitk.py b/tests/test_w8a8_splitk.py
+new file mode 100644
+index 0000000..d9b5ea5
+--- /dev/null
++++ b/tests/test_w8a8_splitk.py
+@@ -0,0 +1,55 @@
++"""--w8a8-fc2-split-k: split-K int8 GEMM gives the same bits as one pass; attach_block sets it on fc2 only."""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++import mlx.core as mx
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from minimax_h3_mlx import w8a8  # noqa: E402
++from minimax_h3_mlx.w8a8 import W8A8Projection, attach_block, convert_weight, set_w8a8_fc2_split_k  # noqa: E402
++
++
++def main() -> int:
++    mx.random.seed(2)
++    n, k, m = 320, 1024, 333
++    codes, scale, hb = convert_weight((mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16))
++    proj = W8A8Projection(codes, scale, hb)
++    x = (mx.random.normal((m, k)) * 0.5).astype(mx.bfloat16)
++    fused = (mx.random.normal((m, 2 * k)) * 0.5).astype(mx.bfloat16)
++    ref_x, ref_f = proj(x), proj.swiglu(fused)
++    for s in (2, 4):
++        proj.split_k = s
++        assert mx.array_equal(proj(x), ref_x).item(), s
++        assert mx.array_equal(proj.swiglu(fused), ref_f).item(), s
++    saved = w8a8._SPLIT_K_MAX_BYTES
++    w8a8._SPLIT_K_MAX_BYTES = 1  # over the cap: the one-pass kernel, same bits
++    try:
++        assert mx.array_equal(proj(x), ref_x).item()
++    finally:
++        w8a8._SPLIT_K_MAX_BYTES = saved
++    print("ok   split-K 2 and 4 and the over-cap fallback give the one-pass bits (plain and SwiGLU input)")
++    block = SimpleNamespace(attn=SimpleNamespace(), mlp=SimpleNamespace())
++    projs = {path: W8A8Projection(codes, scale, hb) for path in w8a8.LAYERS}
++    set_w8a8_fc2_split_k(2)
++    try:
++        attach_block(block, projs)
++        assert block.mlp.w8a8_fc2.split_k == 2
++        assert all(projs[p].split_k == 0 for p in w8a8.LAYERS if p != "mlp.fc2")
++    finally:
++        set_w8a8_fc2_split_k(0)
++    for bad in (3, 8, -1):
++        try:
++            set_w8a8_fc2_split_k(bad)
++        except ValueError:
++            continue
++        raise AssertionError(bad)
++    print("ok   attach_block sets the split on fc2 only; other split counts are refused")
++    print("\nall ok")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

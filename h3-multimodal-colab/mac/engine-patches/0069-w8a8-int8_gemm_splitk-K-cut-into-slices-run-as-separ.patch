@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:50:17 +0800
+Subject: [PATCH 69/74] w8a8: int8_gemm_splitk, K cut into slices run as
+ separate threadgroups plus one exact reduction (same bits); probe uses it
+
+Not wired into any projection yet: scripts/probe_fc2_splitk.py decides whether fc2 (K = 14,336) gains on the M6.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/w8a8.py      | 93 +++++++++++++++++++++++++++++++++++++
+ scripts/probe_fc2_splitk.py | 30 +++++-------
+ 2 files changed, 104 insertions(+), 19 deletions(-)
+
+diff --git a/minimax_h3_mlx/w8a8.py b/minimax_h3_mlx/w8a8.py
+index b245e09..ab96f26 100644
+--- a/minimax_h3_mlx/w8a8.py
++++ b/minimax_h3_mlx/w8a8.py
+@@ -81,6 +81,66 @@ _GEMM_SRC = r"""
+     }
+   }
+ """
++# split-K: threadgroup (tile, split) computes the int32 partial product over K-slice `split` and stores it; the
++# reduction adds the slices (int32, exact, so the result is bit-identical to one pass) and applies the same epilogue.
++_GEMM_SPLITK_SRC = r"""
++  const int M = a_shape[0];
++  const int K = a_shape[1];
++  const int N = b_shape[0];
++  const int KC = K / KS;
++  const int tiles_n = (N + TN - 1) / TN;
++  const int tiles_m = (M + TM - 1) / TM;
++  const int tiles = tiles_n * tiles_m;
++  int tid = threadgroup_position_in_grid.x;
++  const int split = tid / tiles;
++  tid -= split * tiles;
++  int group = tid / (SWZ * tiles_n);
++  int in_group = tid - group * SWZ * tiles_n;
++  int rows_here = min(SWZ, tiles_m - group * SWZ);
++  int tm = group * SWZ + in_group % rows_here;
++  int tn = in_group / rows_here;
++  if (tm >= tiles_m || tn >= tiles_n) return;
++
++  const int k0 = split * KC;
++  auto tA = metal::tensor<device AT, metal::dextents<int32_t, 2>, metal::tensor_inline>(
++      (device AT*)a + k0, metal::dextents<int32_t, 2>(KC, M), metal::array<int32_t, 2>({1, K}));
++  auto tB = metal::tensor<device BT, metal::dextents<int32_t, 2>, metal::tensor_inline>(
++      (device BT*)b + k0, metal::dextents<int32_t, 2>(KC, N), metal::array<int32_t, 2>({1, K}));
++  const int m0 = tm * TM, n0 = tn * TN;
++
++  constexpr auto desc = matmul2d_descriptor(TM, TN, static_cast<int>(metal::dynamic_extent), false, true, RELAX);
++  matmul2d<desc, metal::execution_simdgroups<NSG>> op;
++  auto cT = op.template get_destination_cooperative_tensor<decltype(tA.slice(0, 0)), decltype(tB.slice(0, 0)), CT>();
++  for (uint16_t i = 0; i < cT.get_capacity(); ++i) cT[i] = CT(0);
++  if (m0 + TM <= M) {
++    auto mA = tA.template slice<metal::dynamic_extent, TM>(0, m0);
++    auto mB = tB.template slice<metal::dynamic_extent, TN>(0, n0);
++    op.run(mA, mB, cT);
++  } else {
++    auto mA = tA.slice(0, m0);
++    auto mB = tB.slice(0, n0);
++    op.run(mA, mB, cT);
++  }
++  device int* out = part + (size_t)split * M * N;
++  for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
++    if (cT.is_valid_element(i)) {
++      auto idx = cT.get_multidimensional_index(i);
++      int n = n0 + idx[0];
++      int m = m0 + idx[1];
++      if (m < M && n < N) out[(size_t)m * N + n] = int(cT[i]);
++    }
++  }
++"""
++_SPLITK_REDUCE_SRC = r"""
++  const uint e = thread_position_in_grid.x;
++  const uint N = sb_shape[0];
++  const uint MN = part_shape[0] / KS;
++  if (e >= MN) return;
++  int acc = part[e];
++  for (int s = 1; s < KS; ++s) acc += part[(size_t)s * MN + e];
++  const uint m = e / N, n = e - m * N;
++  y[e] = static_cast<OT>(float(acc) * float(sa[m]) * float(sb[n]));
++"""
+ _QROT_SRC = r"""
+   // one threadgroup per row; each simdgroup rotates HB = 32*EPL contiguous values at a time
+   const int K = x_shape[1];
+@@ -143,6 +203,8 @@ _QROT_SWIGLU_SRC = (
+ assert _QROT_SWIGLU_SRC.count("x_shape[1] / 2") == 1 and "metal::exp(-g)" in _QROT_SWIGLU_SRC
+ 
+ _gemm_kernel = None
++_gemm_splitk_kernel = None
++_splitk_reduce_kernel = None
+ _qrot_kernel = None
+ _qrot_swiglu_kernel = None
+ 
+@@ -248,6 +310,37 @@ def int8_gemm(a, b, sa, sb, *, tm=256, tn=64, nsg=8, swz=2, out_dtype=mx.bfloat1
+         output_shapes=[(m, n)], output_dtypes=[out_dtype])[0]
+ 
+ 
++def int8_gemm_splitk(a, b, sa, sb, *, splits, tm=128, tn=64, nsg=4, swz=1, out_dtype=mx.bfloat16):
++    """``int8_gemm`` with K cut into ``splits`` slices run as separate threadgroups (more, smaller tiles for a long K),
++    then one pass that adds the int32 slices and applies the scales: the same bits as ``int8_gemm``.
++
++    Requirements: K % (32 * splits) == 0 and N % tn == 0.
++    """
++    global _gemm_splitk_kernel, _splitk_reduce_kernel
++    if _gemm_splitk_kernel is None:
++        _gemm_splitk_kernel = mx.fast.metal_kernel(
++            name="w8a8_gemm_splitk", input_names=["a", "b"], output_names=["part"],
++            source=_GEMM_SPLITK_SRC, header=_HEADER, ensure_row_contiguous=True)
++        _splitk_reduce_kernel = mx.fast.metal_kernel(
++            name="w8a8_splitk_reduce", input_names=["part", "sa", "sb"], output_names=["y"],
++            source=_SPLITK_REDUCE_SRC, ensure_row_contiguous=True)
++    m, k = a.shape
++    n = b.shape[0]
++    if n % tn or k % (32 * splits):
++        raise ValueError(f"split-K GEMM needs N % {tn} == 0 and K % {32 * splits} == 0, got N={n} K={k}")
++    tiles = ((m + tm - 1) // tm) * ((n + tn - 1) // tn)
++    part = _gemm_splitk_kernel(
++        inputs=[a, b],
++        template=[("AT", mx.int8), ("BT", mx.int8), ("CT", mx.int32), ("TM", tm), ("TN", tn), ("NSG", nsg),
++                  ("SWZ", swz), ("KS", splits), ("RELAX", False)],
++        grid=(tiles * splits * nsg * 32, 1, 1), threadgroup=(nsg * 32, 1, 1),
++        output_shapes=[(splits * m * n,)], output_dtypes=[mx.int32])[0]
++    return _splitk_reduce_kernel(
++        inputs=[part, sa, sb], template=[("OT", out_dtype), ("KS", splits)],
++        grid=(m * n, 1, 1), threadgroup=(256, 1, 1),
++        output_shapes=[(m, n)], output_dtypes=[out_dtype])[0]
++
++
+ def quant_rows_int8_hadamard(x: mx.array, hb: int, nsgq: int = 8) -> tuple[mx.array, mx.array]:
+     """Rotate each row by H (block hb) and quantize symmetric int8 per row: (codes [M, K], scale [M])."""
+     global _qrot_kernel
+diff --git a/scripts/probe_fc2_splitk.py b/scripts/probe_fc2_splitk.py
+index b730cac..f5655a5 100644
+--- a/scripts/probe_fc2_splitk.py
++++ b/scripts/probe_fc2_splitk.py
+@@ -1,11 +1,8 @@
+ #!/usr/bin/env python3
+-"""Would split-K help the W8A8 fc2 GEMM (K = 14,336)? Time it whole and as S independent K-slices (each slice a full
+-int8 GEMM on contiguous halves/quarters, which is what a split-K kernel would run), interleaved.
++"""Does split-K help the W8A8 fc2 GEMM (K = 14,336)? The one-pass kernel at the engine tile and at 128/64/4/2 vs
++``int8_gemm_splitk`` (S = 2, 4; reduction included) at a few tiles, interleaved, with a bit-identity check.
+ 
+     python scripts/probe_fc2_splitk.py [--rows 4133 15476] [--rounds 7]
+-
+-The slices' int32 partial sums add up exactly to the whole product, so a split-K kernel is bit-exact; the
+-reduction pass (read S x M x N int32, write bf16) is not timed here and is listed as its byte count.
+ """
+ 
+ from __future__ import annotations
+@@ -20,7 +17,7 @@ import mlx.core as mx
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ from minimax_h3_mlx.config import DiTConfig  # noqa: E402
+-from minimax_h3_mlx.w8a8 import int8_gemm, pick_tile  # noqa: E402
++from minimax_h3_mlx.w8a8 import int8_gemm, int8_gemm_splitk, pick_tile  # noqa: E402
+ 
+ TILES = [dict(tm=128, tn=64, nsg=4, swz=1), dict(tm=128, tn=64, nsg=4, swz=2), dict(tm=256, tn=32, nsg=4, swz=1)]
+ 
+@@ -47,16 +44,14 @@ def main() -> int:
+         a = mx.random.randint(-127, 127, (m, k)).astype(mx.int8)
+         sa = mx.ones((m,), mx.float32)
+         mx.eval(a)
+-        arms = {}
+-        for s in (1, 2, 4):
+-            ks = k // s
+-            parts = [(mx.contiguous(a[:, i * ks:(i + 1) * ks]), mx.contiguous(b[:, i * ks:(i + 1) * ks])) for i in range(s)]
+-            mx.eval(parts)
++        arms = {"S=1 engine": lambda: int8_gemm(a, b, sa, sb, **pick_tile(k, n)),
++                "S=1 128/64/4/2": lambda: int8_gemm(a, b, sa, sb, tm=128, tn=64, nsg=4, swz=2)}
++        for s in (2, 4):
+             for t in TILES:
+                 label = f"S={s} {t['tm']}/{t['tn']}/{t['nsg']}/{t['swz']}"
+-                arms[label] = (lambda parts=parts, t=t: [int8_gemm(pa, pb, sa, sb, out_dtype=mx.float32, **t)
+-                                                         for pa, pb in parts])
+-        arms["S=1 engine"] = lambda: [int8_gemm(a, b, sa, sb, out_dtype=mx.float32, **pick_tile(k, n))]
++                arms[label] = (lambda s=s, t=t: int8_gemm_splitk(a, b, sa, sb, splits=s, **t))
++        ref = arms["S=1 engine"]()
++        same = {label: bool(mx.array_equal(fn(), ref).item()) for label, fn in arms.items()}
+         for fn in arms.values():
+             mx.eval(fn())
+         times = {label: [] for label in arms}
+@@ -64,13 +59,10 @@ def main() -> int:
+             for label in (list(arms) if r % 2 == 0 else list(reversed(arms))):
+                 times[label].append(timed(arms[label]))
+         ops = 2.0 * m * n * k
+-        print(f"rows {m}: fc2 GEMM ms (median of {args.rounds} interleaved rounds), reduction not included")
++        print(f"rows {m}: fc2 GEMM ms (median of {args.rounds} interleaved rounds, split-K includes its reduction)")
+         for label in arms:
+             t = statistics.median(times[label])
+-            s = int(label.split()[0][2:])
+-            red_mb = s * m * n * 4 / 1e6 if s > 1 else 0
+-            print(f"  {label:22s} {t:7.1f} ms  {ops / t / 1e9:5.1f} TOPS" + (f"  (+ reduction: read {red_mb:.0f} MB)" if s > 1 else ""),
+-                  flush=True)
++            print(f"  {label:22s} {t:7.1f} ms  {ops / t / 1e9:5.1f} TOPS  identical={same[label]}", flush=True)
+         del a
+         mx.clear_cache()
+     return 0

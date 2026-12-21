@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:04:11 +0800
+Subject: [PATCH 73/74] docs: --w8a8-fc2-split-k for pictures (bit-identical);
+ the voice-line lead-in click rule
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/audio-jobs.md | 5 +++++
+ docs/p-image.md    | 1 +
+ 2 files changed, 6 insertions(+)
+
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 79ecc06..03b43e4 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -124,6 +124,11 @@ after the lead-in cut, DNSMOS P.835 on the same audio, n = 2 seeds per line and
+ - The lead-in is found in 38 of 38 clips with `min_lead 0.12, max_resume 2.6, min_start 0.10` (10 of 38 with the
+   thresholds tuned for another sampler, which miss leads of 0.14-0.35 s and pauses up to 2.45 s). With
+   `max_lead 0.5`, three lines generated without a lead-in are not cut (a first sound longer than that is speech).
++- A click inside the pause after the lead-in does not end that pause (`max_click 0.03`: a sound of at most 30 ms
++  followed by at least 0.25 s of quiet). One 4-bit line at seed 3 has one: `嗯` at 0.50-0.88 s, a 30 ms click at
++  1.32 s, the line at 1.98 s. The cut moves from 1.28 s to 1.94 s, so the line no longer starts with the click and
++  0.63 s of quiet. Whisper (small) reads the whole line after either cut. Over 63 voice lines (BF16, 4-bit and W8A8
++  DiTs) it is the only cut that changes.
+ - Voice reference, WeSpeaker ResNet34 cosine similarity to the reference recording (same seeds with and without it):
+   BF16 0.79 / 0.80 with the voice, 0.60 / 0.44 without; 4-bit 0.76 / 0.78 with, 0.69 / 0.47 without; 4-bit at 3 NFE
+   0.75 / 0.73 with. For scale: the same prompt at another seed 0.89, different speakers 0.06-0.35, the 4-bit and BF16
+diff --git a/docs/p-image.md b/docs/p-image.md
+index 4ae4928..10a8790 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -82,6 +82,7 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--dit-resident-gb N` | keep up to N GB of streamed blocks (with their W8A8 projections) after their first forward | same values |
+ | `--w8a8-prefetch` | read block i+1's W8A8 projections while block i runs (since the prefetch-overlap fix the read really overlaps) | bit-identical |
+ | `--w8a8-tile TM/TN/NSG/SWZ` | one int8 GEMM tile for every W8A8 projection | bit-identical; slower for 2K pictures, so not used here |
++| `--w8a8-fc2-split-k S` | the DiT's fc2 (K = 14,336) as S slices of K, each run as its own threadgroups, plus one exact int32 reduction; above 1 GiB of slices fc2 keeps the one-pass kernel | bit-identical (`tests/test_w8a8_splitk.py`); the skill runs pictures with S = 2 |
+ | `--extra-ref-max-pixels 1048576` | pictures 2..N at up to 1 MP in the VAE (picture 1 keeps the canvas area) | changed, identical to the eye in the test below |
+ | `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture, `scripts/bench_picture_encode.py`) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |

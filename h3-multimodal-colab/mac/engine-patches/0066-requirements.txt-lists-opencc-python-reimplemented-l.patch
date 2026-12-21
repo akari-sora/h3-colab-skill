@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:57:09 +0800
-Subject: [PATCH 66/67] requirements.txt lists opencc-python-reimplemented like
+Subject: [PATCH 66/74] requirements.txt lists opencc-python-reimplemented like
  pyproject.toml; the README says what it installs
 
 The voice-line path converts Traditional Chinese text with opencc-python-reimplemented 0.1.7, a dependency in

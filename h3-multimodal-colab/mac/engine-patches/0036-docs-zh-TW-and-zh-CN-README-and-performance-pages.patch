@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:19:59 +0800
-Subject: [PATCH 36/67] docs: zh-TW and zh-CN README and performance pages
+Subject: [PATCH 36/74] docs: zh-TW and zh-CN README and performance pages
 
 README.zh-TW.md is new (full Taiwan-vocabulary translation of the guide);
 both Chinese READMEs get the fork note, the fast-path section and the licence
