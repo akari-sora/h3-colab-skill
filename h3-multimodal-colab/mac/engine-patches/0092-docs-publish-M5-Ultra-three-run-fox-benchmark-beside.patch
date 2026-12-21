@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:27:14 +0800
+Subject: [PATCH 92/94] docs: publish M5 Ultra three-run fox benchmark beside
+ M6 with timings, flags and checksums
+
+---
+ README.md                           |   7 +-
+ README.zh-CN.md                     |   7 +-
+ README.zh-TW.md                     |   7 +-
+ docs/data/m5-ultra-fox.json         | 174 ++++++++++++++++++++++++++++
+ docs/fox-benchmark.md               |  79 +++++++++++++
+ docs/performance.en.md              |   2 +
+ docs/performance.zh-CN.md           |   2 +
+ docs/performance.zh-TW.md           |   2 +
+ examples/m6-24gb-fox-fast/README.md |   3 +
+ 9 files changed, 277 insertions(+), 6 deletions(-)
+ create mode 100644 docs/data/m5-ultra-fox.json
+ create mode 100644 docs/fox-benchmark.md
+
+diff --git a/README.md b/README.md
+index cc7796b..ae128ac 100644
+--- a/README.md
++++ b/README.md
+@@ -10,6 +10,9 @@ English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
+ <b>91.5 s</b> on a Mac mini with an Apple M6 and 24 GB · <b>4.82x</b> against the stock 4-step command (441.3 s) in the
+ same session</sub></p>
+ 
++**Apple M5 Ultra · 256 GB** ran the same fox prompt in **25.10 s** with the fast path and 148.88 s with stock Turbo-v4 (5.93×).
++[Both Macs, commands and raw times](docs/fox-benchmark.md) · Warm caches, three runs per arm. The two recipes produce different clips.
++
+ > This is a fork of [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) (Apache-2.0).
+ > The upstream project, built largely by the [Argus](https://github.com/lbx154/Argus) agent, runs MiniMax-H3 on Apple
+ > Silicon with MLX weight streaming. This fork (branch `mac-m6`) runs text, keyframe and reference modes on a 24 GB
+@@ -131,8 +134,8 @@ The first claim (2026-12-20), before the three flags above and the prefetch-over
+ unprofiled check gave 3.75x.
+ 
+ **Measured on** an Apple M6 Mac mini with 24 GB (the fast path, the modes and the new jobs) and an Apple M5 Ultra with
+-256 GB (voice lines, lip-sync and images). Upstream measured its full-precision and INT8 routes on a 24 GB M4 Pro
+-MacBook Pro. The fast path has not been measured on M1-M4 chips or other memory sizes yet; if you run it, please
++256 GB (fast path, voice lines, lip-sync and images). Upstream measured its full-precision and INT8 routes on a 24 GB M4 Pro
++MacBook Pro. The fast path has not been measured on M1–M4 chips yet; if you run it, please
+ [send your times](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml).
+ 
+ ![Wall clock: stock vs earlier fast path vs fast path](docs/img/perf-walltime.svg)
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 5783c3f..355582d 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -9,6 +9,9 @@
+ <p align="center"><sub>由 MiniMax H3 AI 生成 · 点击播放带声音的 mp4 · 864x480、5.17 秒、立体声 ·
+ 24 GB Apple M6 Mac mini 上 <b>91.5 秒</b> · 同一会话中原版 4 步命令为 441.3 秒，<b>4.82x</b></sub></p>
+ 
++**Apple M5 Ultra · 256 GB** 使用同一段狐狸提示词，快速路径 **25.10 秒**，原版 Turbo-v4 为 148.88 秒（5.93 倍）。
++[两台 Mac 的命令和逐次数据](docs/fox-benchmark.md) · 缓存预热后各跑三次，取中位数。原版和快速路径生成的视频不同。
++
+ > 本仓库是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork。
+ > 上游项目主要由 [Argus](https://github.com/lbx154/Argus) Agent 完成，通过 MLX 权重流式加载在 Apple Silicon 上运行
+ > MiniMax-H3。这个 fork（`mac-m6` 分支）在 24GB 的 Apple M6 Mac mini 上运行文本、关键帧和参考模式（参考模式请看下面的
+@@ -118,8 +121,8 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 第一次结论（2026-12-20）尚未加入上述三个参数和预取重叠修复：狐狸提示词 113.2 s 对 443.1 s（3.91x），语音提示词 113.0 s 对 443.9 s
+ （3.93x），各 3 次交替运行；当时冷启动的第一次运行约 118 秒，不开剖析的检查为 3.75x。
+ 
+-**测试机器：** 24GB 的 Apple M6 Mac mini（快速路径、各模式和新任务）与 256GB 的 Apple M5 Ultra（配音、对口型和图片）。
+-上游的满精度和 INT8 路线是在 24GB 的 M4 Pro MacBook Pro 上测的。快速路径还没在 M1-M4 芯片或其他内存容量上测过；
++**测试机器：** 24GB 的 Apple M6 Mac mini（快速路径、各模式和新任务）与 256GB 的 Apple M5 Ultra（快速路径、配音、对口型和图片）。
++上游的满精度和 INT8 路线是在 24GB 的 M4 Pro MacBook Pro 上测的。快速路径还没在 M1–M4 芯片上测过；
+ 如果你跑了，请[提交你的耗时](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。
+ 
+ ![耗时：原版、早期快速路径与快速路径](docs/img/perf-walltime.svg)
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 23e595e..d569dab 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -9,6 +9,9 @@
+ <p align="center"><sub>以 MiniMax H3 AI 生成 · 點圖播放含聲音的 mp4 · 864x480、5.17 秒、立體聲 ·
+ 24 GB Apple M6 Mac mini 上 <b>91.5 秒</b> · 同一工作階段的原始 4 步指令為 441.3 秒，<b>4.82x</b></sub></p>
+ 
++**Apple M5 Ultra · 256 GB** 跑同一段狐狸提示詞，快速路徑 **25.10 秒**，原始 Turbo-v4 為 148.88 秒（5.93 倍）。
++[兩台 Mac 的指令與逐次數據](docs/fox-benchmark.md) · 快取預熱後各跑三次，取中位數。原始與快速路徑生成的影片不同。
++
+ > 本儲存庫是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork。
+ > 上游專案主要由 [Argus](https://github.com/lbx154/Argus) agent 打造，透過 MLX 權重串流在 Apple Silicon 上執行
+ > MiniMax-H3。這個 fork（`mac-m6` 分支）在 24GB Apple M6 Mac mini 上跑文字、關鍵影格與參考模式（參考模式請看下面的 Ref2VA
+@@ -119,8 +122,8 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 第一次加速宣稱（2026-12-20）尚未加入上述三個參數與預取重疊修正：狐狸提示詞 113.2 s 對 443.1 s（3.91x），語音提示詞 113.0 s 對
+ 443.9 s（3.93x），各 3 次交錯執行；當時冷啟動的第一次執行約 118 秒，不開剖析的檢查為 3.75x。
+ 
+-**量測機器：** 24GB 的 Apple M6 Mac mini（快速路徑、各模式與新工作）與 256GB 的 Apple M5 Ultra（配音、對嘴與圖片）。
+-上游的滿精度與 INT8 路線是在 24GB 的 M4 Pro MacBook Pro 上量測的。快速路徑還沒在 M1-M4 晶片或其他記憶體容量上量測過；
++**量測機器：** 24GB 的 Apple M6 Mac mini（快速路徑、各模式與新工作）與 256GB 的 Apple M5 Ultra（快速路徑、配音、對嘴與圖片）。
++上游的滿精度與 INT8 路線是在 24GB 的 M4 Pro MacBook Pro 上量測的。快速路徑還沒在 M1–M4 晶片上量測過；
+ 如果你跑了，請[回報你的時間](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。
+ 
+ ![總耗時：原始設定、先前的快速路徑與快速路徑](docs/img/perf-walltime.svg)
+diff --git a/docs/data/m5-ultra-fox.json b/docs/data/m5-ultra-fox.json
+new file mode 100644
+index 0000000..5fb024b
+--- /dev/null
++++ b/docs/data/m5-ultra-fox.json
+@@ -0,0 +1,174 @@
++{
++  "schema_version": 1,
++  "date": "2026-12-22",
++  "engine": "0eebdade747f8c5eb6a2576ecf93d210a689494d",
++  "machine": "Apple M5 Ultra, 256 GB unified memory, macOS 27.2.1, Python 3.12.16, MLX 0.32.0",
++  "prompt": "examples/int8-turbo-768x448/prompt.txt",
++  "seed": 43,
++  "resolution": "864x480",
++  "frames": 124,
++  "fps": 24,
++  "requested_s": 5,
++  "timing": "Fresh process per clip, /usr/bin/time -l real around scripts/generate.py. Includes model loading through MP4 mux. Existing weights and stores. Both timed arms include --forward-profile-json.",
++  "warmup_s": {
++    "fast_unprofiled": 27.57,
++    "stock_profiled": 147.27
++  },
++  "order": [
++    "1S",
++    "1F",
++    "2F",
++    "2S",
++    "3S",
++    "3F"
++  ],
++  "arms": {
++    "S": {
++      "name": "stock",
++      "runs_s": [
++        147.36,
++        149.84,
++        148.88
++      ],
++      "peak_footprint_bytes": [
++        8525794520,
++        8757382192,
++        8654196048
++      ],
++      "mp4_sha256": "5bce8d5f5d0bf9da727831ce2b9014c561293cb4ff05ad89d9a05e6997b453f5",
++      "wav_sha256": "cf516accdf4af7040538b88754a570a774f845c38c82042abe0bcafab46dccf3",
++      "flags": [
++        "--checkpoint",
++        "models/MiniMax-H3/FL2VA",
++        "--transformer",
++        "models/MiniMax-H3-MLX-Argus-Calibrated-INT8",
++        "--text-encoder",
++        "models/MiniMax-H3-MLX-TextEncoder-4bit",
++        "--turbo-lora",
++        "models/MiniMax-H3-Turbo-v4-step600-EMA-MLX",
++        "--turbo-lora-scale",
++        "1.0",
++        "--steps",
++        "5",
++        "--profile",
++        "quality",
++        "--low-memory",
++        "--stream-blocks",
++        "--stream-block-group-size",
++        "1",
++        "--no-block-cache",
++        "--memory-limit-gb",
++        "16",
++        "--memory-pressure-guard",
++        "--dense-dequant-profile",
++        "off",
++        "--video-vae-dtype",
++        "bfloat16",
++        "--require-muxed-mp4",
++        "--resolution",
++        "864x480",
++        "--duration",
++        "5",
++        "--seed",
++        "43"
++      ]
++    },
++    "F": {
++      "name": "fast",
++      "runs_s": [
++        25.11,
++        25.1,
++        25.06
++      ],
++      "peak_footprint_bytes": [
++        9959902016,
++        9961065208,
++        9960934136
++      ],
++      "mp4_sha256": "d18ea0d14f0af0f099f8c979c399f5d11220a3908fe7091e47452096dd196af2",
++      "wav_sha256": "ebb23a3c1f65fa74569972e3284be3a5062542d63a51e03b318a75aeff93a152",
++      "flags": [
++        "--seed",
++        "43",
++        "--checkpoint",
++        "models/MiniMax-H3/FL2VA",
++        "--transformer",
++        "models/MiniMax-H3-MLX-Argus-Calibrated-INT8",
++        "--text-encoder",
++        "models/MiniMax-H3-MLX-TextEncoder-4bit",
++        "--w8a8-weights",
++        "models/H3-W8A8-hadamard",
++        "--turbo-lora",
++        "models/pdmd_2NFE_lora/lora_model_0.safetensors",
++        "--turbo-lora-scale",
++        "1.0",
++        "--turbo-lora-alpha",
++        "128",
++        "--profile",
++        "quality",
++        "--steps",
++        "3",
++        "--sigma-shift-video",
++        "12",
++        "--sigma-shift-audio",
++        "6",
++        "--draft-resolution",
++        "448x256",
++        "--draft-upsample",
++        "bilinear",
++        "--audio-extra-steps",
++        "1",
++        "--audio-extra-context",
++        "none",
++        "--resolution",
++        "864x480",
++        "--duration",
++        "5",
++        "--low-memory",
++        "--stream-blocks",
++        "--stream-block-group-size",
++        "1",
++        "--no-block-cache",
++        "--memory-limit-gb",
++        "16",
++        "--memory-pressure-guard",
++        "--dense-dequant-profile",
++        "off",
++        "--fc2-split-k",
++        "4",
++        "--video-vae-dtype",
++        "bfloat16",
++        "--video-vae-cache-mb",
++        "256",
++        "--video-vae-fast-qk-norm",
++        "--video-vae-rope-cache",
++        "--video-vae-decode-overlap",
++        "32",
++        "--video-vae-tight-tiles",
++        "--video-vae-w8a8",
++        "fused",
++        "--video-vae-decoder-only",
++        "--video-vae-param-cache",
++        "cache/vae-params",
++        "--text-encoder-fast-stream",
++        "--adaln-disk-cache",
++        "cache/adaln",
++        "--lora-fused-qkv",
++        "--sdpa-out-concat",
++        "--lora-fused-swiglu",
++        "--lora-fused-residual",
++        "--adaln-affine-metal",
++        "--w8a8-prefetch",
++        "--dit-cache-mb",
++        "6144",
++        "--w8a8-tile",
++        "128/64/4/2",
++        "--w8a8-fc2-split-k",
++        "2",
++        "--audio-loudness-lufs",
++        "-16",
++        "--require-muxed-mp4"
++      ]
++    }
++  }
++}
+diff --git a/docs/fox-benchmark.md b/docs/fox-benchmark.md
+new file mode 100644
+index 0000000..25e1b23
+--- /dev/null
++++ b/docs/fox-benchmark.md
+@@ -0,0 +1,79 @@
++# The fox benchmark on two Macs
++
++How long does one local text-to-video request take, including stereo audio? Both Macs used the same
++[fox prompt](../examples/int8-turbo-768x448/prompt.txt), seed 43 and 864×480 canvas. A 5 s request produces
++124 frames at 24 fps (5.17 s). The fox clip has ambience and music, with no dialogue.
++
++| Machine | Stock Turbo-v4, 4 video evaluations | Fast pDMD, 2 video evaluations | Stock time / fast time |
++|---|---:|---:|---:|
++| Apple M6 Mac mini, 24 GB | 441.29 s | 91.46 s | **4.82×** |
++| Apple M5 Ultra, 256 GB | 148.88 s | 25.10 s | **5.93×** |
++
++Each row compares medians from a single session on that machine. We interleaved three runs per configuration,
++with caches warm and a fresh process for each clip. Both arms used `--forward-profile-json`. The clock is
++`/usr/bin/time -l` real time around the engine process, from loading through MP4 mux. Downloads, weight
++conversion and warm-ups are excluded. The two sessions used different hardware, OS versions and dates.
++
++The stock command uses the calibrated INT8 DiT with Turbo-v4. The opt-in fast path combines W8A8, a
++448×256 draft followed by a full-resolution pass, an extra audio-only pass, a fused int8 video decoder
++and Metal kernel optimizations. **The two commands produce different clips.** Their ratio describes the
++whole recipe. It does not isolate the kernels or establish equivalent quality.
++
++[Stock MP4](../examples/m6-24gb-fox-fast/fox-864x480-stock.mp4) ·
++[Fast MP4](../examples/m6-24gb-fox-fast/fox-864x480-fast.mp4) ·
++[SHA-256](../examples/m6-24gb-fox-fast/SHA256SUMS) · AI-generated with MiniMax H3.
++
++## Individual runs in seconds
++
++| Machine | Stock | Fast |
++|---|---|---|
++| [M6 data](data/m6-fast-path.json) | 441.29, 441.37, 440.22 | 91.38, 91.46, 91.65 |
++| [M5 Ultra data and flags](data/m5-ultra-fox.json) | 147.36, 149.84, 148.88 | 25.11, 25.10, 25.06 |
++
++- **M6**, 2026-12-21, macOS 27.3, MLX 0.32.0. Use the `same_session` rows `stock` and `fast_tile`.
++  The MP4 and WAV hashes matched across repeats of each command. See the [M6 controls](performance.en.md#same-session-control-2026-12-21).
++- **M5 Ultra**, 2026-12-22, macOS 27.2.1, MLX 0.32.0, Python 3.12.16. Public engine
++  [`0eebdad`](https://github.com/akari-sora/minimax-h3-mac/tree/0eebdade747f8c5eb6a2576ecf93d210a689494d) with existing local weights.
++  One warm-up per arm, then stock, fast, fast, stock, stock, fast. Within each arm all MP4 and WAV SHA-256
++  hashes matched across repeats. Each MP4 also matched its corresponding published M6 example byte for byte.
++  The M5 Ultra quickstart includes `--w8a8-fc2-split-k 2`, added after the M6 measurements.
++  The M6 follow-up found no timing gain beyond run-to-run variation for that flag on video.
++
++## Reproduce the M5 Ultra commands
++
++Review the [model licence](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) first.
++Follow the [fast-path quickstart](../README.md#quickstart-the-fast-path) through the one-time store builds.
++For the stock arm, also download the native Turbo-v4 adapter. From the repository root run
++
++```bash
++hf download water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX \
++  --revision 9771f9c606a50671bb94ee57191461602f02d1fc \
++  --local-dir models/MiniMax-H3-Turbo-v4-step600-EMA-MLX
++```
++
++The following optional benchmark runs eight full generations in sequence. It reads both argument lists
++from the published data and creates a new output directory each time. The first two runs warm the caches.
++For a single fast clip use the quickstart instead.
++
++```bash
++python - <<'PYTHON'
++import json, subprocess, sys, tempfile
++from pathlib import Path
++
++bench = json.loads(Path('docs/data/m5-ultra-fox.json').read_text())
++prompt = Path(bench['prompt']).read_text().strip()
++out = Path(tempfile.mkdtemp(prefix='fox-', dir='.'))
++print(out, flush=True)
++for tag in ['warmF', 'warmS', *bench['order']]:
++    flags = bench['arms'][tag[-1]]['flags']
++    cmd = [sys.executable, 'scripts/generate.py', prompt, *flags, '--output', str(out / (tag + '.mp4'))]
++    if tag != 'warmF':
++        cmd.extend(['--forward-profile-json', str(out / (tag + '.profile.json'))])
++    subprocess.run(['/usr/bin/time', '-l', '-o', str(out / (tag + '.time')), *cmd], check=True)
++    print(tag, (out / (tag + '.time')).read_text().splitlines()[0], flush=True)
++PYTHON
++```
++
++Compare each timed MP4 with the matching checksum above using `shasum -a 256`. Results on other devices
++and software versions may differ. [Report a run](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)
++with your hardware, flags, cache state and all individual times.
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index b9e89e8..4b41293 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -1,5 +1,7 @@
+ # Two-step fast path on an Apple M6 Mac mini, 24 GB
+ 
++[M5 Ultra and M6 results](fox-benchmark.md) · On a 256 GB M5 Ultra the fox medians were 148.88 s stock and 25.10 s fast (5.93×).
++
+ On an Apple M6 Mac mini with 24 GB, the fast path as the skill runs it makes an 864x480, 5-second clip with stereo
+ audio in **91.5 s instead of 441.3 s (4.82x)** for the fox prompt, against a same-session control (below). Every
+ switch is a command-line flag and is off by default, so the stock path is unchanged.
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index 07c445a..c3510f5 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -1,5 +1,7 @@
+ # 24GB Apple M6 Mac mini 上的两步快速路径
+ 
++[两台 Mac 的实测和复现命令](fox-benchmark.md) · 256 GB M5 Ultra 狐狸视频的中位数为原版 148.88 秒、快速 25.10 秒（5.93 倍）。
++
+ 在一台 24GB 内存的 Apple M6 Mac mini 上，skill 实际运行的快速路径生成一段 864x480、5 秒、带立体声音频的视频：
+ 狐狸提示词用时 **91.5 s，而不是 441.3 s（4.82x）**，对照在同一会话中（见下）。每个开关都是命令行参数，默认关闭，
+ 所以原版路径保持不变。
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 2f812d0..996ec75 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -1,5 +1,7 @@
+ # 在 24GB Apple M6 Mac mini 上的兩步快速路徑
+ 
++[兩台 Mac 的實測與重現指令](fox-benchmark.md) · 256 GB M5 Ultra 狐狸影片的中位數為原始 148.88 秒、快速 25.10 秒（5.93 倍）。
++
+ 在 24GB 記憶體的 Apple M6 Mac mini 上，skill 實際執行的快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：
+ 狐狸提示詞**只要 91.5 s，原本需 441.3 s（4.82x）**，對照組在同一工作階段（見下）。每個開關都是命令列參數，預設關閉，
+ 所以原本的路徑完全不變。
+diff --git a/examples/m6-24gb-fox-fast/README.md b/examples/m6-24gb-fox-fast/README.md
+index 3154072..9cc4784 100644
+--- a/examples/m6-24gb-fox-fast/README.md
++++ b/examples/m6-24gb-fox-fast/README.md
+@@ -26,3 +26,6 @@ these two clips, built with `scripts/make_fox_compare.sh` (see
+ 
+ The teaser at the top of the README ([`docs/img/m6-fox-fast-teaser.webp`](../../docs/img/m6-fox-fast-teaser.webp))
+ is this clip scaled to 560 px at 10 fps, without sound.
++
++On a 256 GB Apple M5 Ultra both commands reproduced the corresponding M6 MP4 checksums.
++[Full comparison and reproduction steps](../../docs/fox-benchmark.md) (148.88 s stock, 25.10 s fast, medians of three).

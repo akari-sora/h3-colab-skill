@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:23:30 +0800
+Subject: [PATCH 90/94] docs: pin the Ref2VA conversion inputs and qualify
+ benchmark coverage
+
+---
+ README.md                    | 17 ++++++++---------
+ README.zh-CN.md              | 13 ++++++-------
+ README.zh-TW.md              | 13 ++++++-------
+ docs/audio-jobs.md           | 25 +++++++++++++++----------
+ docs/data/new-job-types.json |  2 +-
+ docs/p-image.md              |  8 ++++----
+ docs/performance.en.md       |  3 ++-
+ docs/performance.zh-CN.md    |  2 +-
+ docs/performance.zh-TW.md    |  2 +-
+ 9 files changed, 44 insertions(+), 41 deletions(-)
+
+diff --git a/README.md b/README.md
+index f2aecaa..cc7796b 100644
+--- a/README.md
++++ b/README.md
+@@ -102,12 +102,11 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ </details>
+ 
+-> **Ref2VA drift and the fix (2026-12-21):** Ref2VA video made with the v0.1 Ref2V Turbo adapter (Comfy-Org, 4 steps)
+-> shifts the subject sideways over the clip: reference pictures, voice or video, extend, and lip-sync to a recording.
+-> The cause is that adapter, not this port. LightX2V's Ref2V Turbo 4-step v1.0 768p adapter keeps the subject centred
+-> with the same picture, prompt, seed and canvas (sideways shift -0.2 px against -182 px with v0.1, one clip each).
+-> Download and convert it as in [docs/audio-jobs.md](docs/audio-jobs.md#ref2va-the-v10-768p-adapter) and pass it as `--turbo-lora`.
+-> Voice lines are sound only and keep v0.1. The agent skill switches to v1.0 in its next update.
++> **Ref2VA video can drift sideways.** In a 480×864 test with the same picture, prompt and seed, horizontal
++> displacement was −182 px with Comfy-Org v0.1 and −0.2 px with LightX2V v1.0 768p (one clip per adapter).
++> Reference inputs, extensions and recording-driven video share this path. To try v1.0 manually, follow the
++> [conversion instructions](docs/audio-jobs.md#ref2va-the-v10-768p-adapter) and set `--turbo-lora`.
++> The published skill still uses v0.1. Audio-only voice lines also use v0.1.
+ 
+ ## New: 4.8x faster on a 24 GB Apple M6 (fast path, opt-in)
+ 
+@@ -127,7 +126,7 @@ the skill runs: the two-step preset below plus `--dit-cache-mb 6144`, `--video-v
+ `--w8a8-fc2-split-k 2`: same output, timing within run-to-run variation. Its 6 GB buffer cache raises peak memory to about 10 GB (6.1 GB without it; stock 7.9-8.5
+ GB).
+ 
+-The first claim (2026-12-20), without those two flags, was 113.2 s against 443.1 s for the fox prompt (3.91x) and
++The first claim (2026-12-20), before the three flags above and the prefetch-overlap fix, was 113.2 s against 443.1 s for the fox prompt (3.91x) and
+ 113.0 s against 443.9 s for a speech prompt (3.93x), n=3 interleaved; there a cold first run took about 118 s and an
+ unprofiled check gave 3.75x.
+ 
+@@ -195,8 +194,8 @@ lines in one process: a batch of five took 14 % less on the M5 Ultra, every WAV
+ 
+ `--drive-audio FILE` locks a recording (speech or singing) into the clip's own audio rows: they are clean at every
+ forward and never stepped, and the mp4's sound is the recording itself (correlation 0.99998). The picture is
+-generated to match it. Measured with the v0.1 Ref2V Turbo adapter (see the Ref2VA note at the top): every locked clip
+-we tested (7) is at SyncNet offset 0, and in all five text-only pairs it scores higher
++generated to match it. Measured with the v0.1 Ref2V Turbo adapter (see the Ref2VA note at the top): all seven scorable
++locked clips had SyncNet offset 0. In all five text-only pairs the locked clip scored higher
+ than the unlocked control's picture with the recording muxed in (confidence 5.81-5.98 against 4.74-5.48). A 5 s
+ 480x864 clip takes **276.8 s on the M6** with a W8A8 Ref2VA DiT (404.9 s with BF16; one run each) and **53.7-56.7 s on the M5
+ Ultra** (62.8 s with BF16 resident). The W8A8 DiT gives another clip for the same seed with similar scores (SyncNet
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index e0899db..5783c3f 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -95,11 +95,10 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ </details>
+ 
+-> **Ref2VA 漂移与修复（2026-12-21）：** 用 v0.1 的 Ref2V Turbo 适配器（Comfy-Org，4 步）生成的 Ref2VA 视频，主体会在片中
+-> 往一侧漂移：参考图片、声音或视频、续写，以及对口型到录音。原因在那个适配器，不是这个移植。LightX2V 的 Ref2V Turbo 4 步
+-> v1.0 768p 适配器在同样的图片、提示词、种子和画布下让主体保持在中间（横向位移 -0.2 px，v0.1 为 -182 px，各一段视频）。
+-> 按 [docs/audio-jobs.md](docs/audio-jobs.md#ref2va-the-v10-768p-adapter)（英文）下载并转换，再用 `--turbo-lora` 指定。配音只有声音，仍用 v0.1。
+-> agent skill 会在下一次更新换成 v1.0。
++> **Ref2VA 视频的主体可能横向漂移。** 在同一张图片、提示词和种子的 480×864 测试中，Comfy-Org v0.1 的水平位移为
++> −182 px，LightX2V v1.0 768p 为 −0.2 px（各一段视频）。参考素材、视频续写和录音对口型共用这条路径。
++> 如要尝试 v1.0，可按[转换说明](docs/audio-jobs.md#ref2va-the-v10-768p-adapter)手动设置 `--turbo-lora`。
++> 目前公开的 skill 仍用 v0.1，纯配音也沿用 v0.1。
+ 
+ ## 新增：24GB Apple M6 上快 4.8x（快速路径，需手动开启）
+ 
+@@ -116,7 +115,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ `--w8a8-tile 128/64/4/2`，引擎已包含预取重叠的修复（不加 tile 为 94.3 s，4.68x）。skill 之后另外加上 `--w8a8-fc2-split-k 2`：输出相同，耗时变化在每次运行的
+ 波动范围内。它的 6 GB 缓冲缓存让峰值内存升到约 10 GB（不用它为 6.1 GB；原版命令 7.9-8.5 GB）。
+ 
+-第一次结论（2026-12-20）没有这两个参数：狐狸提示词 113.2 s 对 443.1 s（3.91x），语音提示词 113.0 s 对 443.9 s
++第一次结论（2026-12-20）尚未加入上述三个参数和预取重叠修复：狐狸提示词 113.2 s 对 443.1 s（3.91x），语音提示词 113.0 s 对 443.9 s
+ （3.93x），各 3 次交替运行；当时冷启动的第一次运行约 118 秒，不开剖析的检查为 3.75x。
+ 
+ **测试机器：** 24GB 的 Apple M6 Mac mini（快速路径、各模式和新任务）与 256GB 的 Apple M5 Ultra（配音、对口型和图片）。
+@@ -177,7 +176,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ `--drive-audio FILE` 把一段录音（说话或唱歌）锁定在视频自己的音频行里：这些行在每次前向时都是干净的、从不参与去噪
+ 步进，mp4 的声音就是这段录音本身（相关系数 0.99998）。画面则随录音生成。用 v0.1 Ref2V Turbo 适配器测量（见最上面的 Ref2VA 说明）：
+-测过的 7 段锁定视频 SyncNet 偏移都是 0；在全部五组纯文本对照中，它的得分都高于“未锁定的对照画面再混入录音”的结果（置信度 5.81-5.98 对 4.74-5.48）。一段 5 秒
++7 段可评分的锁定视频 SyncNet 偏移都是 0；在全部五组纯文本对照中，它的得分都高于“未锁定的对照画面再混入录音”的结果（置信度 5.81-5.98 对 4.74-5.48）。一段 5 秒
+ 480x864 的视频，用 W8A8 的 Ref2VA DiT **在 M6 上需 276.8 秒**（BF16 为 404.9 秒；各一次），**在 M5 Ultra 上需 53.7-56.7 秒**
+ （BF16 常驻为 62.8 秒）。W8A8 DiT 在同一种子下给出另一段视频，得分相近（SyncNet：M5 Ultra 上四段视频 4.89 对 5.10，
+ M6 上 6.33 对 6.05；清晰度相当）。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 53b7485..23e595e 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -96,11 +96,10 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ </details>
+ 
+-> **Ref2VA 漂移與修正（2026-12-21）：** 用 v0.1 的 Ref2V Turbo 轉接器（Comfy-Org，4 步）做的 Ref2VA 影片，主角會在片中
+-> 往旁邊漂移：參考圖片、聲音或影片、延伸，以及對嘴到錄音。原因在那個轉接器，不是這個移植。LightX2V 的 Ref2V Turbo 4 步
+-> v1.0 768p 轉接器在同樣的圖、提示詞、seed 與畫布下讓主角留在中間（橫向位移 -0.2 px，v0.1 為 -182 px，各一支影片）。
+-> 照 [docs/audio-jobs.md](docs/audio-jobs.md#ref2va-the-v10-768p-adapter)（英文）下載並轉換，再用 `--turbo-lora` 指定。配音只有聲音，仍用 v0.1。
+-> agent skill 會在下一次更新換成 v1.0。
++> **Ref2VA 影片的主角可能橫向漂移。** 在同一張圖、提示詞與 seed 的 480×864 測試中，Comfy-Org v0.1 的水平位移為
++> −182 px，LightX2V v1.0 768p 為 −0.2 px（各一支影片）。參考素材、影片延伸與錄音對嘴共用這條路徑。
++> 想試 v1.0，可依[轉換說明](docs/audio-jobs.md#ref2va-the-v10-768p-adapter)手動設定 `--turbo-lora`。
++> 目前公開的 skill 仍用 v0.1，純配音也沿用 v0.1。
+ 
+ ## 新增：在 24GB Apple M6 上快 4.8x（快速路徑，需主動開啟）
+ 
+@@ -117,7 +116,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ `--w8a8-tile 128/64/4/2`，引擎已含預取重疊的修正（不加 tile 為 94.3 s，4.68x）。skill 之後另外加上 `--w8a8-fc2-split-k 2`：輸出相同，時間變化在每次執行的
+ 差異範圍內。它的 6 GB 緩衝快取讓峰值記憶體升到約 10 GB（不用它是 6.1 GB；原始指令 7.9-8.5 GB）。
+ 
+-第一次加速宣稱（2026-12-20）沒有這兩個參數：狐狸提示詞 113.2 s 對 443.1 s（3.91x），語音提示詞 113.0 s 對
++第一次加速宣稱（2026-12-20）尚未加入上述三個參數與預取重疊修正：狐狸提示詞 113.2 s 對 443.1 s（3.91x），語音提示詞 113.0 s 對
+ 443.9 s（3.93x），各 3 次交錯執行；當時冷啟動的第一次執行約 118 秒，不開剖析的檢查為 3.75x。
+ 
+ **量測機器：** 24GB 的 Apple M6 Mac mini（快速路徑、各模式與新工作）與 256GB 的 Apple M5 Ultra（配音、對嘴與圖片）。
+@@ -179,7 +178,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ `--drive-audio FILE` 把一段錄音（說話或唱歌）鎖進影片自己的音訊列：它們在每次前向都是乾淨的、從不被去噪，mp4 的
+ 聲音就是那段錄音本身（相關係數 0.99998）。畫面則依錄音生成。以 v0.1 Ref2V Turbo 轉接器量測（見最上面的 Ref2VA 說明）：
+-測過的 7 支鎖音影片 SyncNet 偏移都是 0；在全部五組純文字
++7 支可評分的鎖音影片 SyncNet 偏移都是 0；在全部五組純文字
+ 的對照中，它的分數都高於「未鎖音對照組的畫面再配上這段錄音」（信心值 5.81-5.98 對 4.74-5.48）。一支 5 秒 480x864
+ 的影片，用 W8A8 Ref2VA DiT 在 **M6 上要 276.8 秒**（BF16 為 404.9 秒；各一次），在 **M5 Ultra 上要 53.7-56.7 秒**（BF16
+ 常駐為 62.8 秒）。W8A8 DiT 在同一 seed 下會產生另一支影片，分數相近（SyncNet 在 M5 Ultra 的四支影片上為 4.89 對
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 76f26fe..3ff0588 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -168,7 +168,7 @@ lower (5.98 vs 6.87, 5.84 vs 6.65): the unlocked model syncs well to the sound i
+ the recording. The margins are small because the control's own take already follows the recording closely
+ (correlation 0.94-0.96). With a picture seen in three-quarter view, all three columns are about 4 (one locked loss
+ 3.87 vs 4.41, one tie). SyncNet scores turned faces lower, so this is probably the face angle and not the lock
+-(inferred: a frontal-picture pair framed the face at the edge and could not be scored). Every locked clip is at
++(inferred: a frontal-picture pair framed the face at the edge and could not be scored). All seven scorable locked clips had
+ offset 0 in one pass at full size. Eye check of frames 10, 45, 80 and 115 (and 0.5 s apart in the pairs): centred
+ face, mouth shapes changing through the line and lips closed at the end, where the recording is silent; no warping
+ or flicker.
+@@ -225,32 +225,37 @@ voice lines on the 24 GB Mac, where only it stays resident. Several voice lines
+ 
+ ## Ref2VA: the v1.0 768p adapter
+ 
+-With the v0.1 Ref2V Turbo 4-step adapter (Comfy-Org), Ref2VA video slides sideways. In one clip on the M5 Ultra
++With the v0.1 Ref2V Turbo 4-step adapter (Comfy-Org), Ref2VA video can slide sideways. In one clip on the M5 Ultra
+ (480x864, 4 NFE) the subject's cumulative sideways shift was -182 px of the 480 px width: it left the frame after about
+ 2 s and a second person appeared. With the same picture, prompt, seed and canvas, the clip stays centred without any
+ turbo adapter (29 NFE: +0.3 px) and with LightX2V's Ref2V Turbo 4-step v1.0 768p adapter at 4 NFE (-0.2 px, one face
+-in all 106 frames checked). Ruled out, each still drifting with v0.1: the W8A8 DiT (BF16 drifts too), the reference
+-picture size, a 544x960 canvas and a mirrored picture. One clip per arm. Reference pictures, voice and video, extend
++in all 106 frames checked). Drift persisted with v0.1 when we changed to BF16, varied the reference
++picture size, tried a 544x960 canvas or mirrored the picture. One clip per arm. Reference pictures, voice and video, extend
+ and recording-driven clips all run this path; voice lines are sound only and keep v0.1.
+ 
++Start with a working Ref2VA setup. The fox quickstart downloads FL2VA only. The first command below supplies
++the config needed for conversion. Running a video also requires the Ref2VA weights.
++
+ ```bash
++hf download MiniMaxAI/MiniMax-H3 Ref2VA/transformer/config.json \
++  --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc --local-dir models/MiniMax-H3
+ hf download lightx2v/Minimax-h3-Turbo minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors \
+   --revision ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e --local-dir loras
+ python scripts/convert_comfy_lora_to_mlx.py \
+   --source loras/minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors \
+   --config models/MiniMax-H3/Ref2VA/transformer/config.json \
+-  --output-dir models/MiniMax-H3-Ref2V-Turbo-4step-v1.0-768p-MLX --source-repo lightx2v/Minimax-h3-Turbo
++  --output-dir models/MiniMax-H3-Ref2V-Turbo-4step-v1.0-768p-MLX --source-repo lightx2v/Minimax-h3-Turbo \
++  --source-revision ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e
+ ```
+ 
+ The file's sha256 is `b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d` ([lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo),
+-MiniMax H3 Community License). This converter writes the same 52 shards (sha256) as the conversion the measured clip
+-used. Pass `--turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v1.0-768p-MLX` instead of the v0.1 folder; the rest of
+-the command stays the same. The recording-driven scores and the Ref2VA times on this page were measured with v0.1;
+-v1.0 figures will replace them.
++MiniMax H3 Community License). Pass `--turbo-lora models/MiniMax-H3-Ref2V-Turbo-4step-v1.0-768p-MLX` instead of the v0.1 folder; the rest of
++the command stays the same. The recording-driven scores and the Ref2VA times on this page were measured with v0.1.
++The single comparison above does not establish quality across other prompts, seeds or modes.
+ 
+ ## Known limitations
+ 
+-- **Ref2VA video made with the v0.1 Ref2V Turbo adapter shifts the subject sideways over the clip.** Use the v1.0
++- **Ref2VA video made with the v0.1 Ref2V Turbo adapter can shift the subject sideways.** Try the v1.0
+   768p adapter: [Ref2VA: the v1.0 768p adapter](#ref2va-the-v10-768p-adapter).
+ - **A voice line given much more time than its text needs fills the gap with invented speech.** A 47-character,
+   three-speaker line at 15 s (the time its text needs is 11.6 s): an extra garbled phrase in 2 of 3 seeds with an
+diff --git a/docs/data/new-job-types.json b/docs/data/new-job-types.json
+index b09a500..0674b8d 100644
+--- a/docs/data/new-job-types.json
++++ b/docs/data/new-job-types.json
+@@ -40,7 +40,7 @@
+     "about": "--w8a8-fc2-split-k 2 against without it on 2048x2048 text-to-image pictures; same PNG (md5) in all six runs",
+     "date": "2026-12-21",
+     "machine": "Apple M6 Mac mini, 24 GB",
+-    "engine": "c3b8bf2 (this argv's code path unchanged in mac-m6)",
++    "engine": "c3b8bf2 (separate development build)",
+     "job": {
+       "size": "2048x2048",
+       "seed": 11,
+diff --git a/docs/p-image.md b/docs/p-image.md
+index f97bb60..e0cc46b 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -87,10 +87,10 @@ python -m minimax_h3_mlx.image_cli --prompt-file p.txt --width 2048 --height 204
+ | `--picture-encoder-dtype bfloat16` | edit-picture encoder in bfloat16 (as diffusers) | latent 1.3 % apart; not used (M6: 24.4 -> 20.4 s per 4 MP picture, `scripts/bench_picture_encode.py`) |
+ | `--steps N --sigma-shift 12` + a pDMD LoRA stacked on the P-Image LoRA | few-step sampling | different image (eye-checked, see below) |
+ 
+-**fc2 split-K on 2048x2048 pictures.** 24 GB M6, text to image, seed 11, `--w8a8-fc2-split-k 2` against without it,
+-n=3 interleaved, 2026-12-21, engine c3b8bf2 (this argv's code path is the same in this branch): median 80.18 s against
+-75.93 s (-5.3 %; runs 80.19 / 79.89 / 80.18 and 75.92 / 76.06 / 75.93 s), all of it in the denoise (70.85 -> 66.57 s
+-in the first pair), peak 8.7 GB in both arms, the same PNG (md5) in all six runs. The runs are in
++**fc2 split-K on 2048x2048 pictures.** 24 GB M6, text to image, seed 11, three interleaved runs per arm
++on a separate development build (`c3b8bf2`, 2026-12-21). The median fell from **80.18 s with split-K off**
++(80.19 / 79.89 / 80.18) to **75.93 s with `--w8a8-fc2-split-k 2`** (75.92 / 76.06 / 75.93), a 5.3% reduction.
++Denoising took 70.85 and 66.57 s in the first pair. Both arms peaked at 8.7 GB and all six PNGs had the same MD5. The runs are in
+ `docs/data/new-job-types.json` (`image_fc2_split_k`).
+ 
+ ## Parity with diffusers (PyTorch, MPS, BF16) on the same seed
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 0ef8d89..b9e89e8 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -300,7 +300,8 @@ each unless marked:
+ | W8A8 Ref2VA DiT instead of BF16 | **276.8 s** | **53.7-56.7 s** (four clips) |
+ 
+ A picture + voice reference clip (480x864, streamed, one run each): BF16 479.0 s and W8A8 388.0 s on the M6, 136.2 s
+-and 124.7 s on the M5 Ultra. Every locked clip we tested (7, with the v0.1 Ref2V Turbo adapter) is at SyncNet offset 0; the mp4's sound is the recording (correlation 0.99998).
++and 124.7 s on the M5 Ultra. All seven scorable locked clips (v0.1 Ref2V Turbo) had SyncNet offset 0.
++The MP4 contains the recording (correlation 0.99998).
+ 
+ ### Images (P-Image-OSS)
+ 
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index 9c377e9..07c445a 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -262,7 +262,7 @@ DNSMOS 是模型对听感测试的估计，不是人工 MOS。它针对语音定
+ | 用 W8A8 Ref2VA DiT 代替 BF16 | **276.8 s** | **53.7-56.7 s**（四段视频） |
+ 
+ 图片 + 音色参考的视频（480x864，流式读取，每项运行一次）：M6 上 BF16 479.0 s、W8A8 388.0 s，M5 Ultra 上 136.2 s 与
+-124.7 s。测过的 7 段锁定视频（v0.1 Ref2V Turbo 适配器）SyncNet 偏移都是 0；mp4 的声音就是这段录音（相关系数 0.99998）。
++124.7 s。7 段可评分的锁定视频（v0.1 Ref2V Turbo 适配器）SyncNet 偏移都是 0；mp4 的声音就是这段录音（相关系数 0.99998）。
+ 
+ ### 图片（P-Image-OSS）
+ 
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 6be3b4d..2f812d0 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -264,7 +264,7 @@ DNSMOS 是模型對聽測結果的估計，不是人類的 MOS。它是為語音
+ | 以 W8A8 Ref2VA DiT 取代 BF16 | **276.8 s** | **53.7-56.7 s**（四支影片） |
+ 
+ 一支圖片 + 音色參考的影片（480x864，串流，各執行一次）：M6 上 BF16 479.0 s、W8A8 388.0 s，M5 Ultra 上 136.2 s 與
+-124.7 s。測過的 7 支鎖音影片（v0.1 Ref2V Turbo 轉接器）SyncNet 偏移都是 0；mp4 的聲音就是那段錄音（相關係數 0.99998）。
++124.7 s。7 支可評分的鎖音影片（v0.1 Ref2V Turbo 轉接器）SyncNet 偏移都是 0；mp4 的聲音就是那段錄音（相關係數 0.99998）。
+ 
+ ### 圖片（P-Image-OSS）
+ 

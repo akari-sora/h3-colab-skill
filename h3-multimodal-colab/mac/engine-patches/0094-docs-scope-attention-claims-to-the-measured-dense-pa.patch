@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:28:31 +0800
+Subject: [PATCH 94/94] docs: scope attention claims to the measured dense path
+
+---
+ README.md       | 3 +--
+ README.zh-CN.md | 3 +--
+ README.zh-TW.md | 3 +--
+ 3 files changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index ae128ac..8ac1c1d 100644
+--- a/README.md
++++ b/README.md
+@@ -261,8 +261,7 @@ spoken words) and by eye against the stock clip of the same seed, as in the side
+ 
+ **Why dense attention, not SolAttn?** SolAttn is what the two ComfyUI ports in the table above use. This fork has kept
+ exact dense attention so far, so that every engineering switch can be checked by md5 against the output without it.
+-An int8 attention kernel is in the next release, and sparse attention is being evaluated; neither gets a number here
+-until it is measured the same way.
++The benchmarks here use dense attention throughout. Experiments with int8 and sparse attention are outside these results.
+ 
+ **Does it run on M1-M4?** MLX runs on any Apple Silicon Mac, so the fast path should work on an M1-M4 Mac with 24 GB
+ or more, but we have not tested it there (upstream measured its full-precision and INT8 routes on a 24 GB M4 Pro).
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 355582d..f701a7a 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -235,8 +235,7 @@ INT8 配方要 650 秒，下面的 M4 Pro 要 1,378 秒（2.1 倍）：
+ SyncNet（口型同步）、Whisper 语音识别（说出的字）检查，并用肉眼对照同一种子的原版视频，就像上面的并排对比。
+ 
+ **为什么用 dense attention，不用 SolAttn？** 上表的两个 ComfyUI 移植用的是 SolAttn。这个 fork 目前为止保留精确的 dense
+-attention，这样每个工程开关都能用 md5 对照不开它的输出。int8 attention 内核会在下一版推出，sparse attention 正在评估；
+-在用同样方法测量之前，两者在这里都不给数字。
++attention，这样每个工程开关都能用 md5 对照不开它的输出。这里的实测均用 dense attention，未计入 int8 或 sparse attention 的实验结果。
+ 
+ **M1-M4 能跑吗？** MLX 在所有 Apple Silicon Mac 上都能运行，所以快速路径在 24GB 以上的 M1-M4 Mac 上应该可以，但我们还没在
+ 这些机器上测过（上游的满精度和 INT8 路线是在 24GB 的 M4 Pro 上测的）。如果你试了，请[提交你的耗时](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index d569dab..ce27b22 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -239,8 +239,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ SyncNet（唇形同步）、Whisper 語音辨識（說出的字）檢查，並以肉眼對照同一 seed 的原始設定影片，就像上面的並排比較。
+ 
+ **為什麼用 dense attention，不用 SolAttn？** 上表的兩個 ComfyUI 移植用的是 SolAttn。這個 fork 到目前為止保留精確的 dense
+-attention，這樣每個工程開關都能用 md5 對照不開它的輸出。int8 attention 核心會在下一版推出，sparse attention 正在評估；
+-在用同樣方法量測之前，兩者在這裡都不給數字。
++attention，這樣每個工程開關都能用 md5 對照不開它的輸出。這裡的實測均用 dense attention，未計入 int8 或 sparse attention 的實驗結果。
+ 
+ **M1-M4 能跑嗎？** MLX 在所有 Apple Silicon Mac 上都能跑，所以快速路徑在 24GB 以上的 M1-M4 Mac 上應該可以，但我們還沒在那些
+ 機器上測過（上游的滿精度與 INT8 路線是在 24GB 的 M4 Pro 上量測的）。如果你試了，請[回報你的時間](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。

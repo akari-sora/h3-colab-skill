@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:50:00 +0800
-Subject: [PATCH 64/87] image path: the Apache-2.0 header of the diffusers
+Subject: [PATCH 64/94] image path: the Apache-2.0 header of the diffusers
  P-Image-OSS code it ports
 
 image_text_encoder.py, image_vae.py and image_pipeline.py carry the original header ("Copyright 2026 Pruna

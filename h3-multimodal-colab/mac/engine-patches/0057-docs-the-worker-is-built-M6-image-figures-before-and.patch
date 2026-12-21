@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:24:46 +0800
-Subject: [PATCH 57/87] docs: the worker is built; M6 image figures before and
+Subject: [PATCH 57/94] docs: the worker is built; M6 image figures before and
  after the prefetch fix; every new tool cited
 
 audio-jobs.md points the 8-11 % between-lines saving at generate_worker.py and drops the

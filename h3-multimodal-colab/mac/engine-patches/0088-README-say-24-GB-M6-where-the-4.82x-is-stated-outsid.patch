@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:33:41 +0800
+Subject: [PATCH 88/94] README: say "24 GB M6" where the 4.82x is stated
+ outside the M6 heading
+
+The 4.82x is measured on the M6 only; the split section's opener and the FAQ line now say so.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md       | 4 ++--
+ README.zh-CN.md | 4 ++--
+ README.zh-TW.md | 4 ++--
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index eb1a6a6..6df5eb5 100644
+--- a/README.md
++++ b/README.md
+@@ -139,7 +139,7 @@ MacBook Pro. The fast path has not been measured on M1-M4 chips or other memory
+ 
+ ### Where the 4.82x comes from
+ 
+-In the same-session control the stock command took 441.3 s, the fast path 94.3 s with default GEMM tiles and 91.5 s
++In the same-session control on the 24 GB M6, the stock command took 441.3 s, the fast path 94.3 s with default GEMM tiles and 91.5 s
+ with `--w8a8-tile 128/64/4/2` (n=3 each, interleaved). Every item below is a command-line switch and off by default.
+ By what they do to the output, they fall into three groups:
+ 
+@@ -265,7 +265,7 @@ or more, but we have not tested it there (upstream measured its full-precision a
+ If you try it, please [send your times](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml).
+ 
+ **How is this developed and verified?** With AI coding agents, as upstream was built largely by the Argus agent. The
+-checks are fixed: the 4.82x comes from a same-session control (stock and fast path interleaved, n=3 each);
++checks are fixed: the 4.82x (24 GB M6) comes from a same-session control (stock and fast path interleaved, n=3 each);
+ every switch called bit-identical passes an md5 gate (the same mp4 and WAV with and without it); audio and lip sync are
+ scored with DNSMOS, SyncNet and Whisper; and before each push a separate verifier agent, not the one that wrote the
+ change, checks the diff and its claims. Single-run figures, such as the per-switch A/B, are labelled as such.
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 1c46890..3e28e0c 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -126,7 +126,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ ### 4.82x 从哪里来
+ 
+-同一会话的对照中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 为 91.5 秒
++在 24GB M6 上同一会话的对照中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 为 91.5 秒
+ （各 3 次，交替运行）。下面每一项都是命令行开关，默认关闭。按它们对输出的影响，分成三组：
+ 
+ | 组别 | 开关 | 输出 | 测量 |
+@@ -238,7 +238,7 @@ attention，这样每个工程开关都能用 md5 对照不开它的输出。int
+ **M1-M4 能跑吗？** MLX 在所有 Apple Silicon Mac 上都能运行，所以快速路径在 24GB 以上的 M1-M4 Mac 上应该可以，但我们还没在
+ 这些机器上测过（上游的满精度和 INT8 路线是在 24GB 的 M4 Pro 上测的）。如果你试了，请[提交你的耗时](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。
+ 
+-**这是怎么开发和验证的？** 用 AI 编程代理开发，就像上游主要由 Argus Agent 完成。检查方法是固定的：4.82x 来自同一会话的
++**这是怎么开发和验证的？** 用 AI 编程代理开发，就像上游主要由 Argus Agent 完成。检查方法是固定的：4.82x（24GB M6）来自同一会话的
+ 对照（原版命令与快速路径交替运行，各 3 次）；每个称为逐位一致的开关都要过 md5 关卡（开与不开，mp4 和 WAV 相同）；
+ 音频和口型同步用 DNSMOS、SyncNet 和 Whisper 评分；每次推送前，由另一个没有写这次改动的验证代理（verifier agent）检查差异和
+ 其中的说法。只跑一次的数字（例如逐个开关的 A/B）都会注明。
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 34433d7..0d16105 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -127,7 +127,7 @@ python scripts/generate.py "$(cat examples/int8-turbo-768x448/prompt.txt)" --see
+ 
+ ### 4.82x 從哪裡來
+ 
+-同一工作階段的對照中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 為 91.5 秒
++在 24GB M6 上同一工作階段的對照中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 為 91.5 秒
+ （各 3 次，交錯執行）。下面每一項都是命令列開關，預設關閉。依它們對輸出的影響，分成三組：
+ 
+ | 組別 | 開關 | 輸出 | 量測 |
+@@ -241,7 +241,7 @@ attention，這樣每個工程開關都能用 md5 對照不開它的輸出。int
+ **M1-M4 能跑嗎？** MLX 在所有 Apple Silicon Mac 上都能跑，所以快速路徑在 24GB 以上的 M1-M4 Mac 上應該可以，但我們還沒在那些
+ 機器上測過（上游的滿精度與 INT8 路線是在 24GB 的 M4 Pro 上量測的）。如果你試了，請[回報你的時間](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)。
+ 
+-**這是怎麼開發和驗證的？** 用 AI 程式代理開發，就像上游主要由 Argus agent 打造。檢查方法是固定的：4.82x 來自同一工作階段的
++**這是怎麼開發和驗證的？** 用 AI 程式代理開發，就像上游主要由 Argus agent 打造。檢查方法是固定的：4.82x（24GB M6）來自同一工作階段的
+ 對照（原始指令與快速路徑交錯執行，各 3 次）；每個稱為位元相同的開關都要過 md5 關卡（開與不開，mp4 與 WAV 相同）；
+ 音訊與唇形同步用 DNSMOS、SyncNet 與 Whisper 評分；每次推送前，由另一個沒有寫這次改動的驗證代理（verifier agent）檢查差異和
+ 其中的說法。只跑一次的數字（例如逐一開關的 A/B）都會註明。
