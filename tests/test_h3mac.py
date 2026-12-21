@@ -58,10 +58,9 @@ class Plan(unittest.TestCase):
                 p = h3mac.plan_job(job, "preview")
                 self.assertIn("skip", p)
                 self.assertGreater(len(p["skip"]), 20)
-        # without the Ref2VA weights a ref / tts / drive job says how to get them; text / frames are not affected
-        for name in ("ref", "tts", "drive_audio"):
+        # without the Ref2VA / P-Image weights a ref / tts / drive / image job says how to get them; text / frames are not affected
+        for name in ("ref", "tts", "drive_audio", "image"):
             self.assertIn("setup", h3mac.plan_job(cases[name], "preview")["skip"])
-        self.assertIn("Colab", h3mac.plan_job(cases["image"], "preview")["skip"])  # every refusal names the way out
 
     def test_what_the_engine_cannot_honour_is_a_warning_not_silence(self):
         p = h3mac.plan_job(text_job(intensity="high", model_set="official", seconds=2), "preview")
@@ -698,6 +697,20 @@ class Caps(unittest.TestCase):
         finally:
             h3mac.engine_ready = real
 
+    def test_a_bool_probe_works_and_image_names_the_engine_when_that_is_missing(self):
+        real_engine, real_img = h3mac.engine_ready, h3mac.image_engine_ready
+        try:
+            h3mac.engine_ready = lambda: (True, None)
+            h3mac.image_ready = lambda: True
+            self.assertEqual(h3mac.capabilities()["types"]["image"], {"ok": True})
+            h3mac.image_ready = lambda: False
+            h3mac.image_engine_ready = lambda: False
+            self.assertEqual(h3mac.capabilities()["types"]["image"]["reason"], h3mac.SKIP["image_engine"])
+            h3mac.image_engine_ready = lambda: True
+            self.assertEqual(h3mac.capabilities()["types"]["image"]["reason"], h3mac.SKIP["image"])
+        finally:
+            h3mac.engine_ready, h3mac.image_engine_ready = real_engine, real_img
+
     def test_voice_types_follow_the_ref2va_weights(self):
         real_ready, real_engine = h3mac.ref_ready, h3mac.engine_ready
         try:
@@ -892,6 +905,275 @@ class FastPath(unittest.TestCase):
             self.assertFalse(h3mac.plan_job(job, "preview", rng=random.Random(1)).get("fast_path"))
         finally:
             h3mac.fast_path_ready = orig
+
+class Picture(unittest.TestCase):
+    """Image jobs (P-Image-OSS): planned by h3graph.plan_picture like Colab, run by scripts/generate_image.py."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="h3mac-img-"))
+        ff = h3mac.ffmpeg_exe()
+        for name, size in (("cat.png", "640x480"), ("hat.png", "300x600"), ("big.png", "4000x3000")):
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:duration=1",
+                            "-frames:v", "1", str(self.dir / name)], check=True)
+        self._ready = h3mac.image_ready, h3mac.image_merged_ready
+        h3mac.image_ready = lambda: True
+        h3mac.image_merged_ready = lambda: False  # the LoRA route unless a test builds a store
+
+    def tearDown(self):
+        h3mac.image_ready, h3mac.image_merged_ready = self._ready
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def job(self, **kw):
+        return dict({"id": "img01", "type": "image", "prompt": "A red fox in fresh snow, morning light.", "seed": 5}, **kw)
+
+    def test_text_to_image_uses_the_colab_size_keys(self):
+        p = h3mac.plan_job(self.job(aspect="16:9"), "preview", base=self.dir)
+        self.assertNotIn("skip", p)
+        self.assertEqual((p["task"], p["width"], p["height"], p["seed"]), ("T2I", 2048, 1152, 5))  # "2K" long side
+        self.assertEqual(p["images"], [])
+        self.assertEqual(p["prompt"], self.job()["prompt"])
+        self.assertEqual(p["rows"], len(p["prompt"].encode()) // 3 + 4 + 64 * 36)
+        p = h3mac.plan_job(self.job(size="1K"), "preview", base=self.dir)
+        self.assertEqual((p["width"], p["height"]), (1024, 1024))  # aspect auto without a picture: square
+
+    def test_an_edit_follows_picture_1_and_the_mention_order(self):
+        job = self.job(inputs=["cat.png", "hat.png"], prompt="Put the hat from @圖片2 on the cat in @圖片1.")
+        p = h3mac.plan_job(job, "preview", base=self.dir)
+        self.assertEqual(p["task"], "Edit")
+        self.assertIn("the hat from <Picture 1> on the cat in <Picture 2>", p["prompt"])
+        self.assertEqual([h3mac.image_size(x) for x in p["images"]], [(300, 600), (640, 480)])  # hat first, then cat
+        self.assertEqual((p["width"], p["height"]), (1024, 2048))  # aspect auto: picture 1 (the hat) is 1:2
+        cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
+        self.assertTrue(cmd[1].endswith("scripts/generate_image.py"))
+        self.assertEqual([cmd[i + 1] for i, c in enumerate(cmd) if c == "--image"],
+                         [str(Path(x).resolve()) for x in p["images"]])
+        for flag, value in (("--lora", h3mac.IMAGE_LORA), ("--w8a8-weights", h3mac.MODELS / h3mac.FAST_W8A8),
+                            ("--p-image", h3mac.IMAGE_DIR), ("--prompt-file", "/x/prompt.txt"), ("--width", "1024"),
+                            ("--height", "2048"), ("--seed", "5"), ("--max-rows", str(h3mac.IMAGE_MAX_ROWS))):
+            self.assertEqual(cmd[cmd.index(flag) + 1], str(value))
+        self.assertNotIn(p["prompt"], cmd)  # the prompt goes through a file, never argv
+
+    def test_references_after_picture_1_are_counted_at_1_mp(self):
+        p = h3mac.plan_job(self.job(inputs=["big.png", "big.png"], prompt="Put @圖片2 into @圖片1."), "preview",
+                           base=self.dir)
+        w, h = p["width"], p["height"]
+        first = h3mac.size_within_area(4000, 3000, w * h)
+        extra = h3mac.size_within_area(4000, 3000, h3mac.IMAGE_EXTRA_REF_PIXELS)
+        vision = h3mac.size_within_area(4000, 3000, h3mac.IMAGE_VISION_PIXELS)
+        expect = (len(p["prompt"].encode()) // 3 + 4 + (w // 32) * (h // 32)
+                  + (first[0] // 32) * (first[1] // 32) + (extra[0] // 32) * (extra[1] // 32)
+                  + 2 * ((vision[0] // 32) * (vision[1] // 32) + 8))
+        self.assertEqual(p["rows"], expect)
+        cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
+        self.assertEqual(cmd[cmd.index("--extra-ref-max-pixels") + 1], "1048576")
+
+    def test_attention_split_follows_the_measured_crossover(self):
+        self.assertEqual(h3mac.image_sdpa_heads(4133, "Apple M6"), "0")   # one call is faster below ~7k rows on the M6
+        self.assertEqual(h3mac.image_sdpa_heads(14300, "Apple M6"), "1")  # one head per call above
+        self.assertEqual(h3mac.image_sdpa_heads(20000, "Apple M5 Ultra"), "0")  # one call at every size measured
+        p = h3mac.plan_job(self.job(size="1K"), "preview", base=self.dir)
+        cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
+        self.assertEqual(cmd[cmd.index("--sdpa-serial-heads") + 1], "0")
+
+    def test_a_verified_merged_store_replaces_the_run_time_lora(self):
+        p = h3mac.plan_job(self.job(size="1K"), "preview", base=self.dir)
+        saved = h3mac.IMAGE_MERGED, h3mac.IMAGE_MERGED_DIGEST
+        store = self.dir / "store"
+        store.mkdir()
+        (store / "block_000.safetensors").write_bytes(b"x" * 10)
+        entry = {"file": "block_000.safetensors", "sha256": "ab" * 32, "bytes": 10}
+        (store / "w8a8_manifest.json").write_text(json.dumps({"blocks": {"0": entry}, "refiner": {}}))
+        import hashlib
+        good = hashlib.sha256(f"block_000.safetensors {'ab' * 32} 10\n".encode()).hexdigest()
+        h3mac.image_merged_ready = self._ready[1]  # the real check
+        try:
+            h3mac.IMAGE_MERGED, h3mac.IMAGE_MERGED_DIGEST = store, good
+            h3mac._merged_ok.clear()
+            cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
+            self.assertEqual(cmd[cmd.index("--w8a8-weights") + 1], str(store))
+            self.assertNotIn("--lora", cmd)
+            h3mac.IMAGE_MERGED_DIGEST = "0" * 64  # a different build: fall back to the LoRA route
+            h3mac._merged_ok.clear()
+            cmd = h3mac.image_engine_cmd(p, Path("/x/o.png"), Path("/x/r.json"), Path("/x/prompt.txt"))
+            self.assertEqual(cmd[cmd.index("--lora") + 1], str(h3mac.IMAGE_LORA))
+        finally:
+            h3mac.IMAGE_MERGED, h3mac.IMAGE_MERGED_DIGEST = saved
+            h3mac._merged_ok.clear()
+
+    def test_estimate_follows_the_measured_ladder(self):
+        for rows, px, measured in ((1061, 1024 ** 2, 48.8), (4135, 2048 ** 2, 112.8), (7262, 2720 ** 2, 193.7)):
+            self.assertAlmostEqual(h3mac.image_estimate_s(rows, pixels=px, resident=False), measured, delta=3.0)
+        self.assertAlmostEqual(h3mac.image_estimate_s(4133, pixels=2048 ** 2, resident=True), 16.6, delta=1.5)
+        self.assertAlmostEqual(h3mac.image_estimate_s(14267, pixels=2048 ** 2, picture_pixels=2 * 2048 ** 2,
+                                                      resident=True), 84.7, delta=5)
+        self.assertAlmostEqual(h3mac.image_estimate_s(9193, pixels=2048 ** 2, picture_pixels=2048 ** 2,
+                                                      resident=False), 281.7, delta=10)
+        self.assertGreater(h3mac.image_estimate_s(9300, pixels=2048 ** 2, picture_pixels=2048 ** 2, resident=False),
+                           h3mac.image_estimate_s(4135, pixels=2048 ** 2, resident=False))
+
+    def test_blocks_stay_loaded_only_on_a_mac_with_the_memory(self):
+        self.assertEqual(h3mac.image_memory_flags(24), ["--memory-limit-gb", "16"])
+        big = h3mac.image_memory_flags(256)
+        self.assertEqual(big[big.index("--stream-block-group-size") + 1], "50")
+        self.assertEqual(big[big.index("--memory-limit-gb") + 1], "120")
+        self.assertIn("--block-async-eval", big)
+
+    def test_unmentioned_and_non_picture_inputs_are_warned_about(self):
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
+                        str(self.dir / "v.wav")], check=True)
+        p = h3mac.plan_job(self.job(inputs=["cat.png", "hat.png", "v.wav"], prompt="Make @圖片1 a watercolor."),
+                           "preview", base=self.dir)
+        w = " ".join(p["warnings"])
+        self.assertIn("v.wav", w)
+        self.assertIn("hat.png", w)
+        self.assertEqual(len(p["images"]), 1)
+
+    def test_too_many_rows_for_this_mac_is_a_skip_with_the_numbers(self):
+        job = self.job(inputs=["big.png"] * 8, size="2.7K", prompt="Combine every picture into one dinner scene.")
+        self.assertNotIn("skip", h3mac.plan_job(job, "preview", base=self.dir))  # ~29.6k rows with 1 MP references
+        saved = h3mac.IMAGE_MAX_ROWS
+        h3mac.IMAGE_MAX_ROWS = 20000
+        try:
+            p = h3mac.plan_job(job, "preview", base=self.dir)
+        finally:
+            h3mac.IMAGE_MAX_ROWS = saved
+        self.assertIn("上限", p["skip"])
+        self.assertIn("列", p["skip"])
+        self.assertIn("找不到", h3mac.plan_job(self.job(inputs=["nope.png"]), "preview", base=self.dir)["skip"])
+        self.assertIn("8", h3mac.plan_job(self.job(inputs=["cat.png"] * 9), "preview", base=self.dir)["skip"])
+
+    def test_a_picture_made_earlier_in_the_batch_feeds_frames_and_edits(self):
+        ids = ["img01", "edit01", "clip01"]
+        edit = self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")
+        clip = text_job(id="clip01", mode="frames", first="@img01")
+        self.assertTrue(h3mac.plan_job(edit, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+        self.assertTrue(h3mac.plan_job(clip, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+        (self.dir / "out").mkdir()
+        shutil.copy(self.dir / "cat.png", self.dir / "out" / "img01.png")
+        p = h3mac.plan_job(edit, "preview", base=self.dir, batch_ids=ids)
+        self.assertEqual((p["task"], len(p["images"])), ("Edit", 1))
+        p = h3mac.plan_job(clip, "preview", base=self.dir, batch_ids=ids)
+        self.assertNotIn("deferred", p)
+        self.assertEqual(p["images"][0][1], "first")
+
+    def test_a_rerun_never_reads_the_picture_an_earlier_run_left(self):
+        (self.dir / "out").mkdir()
+        shutil.copy(self.dir / "cat.png", self.dir / "out" / "img01.png")  # from an earlier run (--force reruns img01)
+        ids = ["img01", "edit01"]
+        edit = self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")
+        h3mac.RUN_STATE["pending"] = {"img01", "edit01"}
+        try:
+            self.assertTrue(h3mac.plan_job(edit, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+            h3mac.RUN_STATE["pending"].discard("img01")
+            h3mac.RUN_STATE["failed"].add("img01")  # img01 failed this time: the old file must not be used
+            self.assertTrue(h3mac.plan_job(edit, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+            self.assertIn("沒有做出來", h3mac.deferred_reason(edit, [self.job(), edit]))
+            h3mac.RUN_STATE["failed"].clear()  # img01 done this run
+            self.assertEqual(h3mac.plan_job(edit, "preview", base=self.dir, batch_ids=ids)["task"], "Edit")
+        finally:
+            h3mac.RUN_STATE["pending"], h3mac.RUN_STATE["failed"] = set(), set()
+
+    def test_an_unknown_id_is_not_found_and_a_later_one_says_so(self):
+        p = h3mac.plan_job(self.job(inputs=["@nope"]), "preview", base=self.dir, batch_ids=["img01"])
+        self.assertIn("找不到", p["skip"])
+        jobs = [self.job(id="edit01", inputs=["@img02"]), self.job(id="img02")]
+        self.assertIn("排在這一段後面", h3mac.deferred_reason(jobs[0], jobs))
+
+    def test_an_engine_without_the_image_path_skips_with_its_own_reason(self):
+        h3mac.image_ready = self._ready[0]
+        saved = h3mac.image_engine_ready
+        h3mac.image_engine_ready = lambda: False
+        try:
+            self.assertEqual(h3mac.plan_job(self.job(), "preview", base=self.dir)["skip"], h3mac.SKIP["image_engine"])
+        finally:
+            h3mac.image_engine_ready = saved
+            h3mac.image_ready = lambda: True
+
+    def test_a_picture_made_earlier_in_the_batch_is_a_reference_for_a_ref_clip(self):
+        ids = ["img01", "clip01"]
+        clip = {"id": "clip01", "type": "video", "mode": "ref", "seconds": 5, "aspect": "9:16", "resolution": "480P",
+                "seed": 3, "inputs": ["@img01"], "prompt": "@圖片1 waves at the camera."}
+        saved = h3mac.ref_ready
+        h3mac.ref_ready = lambda: True
+        try:
+            self.assertTrue(h3mac.plan_job(clip, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+            (self.dir / "out").mkdir()
+            shutil.copy(self.dir / "hat.png", self.dir / "out" / "img01.png")
+            p = h3mac.plan_job(clip, "preview", base=self.dir, batch_ids=ids)
+        finally:
+            h3mac.ref_ready = saved
+        self.assertNotIn("deferred", p)
+        self.assertEqual(p["task"], "Ref2VA")
+        self.assertEqual([h3mac.image_size(x) for x in p["ref_images"]], [(300, 600)])  # the picture made by img01
+
+    def run_batch(self, jobs, outcomes, force=False):
+        """run() on a manifest with fake engine runs: outcomes[id] is a picture file to 'make', or None to fail."""
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+        seen = {}
+
+        def fake_run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
+            seen[j["id"]] = plan
+            src = outcomes.get(j["id"])
+            if src is None:
+                return {"type": "image", "status": "error", "error": "engine failed"}
+            shutil.copy(self.dir / src, out_dir / f"{j['id']}.png")
+            return {"type": "image", "status": "done", "file": f"{j['id']}.png", "seconds_used": 1.0}
+
+        saved = (h3mac.run_image_job, h3mac.check)
+        h3mac.run_image_job, h3mac.check = fake_run_image_job, lambda *a, **k: True
+        try:
+            h3mac.run(type("A", (), {"manifest": str(self.dir / "manifest.json"), "force": force,
+                                     "confirmed": True, "profile": "preview"})())
+        finally:
+            h3mac.run_image_job, h3mac.check = saved
+        return json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8")), seen
+
+    def test_run_chains_a_picture_into_the_next_edit(self):
+        jobs = [self.job(), self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")]
+        res, seen = self.run_batch(jobs, {"img01": "hat.png", "edit01": "cat.png"})
+        self.assertEqual((res["img01"]["status"], res["edit01"]["status"]), ("done", "done"))
+        self.assertEqual(h3mac.image_size(seen["edit01"]["images"][0]), (300, 600))  # the picture img01 made
+        self.assertEqual(h3mac.RUN_STATE, {"pending": set(), "failed": set()})
+
+    def test_run_skips_an_edit_whose_picture_failed(self):
+        jobs = [self.job(), self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")]
+        res, seen = self.run_batch(jobs, {"img01": None, "edit01": "cat.png"})
+        self.assertEqual(res["img01"]["status"], "error")
+        self.assertEqual(res["edit01"]["status"], "skipped")
+        self.assertIn("@img01", res["edit01"]["reason"])
+        self.assertNotIn("edit01", seen)
+
+    def test_force_rerun_never_edits_the_old_picture(self):
+        (self.dir / "out").mkdir()
+        shutil.copy(self.dir / "cat.png", self.dir / "out" / "img01.png")  # left by an earlier run
+        jobs = [self.job(), self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")]
+        res, seen = self.run_batch(jobs, {"img01": None, "edit01": "cat.png"}, force=True)
+        self.assertEqual(res["edit01"]["status"], "skipped")  # img01 failed this time: not the old cat.png
+        res, seen = self.run_batch(jobs, {"img01": "hat.png", "edit01": "cat.png"}, force=True)
+        self.assertEqual(res["edit01"]["status"], "done")
+        self.assertEqual(h3mac.image_size(seen["edit01"]["images"][0]), (300, 600))  # the new picture
+
+    def test_an_image_batch_runs_the_image_engine_and_records_the_picture(self):
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": [self.job()]}), encoding="utf-8")
+        calls = []
+
+        def fake_run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
+            calls.append(plan)
+            shutil.copy(self.dir / "cat.png", out_dir / f"{j['id']}.png")
+            return {"type": "image", "status": "done", "file": f"{j['id']}.png", "seconds_used": 1.0}
+
+        saved = (h3mac.run_image_job, h3mac.check)
+        h3mac.run_image_job, h3mac.check = fake_run_image_job, lambda *a, **k: True
+        try:
+            h3mac.run(type("A", (), {"manifest": str(self.dir / "manifest.json"), "force": False, "confirmed": False,
+                                     "profile": "preview"})())
+        finally:
+            h3mac.run_image_job, h3mac.check = saved
+        res = json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual(res["img01"]["status"], "done")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["task"], "T2I")
+
 
 if __name__ == "__main__":
     unittest.main()

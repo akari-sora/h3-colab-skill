@@ -15,8 +15,8 @@ What runs here: video jobs with mode "ref" (Ref2VA: pictures, videos and audio c
 @影片N / @音訊N), "extend" (continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last
 keyframe: I2VA / FL2VA / L2VA); video jobs with drive_audio (the recording locked into the clip, the picture made to
 match it); tts jobs (a voice line from H3 on a 32x32 canvas, only the sound decoded, up to 3 voices).
-Image jobs are not generated and get status "skipped" with the reason in out/results.json. Nothing is silently
-changed: anything the engine cannot honour is a skip or a warning.
+Image jobs (P-Image-OSS: text-to-image, or an edit of picture 1 with up to 8 pictures; an image's @id can feed a later
+job's first / last / inputs). Nothing is silently changed: anything the engine cannot honour is a skip or a warning.
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
 import argparse
@@ -206,8 +206,10 @@ OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電
 SKIP = {
     "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）：跑 `sh h3mac.sh setup` 會下載。"
            "這一段沒有生成（純文字與頭尾格不受影響）。",
-    "image": "Mac 版不能生圖（type: image）：MLX 引擎沒有圖片路徑，P-H3-Image 的 LoRA、圖片文字編碼器、圖片 VAE 都只在 "
-             "ComfyUI 上。這一段沒有生成。" + OTHER_ROUTE,
+    "image": "這台 Mac 還沒有生圖的權重（P-Image-OSS：文字編碼器、圖片 VAE、LoRA，約 17 GB）："
+             "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
+    "image_engine": "裝好的 Mac 引擎還沒有生圖（scripts/generate_image.py）：更新 skill 後跑 `sh h3mac.sh setup` "
+                    "換成含生圖的引擎版本。這一段沒有生成。" + OTHER_ROUTE,
     "tts": "這台 Mac 還沒有配音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
            "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
     "drive_audio": "這台 Mac 還沒有鎖音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
@@ -355,7 +357,7 @@ def plan_keyframes(job, base, profile, rng, seconds):
             continue
         path = keyframe_file(ref, base)
         if path is None:
-            return f"{anchor}: {ref} 找不到（@id 要指向 out/ 裡已經有的圖片；Mac 版不生圖，image 工作會被跳過）", None
+            return f"{anchor}: {ref} 找不到（@id 要指向 out/ 裡已經有的圖片，或這一批前面的 image 工作）", None
         oriented = kdir / f"{job['id']}_{anchor}_src.png"
         p = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
                             str(oriented)], capture_output=True, text=True)
@@ -400,15 +402,27 @@ def probe(path):
     return size, secs, "Audio:" in head
 
 
+# During `run`: ids of this batch that have not finished yet, and those that finished without a file (error/skipped).
+# A reference to either waits (deferred) instead of reading a file an earlier run left in out/.
+RUN_STATE = {"pending": set(), "failed": set()}
+
+
+def batch_unready(key):
+    return key in RUN_STATE["pending"] or key in RUN_STATE["failed"]
+
+
 def batch_file(ref, base, batch_ids=()):
     """A manifest file field: a path next to the manifest, or @id / an earlier job's id (extend) = its file in out/.
-    Returns (path or None, produced_in_this_batch)."""
+    Returns (path or None, produced_in_this_batch): an id of this batch that has not finished in this run gives
+    (None, True) (deferred); an @id that is neither in the batch nor in out/ gives (None, False) (not found)."""
     base = Path(base or ".")
     ref = str(ref)
     key = ref[1:] if ref.startswith("@") else ref
     if ref.startswith("@") or key in batch_ids:
+        if key in batch_ids and batch_unready(key):
+            return None, True
         hits = sorted(p for p in (base / "out").glob(f"{key}.*") if media_kind(p))
-        return (hits[0] if hits else None), True
+        return (hits[0] if hits else None), key in batch_ids
     p = base / ref
     return (p if p.is_file() else None), False
 
@@ -474,7 +488,7 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
     work.mkdir(parents=True, exist_ok=True)
     items, deferred = [], False
     for n, ref in enumerate(job.get("inputs") or []):
-        path, produced = batch_file(ref, base)
+        path, produced = batch_file(ref, base, batch_ids)
         if path is None:
             if produced:
                 deferred = True
@@ -683,11 +697,296 @@ def ref_ready():
     return all((REF_TRANSFORMER / s).is_file() for s in shards)
 
 
+# ---------------------------------------------------------------- pictures (P-Image-OSS on the H3 model)
+# P-Image-OSS (PrunaAI, the Colab version's picture model) is MiniMax-H3's FL2VA transformer with a LoRA, a
+# Qwen3-VL-4B text encoder and a single-frame VAE decoder. The engine runs it on the same INT8 DiT and W8A8 store as
+# the video fast path (scripts/generate_image.py). Jobs are planned by h3graph.plan_picture exactly as on Colab:
+# size key -> long side (default "2K"), aspect "auto" follows picture 1, @圖片N mentions, picture 1 is the one edited,
+# up to 8 pictures; the checkpoint's 8-step grid, no CFG.
+IMAGE_DIR = MODELS / "P-Image-OSS"
+IMAGE_ASSETS = [  # (folder under models/, repo, revision, include patterns, files that must exist)
+    ("P-Image-OSS", "PrunaAI/P-Image-OSS", "e6030847022639fea1ca0a52cf7f945ba5ae8d07",
+     ["text_encoder/*", "text_connector/*", "tokenizer/*", "processor/*", "vae/*", "LICENSE", "LICENSE-APACHE",
+      "NOTICE"],
+     ["text_encoder/config.json", "text_encoder/model.safetensors.index.json", "text_connector/config.json",
+      "text_connector/diffusion_pytorch_model.safetensors", "tokenizer/tokenizer.json",
+      "processor/processor_config.json", "vae/config.json", "vae/diffusion_pytorch_model.safetensors"]),
+]
+IMAGE_LORA_SOURCE = {"repo": "PrunaAI/P-Image-OSS-Comfy", "revision": "177745a635feb2f0adf3db3693297cb63fea3dda",
+                     "file": "loras/p-image-oss_lora_bf16.safetensors",
+                     "sha256": "0e9013ae2873e3415dcb7bb59a9677293bdbdb6f663e138a79bb9bdced00ea61"}
+# the same LoRA in the engine's PEFT layout (scripts/convert_p_image_lora.py, deterministic: the hash is checked)
+IMAGE_LORA = MODELS / "P-Image-OSS-LoRA-PEFT" / "p-image-oss-lora-peft.safetensors"
+IMAGE_LORA_SHA256 = "6a422fe6ed7fa188e1fa4b8024110e3d07d07189e6b1cb911a3f20ded594602e"
+IMAGE_WEIGHTS = ("MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + P-Image-OSS LoRA, Qwen3-VL-4B text "
+                 "encoder and image VAE decoder (PrunaAI)")
+# Optional: a W8A8 store built from P-Image-OSS's own merged BF16 transformer (engine scripts/build_p_image_w8a8.py
+# --device cpu; the engine's p_image_assets.json pins its digest). No run-time LoRA. Against diffusers on the same noise
+# (five cases) its first forward is 5.3 % off on average vs 6.1 % for the LoRA route; image PSNR 29.3 vs 28.5 dB.
+IMAGE_MERGED = MODELS / "P-Image-OSS-W8A8"
+IMAGE_MERGED_DIGEST = "d673671ae7d3a1e288b95f83f17fe67b2dfcbe9984ba9614e709c60c85b4622e"
+IMAGE_MERGED_WEIGHTS = ("P-Image-OSS merged transformer (W8A8 store) + MiniMax-H3 FL2VA, Qwen3-VL-4B text encoder and "
+                        "image VAE decoder (PrunaAI)")
+_merged_ok = {}
+
+
+def image_merged_ready():
+    """The merged store is used only when its block list matches the pinned digest (checked once per manifest)."""
+    manifest = IMAGE_MERGED / "w8a8_manifest.json"
+    if not manifest.is_file():
+        return False
+    key = manifest.stat().st_mtime_ns
+    if key not in _merged_ok:
+        try:
+            m = json.loads(manifest.read_text(encoding="utf-8"))
+            rows = sorted((e["file"], e["sha256"], int(e["bytes"])) for sec in ("blocks", "refiner")
+                          for e in m.get(sec, {}).values())
+            digest = hashlib.sha256("".join(f"{f} {h} {b}\n" for f, h, b in rows).encode()).hexdigest()
+            _merged_ok[key] = digest == IMAGE_MERGED_DIGEST and all(
+                (IMAGE_MERGED / f).is_file() and (IMAGE_MERGED / f).stat().st_size == b for f, _, b in rows)
+        except (OSError, ValueError, KeyError):
+            _merged_ok[key] = False
+    return _merged_ok[key]
+IMAGE_SIGMAS = 8  # DiT forwards: the checkpoint's own 8-step grid
+# Wall clock, measured 2026-12-21, 8 forwards, warm. Seconds per forward = a + b*r + c*r^2 (r = packed rows / 1000),
+# fitted on the 24 GB M6 (blocks streamed): 1,061 rows 5.41 s, 4,135 rows 12.76 s, 7,262 rows 22.39 s -> totals 48.8 /
+# 112.8 / 193.7 s (the fit gives 48 / 112 / 194). A Mac that keeps every block loaded (M5 Ultra, 256 GB, merged store)
+# has its own fit: 1,061 / 4,133 / 7,262 / 9,193 / 14,267 rows took 0.52 / 1.56 / 3.09 / 4.23 / 8.09 s per forward.
+# Fixed part: text encoder, loads and the decode (grows with the canvas), plus per edit picture its VAE encode and
+# vision tower.
+IMAGE_STEP_FIT = (3.36, 1.814, 0.111)
+IMAGE_STEP_FIT_RESIDENT = (0.255, 0.2257, 0.02267)
+# (base s, s per canvas megapixel, s per edit-picture megapixel: its VAE encode + vision tower). M6: 2K single edit
+# (9,193 rows) 281.7 s, 30.18 s per forward (fit 29.4), encode 25.9 s for 4.2 MP; eight 1 MP pictures (16,993 rows)
+# 66.9 s per forward (fit 66.2), encode 42.5 s + text 11.6 s. M5 Ultra resident: 2K T2I 16.6 s, 2.7K 30.8 s, 2K single
+# edit 46.0-47.9 s, 2K two-picture edit 84.7 s.
+IMAGE_FIXED = {"m6": (3.0, 1.6, 6.5), "resident": (1.2, 0.65, 2.0)}
+IMAGE_MAX_ROWS = 40000  # the 24 GB Mac's row budget (REF_VIDEO_MAX_ROWS, the largest sequence measured here)
+IMAGE_VISION_PIXELS = 1_000_000
+# Pictures 2..N (the references; picture 1 is the one edited and keeps the canvas area) enter the VAE at up to 1 MP,
+# the size the vision tower already sees them at (engine --extra-ref-max-pixels). M5 Ultra, 2K two-picture edit:
+# 84.7 s -> 59.3 s (14,267 -> 11,195 rows), the hat, face and scarf identical to the eye at 1:1. The Colab graph uses
+# the canvas area for every picture.
+IMAGE_EXTRA_REF_PIXELS = 1_048_576
+# bit-identical speed switches of the engine (the fast path's), the W8A8 block prefetch and the DiT buffer cache, and
+# the W8A8 image decoder with 16 tiles per batch (2K latent on the M5 Ultra, n=3: 2.94 s vs 9.85 s, 54.2 dB vs the
+# bfloat16 decoder), its converted weights kept in cache/image-vae (bit-identical to converting each run)
+IMAGE_SPEED = ["--lora-fused-qkv", "--lora-fused-swiglu", "--lora-fused-residual", "--adaln-affine-metal",
+               "--sdpa-out-concat", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--vae-w8a8", "fused",
+               "--vae-batch-tiles", "16"]
+
+
+def chip_name():
+    try:
+        return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+# SDPA over all 56 heads in one call vs one head per call (engine --sdpa-serial-heads 0/1), attention alone per block
+# (engine scripts/bench_sdpa_heads.py, 2026-12-21): on the M6 one call is faster up to ~7k rows (1,061 rows 3.0 vs 4.3 ms,
+# 4,133 rows 29.8 vs 35.9), even at 7-9k, and slower above (14,300 rows 457 vs 352, 20,000 rows 1,117 vs 758); on the
+# M5 Ultra one call is faster at every size measured (1,061-20,000 rows, 1.1-3.3x). Same output either way.
+IMAGE_SDPA_ONE_CALL_ROWS = 8000
+
+
+def image_sdpa_heads(rows, chip=None):
+    chip = chip_name() if chip is None else chip
+    return "0" if rows < IMAGE_SDPA_ONE_CALL_ROWS or "Ultra" in chip else "1"
+
+
+# On a Mac with the memory, every DiT block stays loaded for the whole job (engine --stream-block-group-size 50) instead
+# of being read again for each block of each step; on the 24 GB Mac they stream one at a time under a 16 GB MLX limit.
+IMAGE_RESIDENT_MIN_GB = 96
+IMAGE_RESIDENT_LIMIT_GB = 120
+
+
+def image_memory_flags(total_gb=None):
+    total_gb = total_memory_gb() if total_gb is None else total_gb
+    if total_gb and total_gb >= IMAGE_RESIDENT_MIN_GB:
+        return ["--stream-block-group-size", "50", "--memory-limit-gb",
+                str(min(IMAGE_RESIDENT_LIMIT_GB, int(total_gb * 0.5))), "--block-async-eval"]
+    return ["--memory-limit-gb", "16"]
+
+
+def image_engine_ready():
+    """The pinned engine has the image path (its scripts; an older pin does not)."""
+    return all((ENGINE / "scripts" / f).is_file() for f in ("generate_image.py", "convert_p_image_lora.py"))
+
+
+def image_ready():
+    """The P-Image-OSS files (every text-encoder shard its index names), the converted LoRA and the W8A8 store."""
+    if not image_engine_ready():
+        return False
+    for folder, _, _, _, need in IMAGE_ASSETS:
+        if not all((MODELS / folder / f).is_file() for f in need):
+            return False
+    index = IMAGE_DIR / "text_encoder" / "model.safetensors.index.json"
+    shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+    return (all((index.parent / s).is_file() for s in shards) and IMAGE_LORA.is_file()
+            and (MODELS / FAST_W8A8).is_dir())
+
+
+def size_within_area(width, height, pixels):
+    """ComfyUI's PH3ImageConditioning rule (the engine's default): scale down only, sides to multiples of 32."""
+    scale = min(1.0, (pixels / (width * height)) ** 0.5)
+    return tuple(max(32, round(side * scale / 32) * 32) for side in (width, height))
+
+
+def image_rows(prompt, ref_sizes, width, height):
+    """Packed DiT rows of a picture job: prompt tokens (about one per 3 UTF-8 bytes), 4 discarded audio rows, the
+    canvas (one row per 32x32 pixels) and, per picture, its latent rows at up to the canvas area and its vision block
+    at up to 1 MP in the text stream."""
+    rows = len(prompt.encode("utf-8")) // 3 + 4 + (width // 32) * (height // 32)
+    for n, (w, h) in enumerate(ref_sizes):
+        rw, rh = size_within_area(w, h, width * height if n == 0 else min(width * height, IMAGE_EXTRA_REF_PIXELS))
+        vw, vh = size_within_area(w, h, IMAGE_VISION_PIXELS)
+        rows += (rw // 32) * (rh // 32) + (vw // 32) * (vh // 32) + 8
+    return rows
+
+
+def image_estimate_s(rows, steps=IMAGE_SIGMAS, pixels=2048 * 2048, picture_pixels=0, resident=None):
+    """Wall clock from the measured fit (see IMAGE_STEP_FIT); resident = every block loaded (a Mac with 96 GB+)."""
+    resident = "--block-async-eval" in image_memory_flags() if resident is None else resident
+    a, b, c = IMAGE_STEP_FIT_RESIDENT if resident else IMAGE_STEP_FIT
+    r = rows / 1000
+    per_step = a + b * r + c * r * r
+    base, per_mp, per_picture_mp = IMAGE_FIXED["resident" if resident else "m6"]
+    return base + per_mp * pixels / 1e6 + per_picture_mp * picture_pixels / 1e6 + steps * per_step
+
+
+def plan_image(job, base, rng=None, batch_ids=()):
+    """A picture job through h3graph.plan_picture (the Colab planner): {"skip": reason}, a deferred plan (a picture
+    comes from an earlier job of this batch that has not run yet), or the engine plan."""
+    if not image_ready():
+        return {"skip": SKIP["image"] if image_engine_ready() else SKIP["image_engine"]}
+    base = Path(base or ".")
+    work = base / ".h3mac" / "refs"
+    work.mkdir(parents=True, exist_ok=True)
+    items, ignored, deferred = [], [], False
+    for n, ref in enumerate(job.get("inputs") or []):
+        path, produced = batch_file(ref, base, batch_ids)
+        if path is None:
+            if produced:
+                deferred = True
+                continue
+            return {"skip": f"inputs：{ref} 找不到"}
+        if media_kind(path) != "image":
+            ignored.append(Path(path).name)
+            continue
+        try:
+            items.append(ref_item(path, work, f"{job['id']}_in{n}"))
+        except ValueError as e:
+            return {"skip": str(e)}
+    if deferred:
+        w, h = G.image_dims(job.get("aspect", "auto"), job.get("size", "2K"), [])
+        return {"deferred": True, "type": "image", "task": "Edit", "width": w, "height": h, "mode": "image",
+                "steps": IMAGE_SIGMAS + 1, "warnings": [],
+                "estimate_s": image_estimate_s(3 * (w // 32) * (h // 32), pixels=w * h, picture_pixels=w * h)}
+    try:
+        g = G.plan_picture(job, items, rng=rng)
+    except ValueError as e:
+        return {"skip": str(e)}
+    width, height = g["width"], g["height"]
+    rows = image_rows(g["final_prompt"], [(i["width"], i["height"]) for i in g["refs"]], width, height)
+    if rows > IMAGE_MAX_ROWS:
+        return {"skip": f"這張圖約 {rows:,} 列（畫布 {width}×{height}、{len(g['refs'])} 張參考圖），超過這台 24 GB Mac "
+                        f"的上限 {IMAGE_MAX_ROWS:,} 列：size 改小（例如 1.3K）或少放幾張參考圖再試，或改用 Colab。"}
+    warnings = []
+    if ignored:
+        warnings.append("inputs 裡不是圖片的素材沒有用到（生圖只吃圖片）：" + "、".join(ignored))
+    unused = [i["name"] for i in items if not any(i is r for r in g["refs"])]
+    if unused:
+        warnings.append("inputs 裡沒有用 @ 點名的圖片沒有用到：" + "、".join(unused))
+    return {"type": "image", "task": g["task"], "mode": "image", "width": width, "height": height, "seed": g["seed"],
+            "prompt": g["final_prompt"], "images": [i["path"] for i in g["refs"]], "size": g["size"], "rows": rows,
+            "steps": IMAGE_SIGMAS + 1, "warnings": warnings,
+            "estimate_s": image_estimate_s(rows, pixels=width * height, picture_pixels=sum(
+                a * b for a, b in (size_within_area(i["width"], i["height"], width * height if n == 0 else
+                                                    min(width * height, IMAGE_EXTRA_REF_PIXELS))
+                                   for n, i in enumerate(g["refs"]))))}
+
+
+def image_engine_cmd(plan, output, report, prompt_file):
+    """The image engine command line: the same DiT, W8A8 store and bit-identical speed switches as the fast path."""
+    cmd = [str(PY), str(ENGINE / "scripts" / "generate_image.py"),
+           "--prompt-file", str(prompt_file),
+           "--width", str(plan["width"]), "--height", str(plan["height"]), "--seed", str(plan["seed"]),
+           "--out", str(output), "--json", str(report),
+           "--p-image", str(IMAGE_DIR),
+           "--checkpoint", str(MODELS / "MiniMax-H3" / "FL2VA"),
+           "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
+           *(["--w8a8-weights", str(IMAGE_MERGED)] if image_merged_ready()
+             else ["--lora", str(IMAGE_LORA), "--w8a8-weights", str(MODELS / FAST_W8A8)]),
+           "--memory-pressure-guard",
+           "--max-rows", str(IMAGE_MAX_ROWS),
+           "--adaln-disk-cache", str(CACHE / "adaln"), "--video-vae-param-cache", str(CACHE / "vae-param"),
+           "--image-vae-cache", str(CACHE / "image-vae")]
+    cmd += image_memory_flags() + IMAGE_SPEED + ["--sdpa-serial-heads", image_sdpa_heads(plan["rows"]),
+                                                 "--extra-ref-max-pixels", str(IMAGE_EXTRA_REF_PIXELS)]
+    for path in plan["images"]:
+        cmd += ["--image", str(Path(path).resolve())]
+    return cmd
+
+
+def run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
+    """One picture: the engine under /usr/bin/time -l, progress every 10 s, the PNG decode-checked into out/."""
+    jid = j["id"]
+    log, report, tmp = work / f"{jid}.log", work / f"{jid}.image.json", work / f"{jid}.png"
+    prompt_file = work / f"{jid}.prompt.txt"
+    prompt_file.write_text(plan["prompt"], encoding="utf-8")
+    cmd = ["/usr/bin/time", "-l"] + image_engine_cmd(plan, tmp, report, prompt_file)
+    (work / f"{jid}.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+    t0 = time.time()
+    with open(log, "w", encoding="utf-8") as lf:
+        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                pass_fds=(lock_fd,) if lock_fd is not None else (), start_new_session=True,
+                                env=dict(os.environ, PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false"))
+        try:
+            while proc.poll() is None:
+                time.sleep(10)
+                say(f"…{(time.time() - t_batch) / 60:.1f} 分鐘　正在做：{jid}（{last_status(log) or '載入中'}）")
+        except BaseException:
+            for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+                try:
+                    os.killpg(proc.pid, sig)
+                    proc.wait(wait)
+                    break
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    continue
+            raise
+    res = {"type": "image", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
+           "final_prompt": plan["prompt"][:4000], "task": plan["task"], "width": plan["width"],
+           "height": plan["height"], "size": plan["size"], "pictures": len(plan["images"]), "rows": plan["rows"],
+           "steps": IMAGE_SIGMAS, "peak_memory_gb": peak_memory_gb(log),
+           "weights": IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS,
+           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
+    if proc.returncode != 0 or not tmp.is_file():
+        tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
+        return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
+    size = image_size(tmp)
+    if size != (plan["width"], plan["height"]):
+        return dict(res, status="error", error=f"圖片大小 {size} 和計畫的 {plan['width']}×{plan['height']} 不一樣")
+    try:
+        res["timings"] = json.loads(report.read_text(encoding="utf-8")).get("seconds")
+    except (OSError, ValueError):
+        pass
+    dst = out_dir / f"{jid}.png"
+    shutil.copy(tmp, dst)
+    res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
+    if plan["warnings"]:
+        res["warning"] = "；".join(plan["warnings"])
+    return res
+
+
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
     t, mode = job.get("type"), job.get("mode", "ref")
     if t == "tts":
         return plan_tts(job, base, profile, rng, batch_ids)
+    if t == "image":
+        return plan_image(job, base, rng, batch_ids)
     if t != "video":
         return {"skip": SKIP[t]}
     if job.get("drive_audio"):
@@ -717,6 +1016,15 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         width, height = canvas(job, profile)
         seed = G.pick_seed(job.get("seed"), rng)
     else:
+        pending = [job[a] for a in ("first", "last") if str(job.get(a) or "").startswith("@")
+                   and str(job[a])[1:] in batch_ids
+                   and (batch_unready(str(job[a])[1:]) or keyframe_file(job[a], base) is None)]
+        if pending:  # a picture an image job of this batch has not made yet: planned again right before it runs
+            seconds = float(job.get("seconds", 10))
+            width, height = canvas(job, profile)
+            return {"deferred": True, "width": width, "height": height, "seconds": seconds,
+                    "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "mode": mode, "task": "FL2VA",
+                    "warnings": [], "estimate_s": estimate_seconds(width, height, seconds, p["steps"]) + KEYFRAME_FIXED_S}
         kplan, images = plan_keyframes(job, base, profile, rng, frames_for(job.get("seconds", 10)) / 24)
         if images is None:
             return {"skip": kplan}
@@ -912,13 +1220,17 @@ def spec_summary(m, plans, profile):
     vids = [(j, plans[j["id"]]) for j in m["jobs"] if j["type"] == "video"]
     run = [(j, p) for j, p in vids if "skip" not in p]
     lines = [(j, plans[j["id"]]) for j in m["jobs"] if j["type"] == "tts" and "skip" not in plans[j["id"]]]
+    imgs = [plans[j["id"]] for j in m["jobs"] if j["type"] == "image" and "skip" not in plans[j["id"]]]
     skipped = [j["id"] for j in m["jobs"] if "skip" in plans[j["id"]]]
     secs = sum(p["seconds"] for _, p in run)
     sizes = sorted({f"{p['width']}x{p['height']}" for _, p in run})
-    est = sum(p["estimate_s"] for _, p in run + lines) / 60
+    est = sum(p["estimate_s"] for _, p in run + lines) / 60 + sum(p["estimate_s"] for p in imgs) / 60
     line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}）"
-            + (f"、配音 {len(lines)} 句（共 {sum(p['seconds'] for _, p in lines):g} 秒）" if lines else "")
-            + f"，估計約 {est:.0f} 分鐘")
+            + (f"、配音 {len(lines)} 句（共 {sum(p['seconds'] for _, p in lines):g} 秒）" if lines else ""))
+    if imgs:
+        canvases = "/".join(sorted({f"{p['width']}x{p['height']}" for p in imgs}))
+        line += f"、圖 {len(imgs)} 張（{canvases}）"
+    line += f"，估計約 {est:.0f} 分鐘"
     if skipped:
         line += f"；這台 Mac 不做、會標成 skipped：{', '.join(skipped)}"
     return line
@@ -1027,6 +1339,9 @@ def check(args=None, quiet=False):
     probe_cc = subprocess.run([str(PY), "-I", "-c", "import opencc"], capture_output=True) if PY.is_file() else None
     if probe_cc is not None and probe_cc.returncode != 0:
         out.append("⚠️ 引擎的 Python 沒有 OpenCC：配音的中文台詞不會先轉簡體（跑 setup）")
+    out.append("✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了" if image_ready() else
+               "⚠️ 裝好的引擎還沒有生圖：image 工作會跳過（換成含生圖的引擎版本後再跑 setup）" if not image_engine_ready()
+               else "⚠️ 沒有生圖的權重：image 工作會跳過（setup 會下載約 17 GB）")
     ff = ffmpeg_exe()
     enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if ff else ""
     if not ff or "libx264" not in enc or " aac " not in enc:
@@ -1095,6 +1410,14 @@ def install_engine():
     src.rename(ENGINE)
     shutil.rmtree(tmp, ignore_errors=True)
     say(f"   引擎 {ENGINE_COMMIT[:12]}：{len(manifest)} 個檔案 sha256 相符")
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def hf_download_cmd(asset):
@@ -1169,6 +1492,35 @@ def setup(args):
             "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
     say(f"⑥ 配音用的 4-bit Ref2VA → {TTS_Q4}")
     build_tts_q4()
+    if not image_engine_ready():
+        say("⑦ 生圖：這版引擎還沒有生圖路徑，略過（skill 釘住含生圖的引擎後再跑一次 setup）")
+        say("✅ setup 完成")
+        check()
+        return
+    say(f"⑦ 生圖：P-Image-OSS 文字編碼器、圖片 VAE（約 15 GB）與 LoRA → {MODELS}")
+    for asset in IMAGE_ASSETS:
+        for attempt in (1, 2):
+            try:
+                sh(hf_download_cmd(asset), env=env)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    sys.exit(f"❌ {asset[1]} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
+                say("   下載中斷，再試一次")
+    if IMAGE_LORA.is_file() and sha256_file(IMAGE_LORA) == IMAGE_LORA_SHA256:
+        say("   P-Image-OSS LoRA 已經轉好了")
+    else:
+        src_dir = MODELS / "P-Image-OSS-Comfy"
+        src = src_dir / IMAGE_LORA_SOURCE["file"]
+        sh([ENGINE / ".venv" / "bin" / "hf", "download", IMAGE_LORA_SOURCE["repo"], IMAGE_LORA_SOURCE["file"],
+            "--revision", IMAGE_LORA_SOURCE["revision"], "--local-dir", src_dir], env=env)
+        if sha256_file(src) != IMAGE_LORA_SOURCE["sha256"]:
+            sys.exit(f"❌ {src.name} 的 sha256 不對，停止")
+        sh([PY, ENGINE / "scripts" / "convert_p_image_lora.py", "--source", src,
+            "--config", MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8" / "config.json", "--output", IMAGE_LORA,
+            "--source-repo", IMAGE_LORA_SOURCE["repo"], "--source-revision", IMAGE_LORA_SOURCE["revision"]])
+        if sha256_file(IMAGE_LORA) != IMAGE_LORA_SHA256:
+            sys.exit(f"❌ 轉好的 {IMAGE_LORA.name} sha256 和釘住的不一樣，停止")
     say("✅ setup 完成")
     check()
 
@@ -1377,10 +1729,29 @@ def tts_result(j, plan, proc, log, wav, out_dir, t0):
     return res
 
 
+def deferred_reason(job, jobs):
+    """Why a job that waits on another job of this batch still cannot be planned when its turn comes."""
+    order = {j["id"]: n for n, j in enumerate(jobs)}
+    kinds = {j["id"]: j["type"] for j in jobs}
+    refs = [str(r) for r in (job.get("inputs") or [])] + [str(job[a]) for a in ("first", "last", "extend") if job.get(a)]
+    for r in refs:
+        key = r[1:] if r.startswith("@") else r
+        if key not in order:
+            continue
+        if order[key] > order[job["id"]]:
+            return f"{r} 排在這一段後面，還沒做：把它移到前面再跑"
+        if job.get("mode") == "frames" and r in (str(job.get("first")), str(job.get("last"))) and kinds[key] != "image":
+            return f"{r} 不是圖片，不能當首格／尾格"
+        if key in RUN_STATE["failed"]:
+            return f"它要用的 {r} 沒有做出來（那一段失敗或被跳過）"
+    return "它要用的 @id 素材沒有做出來（前面那一段失敗或被跳過）"
+
+
 def run(args):
     m, base = load_manifest(args.manifest)
     m = skip_finished(m, base, args.force)
     ids = [j["id"] for j in m["jobs"]]
+    RUN_STATE["pending"], RUN_STATE["failed"] = set(ids), set()
     plans = {j["id"]: plan_job(j, args.profile, base=base, batch_ids=ids) for j in m["jobs"]}
     for p in plans.values():
         if "skip" not in p:
@@ -1388,9 +1759,10 @@ def run(args):
     say("這一批：" + spec_summary(m, plans, args.profile))
     vids = [j for j in m["jobs"] if j["type"] == "video" and "skip" not in plans[j["id"]]]
     lines = [j for j in m["jobs"] if j["type"] == "tts" and "skip" not in plans[j["id"]]]
+    imgs = [j for j in m["jobs"] if j["type"] == "image" and "skip" not in plans[j["id"]]]
     if len(vids) >= 2 and not args.confirmed:
         sys.exit("兩支以上的影片：先把上面這行規格給使用者確認，確認後加 --confirmed 再跑")
-    if (vids or lines) and not check(quiet=True):
+    if (vids or lines or imgs) and not check(quiet=True):
         check()
         sys.exit(1)
 
@@ -1423,27 +1795,38 @@ def run(args):
             jid, plan = j["id"], plans[j["id"]]
             if plan.get("deferred"):  # its files come from an earlier job of this batch: plan it now
                 plan = plan_job(j, args.profile, base=base, batch_ids=ids)
-                plan.pop("deferred", None)
+                if plan.pop("deferred", None):
+                    plan = {"skip": deferred_reason(j, m["jobs"])}
                 plan["profile_name"] = args.profile
                 plans[jid] = plan
             if "skip" in plan:
                 res[jid] = {"type": j["type"], "status": "skipped", "reason": plan["skip"]}
-                if plan.get("unsupported") or plan["skip"] in {SKIP.get(t) for t in CAP_TYPES}:
+                if plan.get("unsupported") or plan["skip"] in {SKIP.get(t) for t in CAP_TYPES + ("image_engine",)}:
                     res[jid]["unsupported"] = True  # this Mac cannot make this kind: not a failure of the job
                 say(f"⏭️ {jid}：{plan['skip']}")
                 save()
+                RUN_STATE["pending"].discard(jid)
+                RUN_STATE["failed"].add(jid)
                 continue
-            say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
-                f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
+            if j["type"] == "image":
+                say(f"▶ {jid}：圖 {plan['task']}、{plan['width']}x{plan['height']}、{len(plan['images'])} 張參考圖、"
+                    f"{plan['rows']:,} 列、{IMAGE_SIGMAS} 次 DiT、seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
+            else:
+                say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
+                    f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
             res[jid] = {"type": j["type"], "status": "running"}
             save()
             try:
-                res[jid] = run_job(j, plan, work, out_dir, t_batch, lock.fileno())
+                runner = run_image_job if j["type"] == "image" else run_job
+                res[jid] = runner(j, plan, work, out_dir, t_batch, lock.fileno())
             except BaseException as e:
                 res[jid] = {"type": j["type"], "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
                 raise
             save()
             r = res[jid]
+            RUN_STATE["pending"].discard(jid)
+            if r["status"] != "done":
+                RUN_STATE["failed"].add(jid)
             if r["status"] == "done":
                 say(f"✅ {jid} → out/{r['file']}（{r['seconds_used']} 秒，記憶體峰值 {r.get('peak_memory_gb')} GB）")
                 if r.get("warning"):
@@ -1458,6 +1841,7 @@ def run(args):
         caffeinate.wait()
         save()
         lock.close()
+        RUN_STATE["pending"], RUN_STATE["failed"] = set(), set()
     done = sum(1 for v in res.values() if v.get("status") == "done")
     say(f"完成：{done}/{len(res)}，跳過 {sum(1 for v in res.values() if v.get('status') == 'skipped')}，"
         f"檔案在 {out_dir}")
@@ -1501,7 +1885,10 @@ def capabilities():
     for t in CAP_TYPES:
         ready = globals().get(f"{t}_ready")
         try:
-            ok, why = ready() if ready else (False, SKIP[t])
+            r = ready() if ready else (False, SKIP[t])
+            ok, why = r if isinstance(r, tuple) else (bool(r), None)   # a probe may answer (ok, reason) or a bool
+            if t == "image" and not ok and not why and not image_engine_ready():
+                why = SKIP["image_engine"]
         except Exception as e:  # one broken probe must not hide the other types
             ok, why = False, f"{t}_ready: {type(e).__name__}: {e}"
         types[t] = {"ok": bool(ok and eng_ok)}

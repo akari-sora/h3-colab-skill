@@ -108,8 +108,8 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 |---|---|---|
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
-| 模型 | 約 50 GB | 約 185 GB 下載＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo，全部在 `~/h3` |
-| 能做什麼 | 全部 | **參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）、鎖音（`drive_audio`）、配音（`tts`）**；圖片標成 `skipped`（見下表） |
+| 模型 | 約 50 GB | 約 200 GB 下載（含生圖約 15 GB）＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo、1.4 GB 轉好的 P-Image LoRA、25 GB 轉好的配音用 4-bit Ref2VA，全部在 `~/h3` |
+| 能做什麼 | 全部 | **生圖與改圖（`image`，最多 8 張）、參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）、鎖音（`drive_audio`）、配音（`tts`）** |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
 純文字與頭尾格用 MiniMax 官方 FL2VA 權重：Argus 校準的 INT8 DiT（約 38 GB）、本機轉的 4-bit 文字編碼器、
@@ -167,7 +167,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | `video` + `extend` | ✅ 生成 | H3 Motion Context 的做法：原片最後 22 格（編成 7 個潛空間影格）釘在新片開頭、最後 1 秒的聲音結束在接點、原片最後一格當最後一張參考圖；生成後切掉開頭再接回原片。`out/<id>.mp4` 是完整版，`out/<id>_part.mp4` 是新的那段 |
 | `video` + `mode: "frames"`（首格、尾格或兩張） | ✅ 生成 | 這個 fork 讓低記憶體路徑收圖片：串流的 4-bit 文字編碼器＋BF16 視覺塔，VAE 先把首尾格編好、放掉，才載入 DiT。results.json 會寫第一格／最後一格和圖片的 PSNR、SSIM |
 | `video` + `drive_audio` | ✅ 生成 | 這個 fork 加了 `--drive-audio`：錄音編碼一次放進影片自己的聲音列，每一步都標成乾淨（t = 1）、不去噪，模型聽著它畫畫面；同一段錄音也當 `<Audio 1>` 參考（和 Colab 的 T8 lock_source 一樣）。成品的聲音就是原錄音。規則和 Colab 一樣（不能 frames／extend、≤ 15 秒） |
-| `image` | ⏭️ skipped | MLX 引擎沒有任何生圖路徑；P-H3-Image 是 ComfyUI 上的 LoRA＋專用編碼器與 VAE |
+| `image`（文生圖；`inputs` 1–8 張就是改圖，第 1 張被改） | ✅ 生成 | 這個 fork 移植了 P-Image-OSS（PrunaAI）：同一顆 H3 DiT（INT8＋W8A8）加它的 LoRA、Qwen3-VL-4B 文字編碼器與連接層、它微調過的圖片 VAE 解碼器。規劃和 Colab 版同一個 `plan_picture`（`size`、`aspect`、`@圖片N`），8 個固定 sigma、沒有 CFG。和 diffusers（PyTorch）同 seed、同雜訊比：第一次 DiT 輸出差 4.5–11 %，文字編碼器與連接層差 1–2 %／0.1–0.6 %，構圖相同（見下） |
 | `tts` | ✅ 生成 | 這個 fork 加了 `--audio-only`（不載影片 VAE、只寫 WAV）、`--ref-audio` 可以單獨用（音色參考）。32×32、和 Colab 同一套提示詞處理；權重是 setup 從 Ref2VA 轉的 4-bit 版（只給配音用）。Colab 是社群合併模型＋pika LoRA，這裡是官方 Ref2VA＋Ref2V Turbo，聲音不會一模一樣 |
 
 配音與鎖音實測（M6 24 GB 與 M5 Ultra 256 GB；同一台同一段時間內各跑 3 次取中位數，另註的除外；不是剛建快取後的第一次）：
@@ -181,6 +181,19 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 | 配音＋一條參考聲音 | 24.4 秒（1 次） | | 和參考聲音的相似度 0.76–0.78（不給 0.47–0.69，換人 0.06–0.35） |
 | 鎖音 480×864、5.15 秒、只有文字 | 397 秒（原樣 512 秒，1 次） | 63 秒（原樣 150 秒） | 聲音就是錄音（相關 0.99998）；SyncNet 位移 0、信心 5.8–6.0，不鎖、把錄音配上去的對照 4.7–5.5 |
 | 鎖音＋一張參考圖（側臉 3/4） | 417 秒（只換成同結果的開關，1 次） | | 位移 0；側臉 SyncNet 本來就低（約 4），鎖不鎖差不多 |
+
+生圖實測（8 次 DiT、seed 固定、暖機後；`run` 會照這些數字估時間）：
+
+| 工作 | 24 GB M6（區塊串流） | 256 GB M5 Ultra（整顆 DiT 常駐） | 記憶體峰值 |
+|---|---:|---:|---:|
+| 文生圖 1K（1024×1024，1,061 列） | 48.8 秒 | 7.0 秒 | 8.1 GB／20.5 GB |
+| 文生圖 2K（2048×2048，4,135 列） | 112.8 秒 | 17.4 秒 | 8.1 GB／21.4 GB |
+| 文生圖 2.7K（2720×2720，7,262 列） | 193.7 秒 | | 8.1 GB |
+
+- 同一台 M5 Ultra 上，diffusers＋PyTorch（MPS、BF16 整顆常駐、峰值 86 GB）每張 1K 5.6 秒、2K 22.3 秒（另加 17.7 秒載入）；
+  這裡 2K 一張 17.4 秒（含全部載入），每次 DiT 1.55 秒對 2.31 秒。
+- W8A8 讓投影層比 BF16 快 1.7–2.8 倍（M5 Ultra／M6）；24 GB 的 Mac 上每步大多是在算，不是在讀檔。
+- 圖片 VAE 解碼器用 W8A8＋一次 16 塊：2K 解碼 9.9 秒 → 2.9 秒，和 BF16 的 PSNR 54 dB；轉好的權重存在 `cache/image-vae`，之後直接讀（逐位元相同）。
 
 參考生成與延伸實測（480P 直式 480×864、5 秒、preview 4 步；參考是 iPhone 直拍照，存成橫的、EXIF 轉 6）：
 
