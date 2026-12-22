@@ -116,9 +116,14 @@ RUNNER_S = 7.0           # a job around the engine: planning, checks, copies (4-
 # frames (5 s); 9:16 on 2026-12-22, M5 Ultra: 116 -> 24.5 s, against the same LoRA without the draft over two prompts and
 # two seeds sharpness 0.82-2.00x, flicker 0.55-1.09x, DNSMOS OVRL not lower, every word spoken.
 # Anything else (keyframes, references, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
-# W8A8 store is missing (setup does not fetch them yet), or with H3MAC_FAST_PATH=0.
+# W8A8 store is missing (setup makes both, build_fast_weights), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
+FAST_LORA_ASSET = ("pdmd/2nfe", "pdmd2026/pdmd_2NFE_lora", "3bc1bf125da77483a5d7819dae6b745b0404dadf",
+                   ["lora_model_0.safetensors"], ["lora_model_0.safetensors"])
+FAST_LORA_SHA256 = "3179e630c3fbd96b9ad7aec3a54fe23fa0ddc63e4afb64607f10cdb3d05c862a"
 FAST_W8A8 = "H3-W8A8-hadamard"
+FAST_W8A8_MANIFEST = MAC / "fl2va-w8a8.sha256"  # the 50 block files
+FAST_W8A8_GB = 20  # 19.3 GB, written beside the store and renamed when every file is right
 FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
 FAST_FRAMES = 124
 FAST_EST_S = 100.0  # the whole job; the engine alone 91 s (480x864, M6 24 GB, 2026-12-22), 89 s (864x480)
@@ -1620,6 +1625,10 @@ def check(args=None, quiet=False):
         ok = False
     if ok:
         out.append(f"✅ 模型齊全：{MODELS}")
+    # optional: without them clips run without the fast path and pictures (LoRA route) are skipped
+    lacking = [n for n, gone in (("pDMD LoRA", not (MODELS / FAST_LORA).is_file()), ("W8A8 區塊", fast_w8a8_missing())) if gone]
+    out.append("✅ 快速路徑的兩份權重也裝好了" if not lacking else
+               f"⚠️ 快速路徑少 {'、'.join(lacking)}：片段照舊跑（較慢）；跑 setup 會準備（約 21 GB）")
     # optional: without them ref / extend jobs are skipped, text and frames still run
     out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了：ref／extend、配音（tts）、鎖音（drive_audio）可以做"
                if ref_ready() else
@@ -1758,7 +1767,9 @@ def setup(args):
     else:
         sh([PY, ENGINE / "scripts" / "quantize_text_encoder.py", "--source", MODELS / "MiniMax-H3" / "FL2VA" / "text_encoder",
             "--output", MODELS / TE4, "--bits", "4", "--group-size", "64", "--num-layers", "50"])
-    say(f"⑤ 參考生成：Ref2VA DiT（約 66 GB）與 Ref2V Turbo LoRA → {MODELS}")
+    say(f"⑤ 快速路徑與生圖要的兩份權重：pDMD LoRA（1.4 GB）、FL2VA 的 W8A8 區塊（19 GB，在這台轉換）→ {MODELS}")
+    build_fast_weights(env)
+    say(f"⑥ 參考生成：Ref2VA DiT（約 66 GB）與 Ref2V Turbo LoRA → {MODELS}")
     for asset in REF_ASSETS:
         for attempt in (1, 2):
             try:
@@ -1784,17 +1795,17 @@ def setup(args):
         sh([PY, ENGINE / "scripts" / "convert_comfy_lora_to_mlx.py", "--source", src,
             "--config", REF_TRANSFORMER / "config.json", "--output-dir", REF_TURBO,
             "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
-    say(f"⑥ 配音用的 4-bit Ref2VA → {TTS_Q4}")
+    say(f"⑦ 配音用的 4-bit Ref2VA → {TTS_Q4}")
     build_tts_q4()
     import h3mac_audio
-    say(f"⑦ Ref2VA 的 W8A8 區塊（ref／extend／鎖音用）→ {h3mac_audio.ref_w8a8_dir(sys.modules[__name__])}")
+    say(f"⑧ Ref2VA 的 W8A8 區塊（ref／extend／鎖音用）→ {h3mac_audio.ref_w8a8_dir(sys.modules[__name__])}")
     h3mac_audio.build_ref_w8a8(sys.modules[__name__])
     if not image_engine_ready():
-        say("⑧ 生圖：這版引擎還沒有生圖路徑，略過（skill 釘住含生圖的引擎後再跑一次 setup）")
+        say("⑨ 生圖：這版引擎還沒有生圖路徑，略過（skill 釘住含生圖的引擎後再跑一次 setup）")
         say("✅ setup 完成")
         check()
         return
-    say(f"⑧ 生圖：P-Image-OSS 文字編碼器、圖片 VAE（約 15 GB）與 LoRA → {MODELS}")
+    say(f"⑨ 生圖：P-Image-OSS 文字編碼器、圖片 VAE（約 15 GB）與 LoRA → {MODELS}")
     for asset in IMAGE_ASSETS:
         for attempt in (1, 2):
             try:
@@ -1838,10 +1849,66 @@ def existing_install():
 
 def licence(accept=False, ask=False):
     """The model licence step (h3license.ensure): setup's first step, and the first step of the weight builders that
-    a pin flow runs on their own (build_tts_q4, h3mac_audio.build_ref_w8a8). One record per user, shared with the
+    a pin flow runs on their own (build_fast_weights, build_tts_q4, h3mac_audio.build_ref_w8a8). One record per user, shared with the
     engine's own check."""
     return h3license.ensure(license_path=LICENSE_TEXT, accept=accept, existing=existing_install(), ask=ask, say=say,
                             by="h3-colab-skill h3mac.py")
+
+
+def fast_w8a8_missing(root=None):
+    """The files the W8A8 store of the FL2VA DiT still lacks (names only; build_fast_weights checks the hashes)."""
+    root = root or MODELS / FAST_W8A8
+    return [f for f in ("w8a8_manifest.json", *read_manifest(FAST_W8A8_MANIFEST)) if not (root / f).is_file()]
+
+
+def build_fast_weights(env=None):
+    """The two weights of the fast path; pictures (P-Image-OSS LoRA route) and 480P clips use the W8A8 store too.
+    Neither stops setup: without them clips run as before and pictures are skipped, and setup can be run again.
+    The store is converted into a .part folder and gets its name only when every file has its hash, so a stopped
+    conversion is never taken for a store."""
+    lora, store, missing = MODELS / FAST_LORA, MODELS / FAST_W8A8, fast_w8a8_missing()
+    if missing or not lora.is_file():
+        licence()
+    if lora.is_file():
+        say("   pDMD LoRA 已經有了")
+    else:
+        for attempt in (1, 2):
+            try:
+                sh(hf_download_cmd(FAST_LORA_ASSET), env=env)
+                break
+            except subprocess.CalledProcessError:
+                say("   下載中斷，再試一次" if attempt == 1 else
+                    "   ⚠️ pDMD LoRA 下載失敗兩次：preview 先照舊跑 4 步；再跑一次 setup 會接著下載")
+        if lora.is_file() and sha256_file(lora) != FAST_LORA_SHA256:
+            lora.unlink()
+            say("   ⚠️ pDMD LoRA 的 sha256 不對，已刪掉：preview 先照舊跑 4 步")
+    if not missing:
+        say("   W8A8 區塊已經有了")
+        return
+    if store.exists():
+        say(f"   {store.name} 少 {len(missing)} 個檔案（{', '.join(missing[:3])}），重新轉換")
+    part = store.with_name(store.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+    free = shutil.disk_usage(MODELS).free / 1e9
+    if free < FAST_W8A8_GB + 5:
+        say(f"   ⚠️ 硬碟剩 {free:.0f} GB，轉換要 {FAST_W8A8_GB + 5} GB：這次跳過，騰出空間後再跑一次 setup")
+        return
+    try:
+        sh([PY, ENGINE / "scripts" / "convert_int8_w8a8.py", "--transformer", MODELS / ASSETS[1][0], "--out", part])
+    except subprocess.CalledProcessError:
+        shutil.rmtree(part, ignore_errors=True)
+        say("   ⚠️ W8A8 轉換失敗（原因在上面）：片段照舊跑，生圖會跳過；再跑一次 setup 會重做")
+        return
+    manifest = read_manifest(FAST_W8A8_MANIFEST)
+    bad = tree_mismatches(part, manifest)
+    if bad:
+        shutil.rmtree(part, ignore_errors=True)
+        say(f"   ⚠️ W8A8 檔案和 {FAST_W8A8_MANIFEST.name} 對不上（{', '.join(bad[:3])}），已刪掉：片段照舊跑，生圖會跳過")
+        return
+    if store.exists():
+        shutil.rmtree(store)
+    part.rename(store)
+    say(f"   {len(manifest)} 個區塊檔 sha256 相符")
 
 
 def build_tts_q4():

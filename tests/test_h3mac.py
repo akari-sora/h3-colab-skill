@@ -3,6 +3,7 @@
 
   python3 -m unittest discover -s tests          (or: uv run --no-project --python 3.12 python -m unittest ...)
 """
+import hashlib
 import json
 import os
 import random
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1514,6 +1516,99 @@ for n, it in enumerate(items):
         self.assertEqual(res["img01"]["status"], "done")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["task"], "T2I")
+
+
+class FastWeightsSetup(unittest.TestCase):
+    """setup's step for the two weights of the fast path: no network, no engine, a temporary models folder."""
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="h3mac-fastw-"))
+        self.said, self.ran = [], []
+        self.lora_bytes, self.block = b"lora", b"block"
+        manifest = self.t / "fl2va.sha256"
+        manifest.write_text("".join(f"{hashlib.sha256(self.block).hexdigest()}  block_{i:03d}.safetensors\n" for i in range(3)))
+        self.p = [mock.patch.object(h3mac, k, v) for k, v in dict(
+            MODELS=self.t, FAST_W8A8_MANIFEST=manifest, FAST_LORA_SHA256=hashlib.sha256(b"lora").hexdigest(),
+            say=self.said.append, licence=lambda **k: self.ran.append("licence"), sh=self.sh).items()]
+        self.p.append(mock.patch.object(h3mac.shutil, "disk_usage", lambda p: mock.Mock(free=self.free)))
+        self.free, self.fail = 100e9, set()
+        for p in self.p:
+            p.start()
+            self.addCleanup(p.stop)
+        self.store, self.lora = self.t / h3mac.FAST_W8A8, self.t / h3mac.FAST_LORA
+
+    def sh(self, cmd, **kw):
+        cmd = [str(c) for c in cmd]
+        what = "convert" if any(c.endswith("convert_int8_w8a8.py") for c in cmd) else "download"
+        self.ran.append(what)
+        if what == "download":
+            if what in self.fail:
+                raise subprocess.CalledProcessError(1, cmd)
+            self.assertEqual(cmd[cmd.index("--revision") + 1], h3mac.FAST_LORA_ASSET[2])
+            d = Path(cmd[cmd.index("--local-dir") + 1])
+            d.mkdir(parents=True)
+            (d / "lora_model_0.safetensors").write_bytes(self.lora_bytes)
+            return
+        out = Path(cmd[cmd.index("--out") + 1])
+        self.assertFalse(self.store == out, "never converts into the name that jobs look for")
+        out.mkdir()
+        for i in range(3):
+            (out / f"block_{i:03d}.safetensors").write_bytes(self.block)
+            if what in self.fail:
+                raise subprocess.CalledProcessError(1, cmd)
+        (out / "w8a8_manifest.json").write_text("{}")
+
+    def test_makes_both_and_then_does_nothing(self):
+        h3mac.build_fast_weights()
+        self.assertEqual(self.ran, ["licence", "download", "convert"])
+        self.assertTrue(h3mac.fast_path_ready())
+        self.assertEqual(h3mac.fast_w8a8_missing(), [])
+        self.ran.clear()
+        h3mac.build_fast_weights()
+        self.assertEqual(self.ran, [])
+        self.assertEqual(sorted(p.name for p in self.t.iterdir()), sorted(["fl2va.sha256", h3mac.FAST_W8A8, "pdmd"]))
+
+    def test_a_failed_conversion_or_a_wrong_block_leaves_no_store(self):
+        self.fail = {"convert"}
+        h3mac.build_fast_weights()
+        self.fail, self.block = set(), b"other"
+        h3mac.build_fast_weights()
+        self.assertFalse(self.store.exists() or self.store.with_name(self.store.name + ".part").exists())
+        self.assertFalse(h3mac.int8_ready())
+        self.assertIn("block_000.safetensors", " ".join(self.said))
+
+    def test_a_half_store_is_made_again(self):
+        self.store.mkdir()
+        (self.store / "block_000.safetensors").write_bytes(self.block)
+        self.assertEqual(len(h3mac.fast_w8a8_missing()), 3)
+        h3mac.build_fast_weights()
+        self.assertEqual(h3mac.fast_w8a8_missing(), [])
+
+    def test_a_wrong_or_failed_lora_is_not_kept_and_does_not_stop_setup(self):
+        self.lora_bytes = b"not the lora"
+        h3mac.build_fast_weights()
+        self.assertFalse(self.lora.exists())
+        self.assertTrue(h3mac.int8_ready() and not h3mac.fast_path_ready())
+        self.fail = {"download"}
+        self.ran.clear()
+        h3mac.build_fast_weights()
+        self.assertEqual(self.ran, ["licence", "download", "download"])
+
+    def test_too_little_disk_skips_the_conversion(self):
+        self.free = 20e9
+        h3mac.build_fast_weights()
+        self.assertEqual(self.ran, ["licence", "download"])
+        self.assertIn("20 GB", " ".join(self.said))
+
+    def test_the_shipped_list_names_the_50_blocks(self):
+        for p in self.p:
+            p.stop()
+        try:
+            names = list(h3mac.read_manifest(h3mac.MAC / "fl2va-w8a8.sha256"))
+            self.assertEqual(names, [f"block_{i:03d}.safetensors" for i in range(50)])
+        finally:
+            for p in self.p:
+                p.start()
 
 
 if __name__ == "__main__":

@@ -114,7 +114,7 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 |---|---|---|
 | 硬體 | NVIDIA 16 GB+ | Apple Silicon，24 GB+ 統一記憶體 |
 | 要裝什麼 | ComfyUI Desktop＋節點組 | 什麼都不用先裝：`setup` 自己裝 uv、Python 3.12、引擎、ffmpeg |
-| 模型 | 約 50 GB | 約 200 GB 下載（含生圖約 15 GB）＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo、1.4 GB 轉好的 P-Image LoRA、25 GB 轉好的配音用 4-bit Ref2VA，全部在 `~/h3` |
+| 模型 | 約 50 GB | 約 200 GB 下載（含生圖約 15 GB）＋約 14 GB 自己轉的 4-bit 文字編碼器、2 GB 轉好的 Ref2V Turbo、1.4 GB 轉好的 P-Image LoRA、25 GB 轉好的配音用 4-bit Ref2VA、兩份各約 19 GB 的 W8A8 區塊（FL2VA、Ref2VA），全部在 `~/h3` |
 | 能做什麼 | 全部 | **生圖與改圖（`image`，最多 8 張）、參考生成（圖片、影片、聲音，`mode: "ref"`）、延伸（`extend`）、純文字（`text`）、頭尾格（`frames`）、鎖音（`drive_audio`）、配音（`tts`）** |
 | 影片預設 | 480P | 480P（和 Colab／本地版一樣的畫面大小） |
 
@@ -311,7 +311,8 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 
 #### 快速路徑要的兩份權重
 
-`setup` 還不會準備這兩份，跑完 setup 後自己執行一次（第一個下載約 1.4 GB，第二個在這台轉換）：
+`setup` 第 ⑤ 步會準備：下載 pDMD LoRA（1.4 GB），再在這台把 FL2VA 的 DiT 轉成 W8A8 區塊（19 GB）。兩份都核對 sha256，不對就刪掉。
+硬碟剩不到 25 GB 時會跳過轉換，騰出空間後再跑一次 `setup`。只想單獨做這一步，用這兩個指令：
 
 ```sh
 H="${H3MAC_HOME:-$HOME/h3}"

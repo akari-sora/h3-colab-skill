@@ -112,7 +112,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   - `ref`（Ref2VA）：`inputs` 放圖片（人物、服裝、場景）、影片（動作、場景、運鏡）和聲音檔（音色、音樂），
     提示詞用 `@圖片N`／`@影片N`／`@音訊N` 點名；沒點名的素材不會用到（results.json 會有 warning）。
     至少要一張圖或一支影片，聲音不能單獨當參考。手機直拍照（EXIF 轉向）、直拍影片（旋轉標記）會先轉正。
-    參考圖照 ComfyUI 的預設縮到和畫面一樣的面積（`match`）。480P、5 秒 preview 一張圖約 4.5 分鐘、九張約 8 分鐘（M6、24 GB 實測，記憶體峰值 10.6／8.7 GB；setup 第 ⑦ 步轉好 Ref2VA 的 W8A8）。
+    參考圖照 ComfyUI 的預設縮到和畫面一樣的面積（`match`）。480P、5 秒 preview 一張圖約 4.5 分鐘、九張約 8 分鐘（M6、24 GB 實測，記憶體峰值 10.6／8.7 GB；setup 第 ⑧ 步轉好 Ref2VA 的 W8A8）。
     參考影片只取和這一段一樣長的開頭，也縮到畫面的面積（ComfyUI 是放到 768 短邊，這台跑不動）。
     它有聲音時，聲音自動當成參考、排在聲音檔前面：`@音訊N`／`<Audio N>` 永遠是 inputs 裡第 N 個聲音檔
     （送給 H3 前自動改號），影片自己的聲音不用、也不能點名。
@@ -130,12 +130,12 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   - `drive_audio`（鎖音）：和 Colab 同樣的規則（`ref` 或 `text` 模式、不能 `frames`／`extend`、inputs 不放聲音、
     一段 ≤ 15 秒、長度＝錄音長度），提示詞的 `@音訊1` 就是這段錄音。錄音直接鎖進影片的聲音（不重新生成），
     畫面跟著它對嘴；成品的聲音就是原錄音（照它自己的取樣率，剪或補到影片長度），results.json 寫
-    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；setup 第 ⑦ 步轉好 Ref2VA 的 W8A8 後約快三成（24 GB 實測 405 → 277 秒；ref 參考生成 479 → 388 秒）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。更長的段落在 24 GB 上（BF16 的規劃估計）：480P preview 10 秒約 21 分鐘、15 秒約 36 分鐘，720P 5／10／15 秒約 24／59／102 分鐘，quality 再約 ×1.8；以 `run` 印出的估計為準，送出前先跟使用者說。
+    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；setup 第 ⑧ 步轉好 Ref2VA 的 W8A8 後約快三成（24 GB 實測 405 → 277 秒；ref 參考生成 479 → 388 秒）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。更長的段落在 24 GB 上（BF16 的規劃估計）：480P preview 10 秒約 21 分鐘、15 秒約 36 分鐘，720P 5／10／15 秒約 24／59／102 分鐘，quality 再約 ×1.8；以 `run` 印出的估計為準，送出前先跟使用者說。
   - `tts`（配音）：和 Colab 同一套提示詞處理（開頭祭品「嗯。」、繁轉簡、秒數），32×32 只解聲音，`voices` 最多 3 條
     （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
     `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
   哪些類型這台裝好了，以 `h3mac.sh caps` 為準；沒裝好的那種會寫成 `"status": "skipped"`、`"unsupported": true` 和原因。
-- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重（`setup` 還不會準備，指令見 localguide.md「快速路徑要的兩份權重」）或 `H3MAC_FAST_PATH=0` 時照舊。快速路徑、480P 的 W8A8 DiT 和 int8 影片解碼都是有損的。480P、16:9、5 秒的 quality 約 7 分鐘（M6、24 GB 實測，記憶體峰值 9.3 GB）；`H3MAC_FAST_PATH=0` 時 preview／quality 實測 8.0／13.8 分鐘。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
+- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重（`setup` 第 ⑤ 步準備）或 `H3MAC_FAST_PATH=0` 時照舊。快速路徑、480P 的 W8A8 DiT 和 int8 影片解碼都是有損的。480P、16:9、5 秒的 quality 約 7 分鐘（M6、24 GB 實測，記憶體峰值 9.3 GB）；`H3MAC_FAST_PATH=0` 時 preview／quality 實測 8.0／13.8 分鐘。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落不走快速路徑，480P preview 約 11 分鐘；720P、5 秒約 17 分鐘。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。
