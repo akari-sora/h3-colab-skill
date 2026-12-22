@@ -472,8 +472,10 @@ class Drive(unittest.TestCase):
             h3mac.total_memory_gb = orig
         plain = h3mac.engine_cmd(h3mac.plan_job(self.job(drive_audio=None, prompt="@圖片1 waves."), "preview",
                                                 base=self.dir), Path("/x/o.mp4"), Path("/x/p.json"))
-        self.assertNotIn("--drive-audio", plain)                   # a plain reference clip keeps its command
-        for flag in ("--video-vae-decoder-only", "--video-vae-w8a8", "--dit-resident-gb"):
+        self.assertNotIn("--drive-audio", plain)
+        # the bit-identical switches, as above, without the 6 GB buffer cache: 10 s is over DIT_CACHE_MAX_ROWS
+        self.assertIn(" ".join(h3mac.sized(h3mac.DRIVE_SAME_OUTPUT, {"dit_cache": False})), " ".join(plain))
+        for flag in ("--video-vae-w8a8", "--dit-resident-gb"):     # no W8A8 store here; blocks are kept for drive only
             self.assertNotIn(flag, plain)
 
     def test_text_mode_drive_has_only_the_recording_as_reference(self):
@@ -929,6 +931,161 @@ class FastPath(unittest.TestCase):
             self.assertFalse(h3mac.plan_job(job, "preview", rng=random.Random(1)).get("fast_path"))
         finally:
             h3mac.fast_path_ready = orig
+
+    @staticmethod
+    def engine_with(d, text):
+        """An installed engine whose command line has this text."""
+        (d / "engine" / "minimax_h3_mlx").mkdir(parents=True, exist_ok=True)
+        (d / "engine" / "minimax_h3_mlx" / "generate_cli.py").write_text(text, encoding="utf-8")
+        return d / "engine"
+
+    @staticmethod
+    def inputs(d):
+        """voice.wav, pic.png and clip.mp4 (with sound) in d."""
+        def run(*a):
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-y", *a], check=True)
+        run("-f", "lavfi", "-i", "sine=frequency=220:duration=2:sample_rate=32000", "-ac", "2", str(d / "voice.wav"))
+        run("-f", "lavfi", "-i", "testsrc=size=480x864:rate=1", "-frames:v", "1", str(d / "pic.png"))
+        run("-f", "lavfi", "-i", "testsrc=size=480x864:rate=24", "-f", "lavfi", "-i",
+            "sine=frequency=330:duration=3:sample_rate=48000", "-t", "3", "-ac", "2", "-c:v", "libx264", "-pix_fmt",
+            "yuv420p", "-c:a", "aac", str(d / "clip.mp4"))
+
+    def test_every_route_gets_its_switches_and_its_loudness(self):
+        """Clips off the 2-NFE path: the bit-identical switches always, the int8 parts (W8A8 store of the FL2VA DiT, int8
+        video VAE decode) up to the 480P area where the store is built. One gain to -16 LUFS, at most 20 dB, on every
+        clip that makes its own sound; none on a locked recording, an extension or a voice line."""
+        import h3mac_audio as A
+        d = Path(tempfile.mkdtemp(prefix="h3mac-routes-"))
+        saved = h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE
+        store = str(h3mac.MODELS / h3mac.FAST_W8A8)
+        same = [f for f in h3mac.DRIVE_SAME_OUTPUT if f.startswith("--") and f != "--dit-cache-mb"]
+        frames = dict(mode="frames", first="pic.png")
+        pics = dict(mode="ref", inputs=["pic.png", "voice.wav"], prompt="@圖片1 says hello in the voice of @音訊1.")
+        routes = [  # (job, takes the switches, uses the FL2VA store, gets the gain)
+            (dict(mode="text"), True, True, True), (dict(mode="text", seconds=10), True, True, True),
+            (frames, True, True, True), (dict(frames, last="pic.png"), True, True, True), (pics, True, False, True),
+            (dict(mode="ref", inputs=["clip.mp4"], prompt="A scene in the style of @影片1."), False, False, True),
+            (dict(mode="ref", extend="clip.mp4", inputs=["pic.png"], prompt="@圖片1 waves."), False, False, False),
+            (dict(mode="ref", inputs=["pic.png"], drive_audio="voice.wav", prompt="@圖片1 speaks @音訊1."), True, False, False),
+            (dict(type="tts", prompt="<Subject 1> is a woman. She says <d>[Mandarin] 今天的天氣很好。</d>"), False, False, False)]
+        try:
+            self.inputs(d)
+            h3mac.ref_ready, A.ref_w8a8_ready = lambda: True, lambda h: True
+            h3mac.ENGINE = self.engine_with(d, 'add_argument("--audio-loudness-max-gain-db")')
+            for on in (True, False):
+                h3mac.int8_ready = lambda: on
+                for profile, size in (("preview", "480P"), ("quality", "480P"), ("preview", "720P")):
+                    for kw, switches, fl2va, gain in routes:
+                        if size == "720P" and kw.get("inputs") == ["clip.mp4"]:
+                            continue  # the planner refuses it: over REF_VIDEO_MAX_ROWS
+                        job = text_job(aspect="9:16", resolution=size, **kw)
+                        plan = h3mac.plan_job(job, profile, rng=random.Random(1), base=d, batch_ids=[job["id"]])
+                        with self.subTest(on=on, profile=profile, size=size, **kw):
+                            self.assertNotIn("skip", plan, plan.get("skip"))
+                            cmd = [str(c) for c in h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")]
+                            self.assertEqual(" ".join(cmd).count("--audio-loudness-lufs -16 --audio-loudness-max-gain-db 20"),
+                                             int(gain))
+                            self.assertEqual(cmd.count("--audio-loudness-lufs"), int(gain))
+                            self.assertEqual(cmd[cmd.index("--steps") + 1], str(plan["steps"]))
+                            self.assertFalse(plan.get("fast_path"))
+                            for flag in ("--draft-resolution", "--turbo-lora-alpha", "--audio-extra-steps"):
+                                self.assertNotIn(flag, cmd)
+                            for flag in same + ["--adaln-disk-cache", "--video-vae-param-cache", "--w8a8-weights"]:
+                                self.assertLessEqual(cmd.count(flag), 1)
+                            if switches and kw.get("type") != "tts" and not kw.get("drive_audio"):
+                                # the 6 GB buffer cache only up to the clip size it was measured with
+                                small = size == "480P" and kw.get("seconds", 5) == 5
+                                self.assertEqual("--dit-cache-mb" in cmd, small)
+                            if kw.get("type") == "tts" or kw.get("drive_audio"):
+                                continue  # their switches have tests of their own
+                            int8 = on and switches and size == "480P"
+                            self.assertEqual(all(f in cmd for f in same), switches)
+                            self.assertEqual("--video-vae-w8a8" in cmd, int8)
+                            self.assertEqual(store in cmd, int8 and fl2va)
+        finally:
+            h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE = saved
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_6_gb_cache_stops_at_the_measured_number_of_rows(self):
+        d = Path(tempfile.mkdtemp(prefix="h3mac-rows-"))
+        ready, h3mac.ref_ready = h3mac.ref_ready, lambda: True
+        try:
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:duration=1",
+                            "-frames:v", "1", str(d / "0.png")], check=True)
+            for n in range(1, 9):
+                shutil.copy(d / "0.png", d / f"{n}.png")
+            for n, cached in ((1, True), (9, False)):
+                job = text_job(mode="ref", aspect="9:16", inputs=[f"{i}.png" for i in range(n)],
+                               prompt=" ".join(f"@圖片{i + 1}" for i in range(n)) + " wave.")
+                plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=d, batch_ids=[job["id"]])
+                self.assertNotIn("skip", plan, plan.get("skip"))
+                cmd = h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")
+                self.assertEqual((cmd.count("--ref-image"), "--dit-cache-mb" in cmd, "6144" in cmd), (n, cached, cached))
+        finally:
+            h3mac.ref_ready = ready
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_loudness_off_the_fast_path_waits_for_an_engine_with_the_limit(self):
+        d = Path(tempfile.mkdtemp(prefix="h3mac-loud-"))
+        saved = h3mac.ENGINE, h3mac.LOUDNESS, h3mac.fast_path_ready, h3mac.ref_ready
+        shared, limit = ["--audio-loudness-lufs", "-20"], ["--audio-loudness-max-gain-db", "20"]
+        try:
+            h3mac.LOUDNESS, h3mac.fast_path_ready, h3mac.ref_ready = shared, lambda: True, lambda: True
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:duration=1",
+                            "-frames:v", "1", str(d / "pic.png")], check=True)
+            jobs = [(text_job(), True), (text_job(aspect="1:1"), False),
+                    (text_job(mode="ref", inputs=["pic.png"], prompt="@圖片1 waves."), False)]
+            for text, known in ((None, False), ("--audio-loudness-lufs", False),
+                                ("--audio-loudness-lufs --audio-loudness-max-gain-db", True)):
+                h3mac.ENGINE = self.engine_with(d, text) if text else d / "none"
+                for job, fast in jobs:
+                    with self.subTest(engine=text, fast=fast, mode=job["mode"]):
+                        plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=d, batch_ids=[job["id"]])
+                        self.assertEqual(bool(plan.get("fast_path")), fast)
+                        cmd = h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")
+                        at = cmd.index("--audio-loudness-lufs") if "--audio-loudness-lufs" in cmd else len(cmd)
+                        # the fast path: always the same command; the others: both flags or neither
+                        want = shared if fast else (shared + limit) * known
+                        self.assertEqual([c for c in cmd[at:at + 4] if c in shared + limit], want)
+                        self.assertEqual(limit[0] in cmd, known and not fast)
+        finally:
+            h3mac.ENGINE, h3mac.LOUDNESS, h3mac.fast_path_ready, h3mac.ref_ready = saved
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_gain_the_engine_applied_is_read_from_its_log(self):
+        d = Path(tempfile.mkdtemp(prefix="h3mac-gain-"))
+        try:
+            (d / "a.log").write_text("  audio loudness -45.20 LUFS, true peak -31.90 dBTP -> gain +29.20 dB -> -16.00 LUFS, "
+                                     "-2.70 dBTP (target -16.0 LUFS)\n", encoding="utf-8")
+            (d / "b.log").write_text("  audio loudness -inf LUFS, true peak -90.10 dBTP -> gain +0.00 dB -> -inf LUFS, "
+                                     "-90.10 dBTP (target -16.0 LUFS)\n", encoding="utf-8")
+            (d / "l.log").write_text("  audio loudness -54.90 LUFS, true peak -33.30 dBTP -> gain +20.00 dB, limited to the "
+                                     "+20.0 dB maximum gain -> -34.90 LUFS, -13.30 dBTP (target -16.0 LUFS)\n", encoding="utf-8")
+            (d / "c.log").write_text("no such line\n", encoding="utf-8")
+            self.assertEqual(h3mac.loudness_gain(d / "a.log"), {"lufs": -45.2, "true_peak_dbtp": -31.9, "gain_db": 29.2})
+            self.assertEqual(h3mac.loudness_gain(d / "b.log"), {"lufs": None, "true_peak_dbtp": -90.1, "gain_db": 0.0})
+            self.assertEqual(h3mac.loudness_gain(d / "l.log"), {"lufs": -54.9, "true_peak_dbtp": -33.3, "gain_db": 20.0})
+            self.assertIsNone(h3mac.loudness_gain(d / "c.log"))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_int8_store_and_the_switch_decide_the_int8_parts(self):
+        models, env = h3mac.MODELS, os.environ.pop("H3MAC_FAST_PATH", None)
+        h3mac.MODELS = Path(tempfile.mkdtemp(prefix="h3mac-models-"))
+        try:
+            self.assertFalse(h3mac.int8_ready())
+            (h3mac.MODELS / h3mac.FAST_W8A8).mkdir()
+            self.assertTrue(h3mac.int8_ready())
+            self.assertFalse(h3mac.fast_path_ready())  # the 2-NFE path also needs its LoRA
+            os.environ["H3MAC_FAST_PATH"] = "0"
+            self.assertFalse(h3mac.int8_ready())
+        finally:
+            os.environ.pop("H3MAC_FAST_PATH", None)
+            if env is not None:
+                os.environ["H3MAC_FAST_PATH"] = env
+            shutil.rmtree(h3mac.MODELS, ignore_errors=True)
+            h3mac.MODELS = models
+
 
 class Picture(unittest.TestCase):
     """Image jobs (P-Image-OSS): planned by h3graph.plan_picture like Colab, run by scripts/generate_image.py."""

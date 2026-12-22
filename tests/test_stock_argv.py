@@ -4,7 +4,13 @@ types must not change one byte of them (tests/stock_argv.json, made from the ski
 relative to <JOB> (the job folder), <HOME> (H3MAC_HOME) and <FFMPEG>.
 Deliberate changes since: text_16x9_preview_fast gained "--w8a8-tile 128/64/4/2" (2026-12-21: same output bits,
 M6 fox fast 95.8 -> 92.6 s); then "--w8a8-fc2-split-k 2" (2026-12-21: same output bits; fc2 about -1.5 s per
-clip by profile, within the run-to-run spread).
+clip by profile, within the run-to-run spread); then the five exact switches of FAST_EXACT_SWITCHES (2026-12-21: same
+output bits, M5 Ultra fox fast 25.09 -> 23.32 s, M6 89.49 -> 89.03 s); then every case but the fast path, ref_video and
+extend_file gained DRIVE_SAME_OUTPUT and the disk caches (2026-12-22: same output bits). The int8 parts those clips
+take where the W8A8 store is built, and the loudness they get from an engine with "--audio-loudness-max-gain-db", are
+in test_h3mac.FastPath, not here (no engine is installed here).
+tests/stock_argv_off.json is this golden before the 2026-12-22 change, without the fast path case: what
+H3MAC_FAST_PATH=0 must still give, argument for argument, with everything installed.
 
   python3 -m unittest tests/test_stock_argv.py
   H3MAC_GOLDEN_WRITE=1 H3MAC_SKILL_ROOT=<an older checkout> python3 -m unittest tests/test_stock_argv.py   (regenerate)
@@ -18,6 +24,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("H3MAC_SKILL_ROOT") or HERE.parent).resolve()
@@ -101,6 +108,29 @@ class StockArgv(unittest.TestCase):
         for name in want:
             with self.subTest(name):
                 self.assertEqual(got[name], want[name])
+
+    def test_the_switch_off_gives_the_command_lines_from_before(self):
+        want = json.loads((HERE / "stock_argv_off.json").read_text(encoding="utf-8"))
+        cli = h3mac.ENGINE / "minimax_h3_mlx" / "generate_cli.py"
+        parts = [h3mac.MODELS / h3mac.FAST_LORA, h3mac.MODELS / h3mac.FAST_W8A8 / "x", cli]
+        made = [p for p in parts if not p.exists()]
+        try:
+            for p in made:  # the adapter, the W8A8 store and an engine that knows the loudness limit
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("--audio-loudness-max-gain-db", encoding="utf-8")
+            for off in (True, False):
+                with mock.patch.dict(os.environ, H3MAC_FAST_PATH="0" if off else "1"):
+                    ready = type(self).saved[1]()
+                    self.assertEqual(ready, not off)
+                    for name, job, profile, _ in CASES:
+                        if name in want:
+                            with self.subTest(name, off=off):
+                                # the switch, not a missing file, is what brings the old command back (extend_file never changed)
+                                same = self.argv(job, profile, ready) == want[name]
+                                self.assertEqual(same, off or name == "extend_file")
+        finally:
+            for p in made:
+                p.unlink()
 
 
 if __name__ == "__main__":

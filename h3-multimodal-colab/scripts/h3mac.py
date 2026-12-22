@@ -119,15 +119,68 @@ FAST_W8A8_TILE = "128/64/4/2"
 # M6 fox fast + tile 92.15 -> 90.22 s median (n=3 interleaved; the profile shows fc2 about -1.5 s per clip, within the
 # run-to-run spread, so no new multiple is claimed), mp4 259629a7 / wav 4255ecff unchanged; M5 Ultra neutral.
 FAST_FC2_SPLIT_K = "2"
+# five engine switches that change only how the same numbers are computed (same output bits on both Macs): the 448x256
+# draft forward's attention in one SDPA call (one head per call stays from 8,000 rows, where it is faster on the M6), no
+# extra sync after each video VAE decoder block, and three W8A8 fusions (the block's gated residual in the out / fc2 GEMM
+# epilogue, the LoRA SwiGLU and the AdaLN affine inside the next projection's rotate-and-quantize). Fast path, fox clip,
+# interleaved n=3, 2026-12-21: M5 Ultra 25.09 -> 23.32 s median; M6 24 GB 89.49 -> 89.03 s, peak 8.97 -> 8.63 GB.
+FAST_EXACT_SWITCHES = ["--sdpa-serial-heads-min-rows", "8000", "--video-vae-no-block-eval", "--w8a8-fused-residual",
+                       "--w8a8-fused-swiglu-quant", "--w8a8-fused-adaln-quant"]
 FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
 CACHE = HOME / "cache"
 
 
+def fast_parts_on():
+    """H3MAC_FAST_PATH=0: no clip takes the fast path or any part of it; text, keyframe and reference clips run the
+    commands they had before (tests/stock_argv_off.json)."""
+    return os.environ.get("H3MAC_FAST_PATH", "1") != "0"
+
+
+def int8_ready():
+    """The W8A8 store of the FL2VA DiT is there and H3MAC_FAST_PATH is not 0."""
+    return fast_parts_on() and (MODELS / FAST_W8A8).is_dir()
+
+
 def fast_path_ready():
-    return (os.environ.get("H3MAC_FAST_PATH", "1") != "0" and (MODELS / FAST_LORA).is_file()
-            and (MODELS / FAST_W8A8).is_dir())
+    return int8_ready() and (MODELS / FAST_LORA).is_file()
 
 
+def fast_switches():
+    """The fast path's video VAE decode (DRIVE_FAST_VAE: int8, not bit-identical), its two disk caches and its
+    bit-identical switches, for a command with the W8A8 store."""
+    return ["--video-vae-cache-mb", "256", *DRIVE_FAST_VAE,
+            "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
+            "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
+            "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
+            "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--w8a8-tile", FAST_W8A8_TILE,
+            "--w8a8-fc2-split-k", FAST_FC2_SPLIT_K, *FAST_EXACT_SWITCHES]
+
+
+def own_sound_loudness():
+    """LOUDNESS with its limit, for a clip off the fast path; nothing while the installed engine does not know the limit."""
+    cli = ENGINE / "minimax_h3_mlx" / "generate_cli.py"
+    known = fast_parts_on() and cli.is_file() and LOUDNESS_MAX_GAIN[0] in cli.read_text(encoding="utf-8")
+    return LOUDNESS + LOUDNESS_MAX_GAIN if known else []
+
+
+# Every other clip keeps its route (Turbo v4, or the Ref2V Turbo: 4 NFE preview, 8 NFE quality) and runs it with the fast
+# path's engine switches: the bit-identical ones (DRIVE_SAME_OUTPUT) always, and with plan["int8"] also the parts that are
+# not bit-identical, only up to the 480P area, where they were compared with the clips before: the W8A8 store and the int8
+# video VAE decode; for reference pictures, which have their own W8A8 store already (H3MAC_REF_W8A8), the int8 decode.
+# H3MAC_FAST_PATH=0 turns all of it off (fast_parts_on). Reference videos and extensions keep their switches (not compared).
+INT8_MAX_PIXELS = 864 * 480
+# Their 6 GB buffer cache (--dit-cache-mb) only for a clip of at most this many rows: 5 s at 480P with one reference
+# picture (15,795 rows, the largest it was measured with; M5 Ultra: peak 7.92 -> 10.79 GB with all the switches), plus a
+# 5 s voice (400 rows). Larger clips run without it.
+DIT_CACHE_MAX_ROWS = 16200
+# One static gain on the clip's own sound to -16 LUFS, true peak at most -1 dBTP: on the fast path from the start. The
+# other routes that make their own sound can be far quieter (a quality text clip came out at -54.9 LUFS, a 720P preview at
+# -52.0), and the full gain would raise their noise floor above 5 kHz to -45 and -39 dBFS. They get it with a limit of
+# 20 dB, which keeps that floor under -45 dBFS (-46.0 to -57.6 on three quiet clips), and only from an engine that has the
+# limit (own_sound_loudness). Not for a locked recording, an extension (it must match the clip it continues) or a voice line.
+LOUDNESS = ["--audio-loudness-lufs", "-16"]
+LOUDNESS_MAX_GAIN = ["--audio-loudness-max-gain-db", "20"]
+LOUDNESS_WARN_GAIN_DB = 35.0
 KEYFRAME_TE = "4bit"
 KEYFRAME_FIXED_S = 25.0
 # references: vision tower, float32 VAE encode of each picture, audio VAE, and the BF16 DiT's larger blocks
@@ -704,6 +757,11 @@ def plan_drive(job, base, profile, rng=None, batch_ids=()):
     return g, None
 
 
+def pictures_only(plan):
+    """A clip from reference pictures (with or without voices): no reference video, not an extension."""
+    return bool(plan.get("ref_images")) and not plan.get("ref_videos") and not plan.get("extend_src")
+
+
 def ref_ready():
     """The Ref2VA DiT (every shard its index names) and the converted Turbo LoRA are on disk."""
     index = REF_TRANSFORMER / "model.safetensors.index.json"
@@ -1246,6 +1304,10 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         if refs["extend_src"]:
             plan["warnings"].append(f"延伸：開頭 {EXTEND_FRAMES} 格（{EXTEND_FRAMES / 24:.2f} 秒）是原片結尾、會切掉，"
                                     f"新的部分約 {(frames - EXTEND_FRAMES) / 24:.1f} 秒，接回原片後放在 out/")
+    if (width * height <= INT8_MAX_PIXELS and int8_ready() and not plan.get("fast_path")
+            and (refs is None or pictures_only(plan))):
+        plan["int8"] = True
+    plan["dit_cache"] = tokens_for(width, height, seconds) + (extra if refs is not None else 0) <= DIT_CACHE_MAX_ROWS
     return plan
 
 
@@ -1289,6 +1351,14 @@ def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
             "ref_videos": [v[0] for v in g["videos"]], "extend_src": None, "drive": g["drive_path"], "estimate_s": est}
 
 
+def sized(switches, plan):
+    """The switches without the 6 GB buffer cache for a clip over DIT_CACHE_MAX_ROWS."""
+    if plan["dit_cache"]:
+        return switches
+    at = switches.index("--dit-cache-mb")
+    return switches[:at] + switches[at + 2:]
+
+
 def engine_cmd(plan, output, profile_json):
     """The engine command line. Every switch is explicit (the engine's own presets change defaults)."""
     p = plan["profile"]
@@ -1320,15 +1390,8 @@ def engine_cmd(plan, output, profile_json):
         cmd[cmd.index("--turbo-lora") + 1] = str(MODELS / FAST_LORA)
         cmd += ["--turbo-lora-alpha", "128", "--sigma-shift-video", "12", "--sigma-shift-audio", "6",
                 "--draft-resolution", FAST_DRAFT[(plan["width"], plan["height"])], "--draft-upsample", "bilinear",
-                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", "--audio-loudness-lufs", "-16",
-                "--audio-extra-steps", "1", "--audio-extra-context", "none",
-                "--video-vae-cache-mb", "256", "--video-vae-fast-qk-norm", "--video-vae-rope-cache",
-                "--video-vae-decode-overlap", "32", "--video-vae-tight-tiles", "--video-vae-w8a8", "fused",
-                "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
-                "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
-                "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
-                "--adaln-affine-metal", "--w8a8-prefetch", "--dit-cache-mb", "6144", "--w8a8-tile", FAST_W8A8_TILE,
-                "--w8a8-fc2-split-k", FAST_FC2_SPLIT_K]
+                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *LOUDNESS,
+                "--audio-extra-steps", "1", "--audio-extra-context", "none", *fast_switches()]
         return cmd
     if plan.get("kind") == "tts":
         import h3mac_audio as A
@@ -1378,6 +1441,9 @@ def engine_cmd(plan, output, profile_json):
                 res = A.REF_W8A8_RESIDENT if w8 else DRIVE_RESIDENT
                 cmd[cmd.index("--memory-limit-gb") + 1] = f"{res['memory_limit_gb']:g}"
                 cmd += ["--dit-resident-gb", f"{res['resident_gb']:g}"]
+        elif pictures_only(plan) and fast_parts_on():
+            cmd += sized(DRIVE_SAME_OUTPUT, plan) + (DRIVE_FAST_VAE if plan.get("int8") else [])
+            cmd += ["--video-vae-param-cache", str(CACHE / "vae-param")]
         if plan.get("tail"):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
@@ -1386,6 +1452,8 @@ def engine_cmd(plan, output, profile_json):
             # both built by warm-cache; from disk the same bits (engine mp4 md5 equal, built / loaded), 0.0 s
             # instead of 2.1 s (M5 Ultra) / 5.5 s (M6)
             cmd += ["--adaln-disk-cache", str(CACHE / "adaln")]
+        if not plan.get("drive") and not plan.get("extend_src"):
+            cmd += own_sound_loudness()
         import h3mac_audio as A
         if A.ref_w8a8_on(sys.modules[__name__]):  # the store is built and H3MAC_REF_W8A8 is not 0
             cmd += A.w8a8_args(sys.modules[__name__])
@@ -1397,6 +1465,12 @@ def engine_cmd(plan, output, profile_json):
             cmd[cmd.index("--text-encoder") + 1] = str(fl2va / "text_encoder")
         for path, anchor in plan["images"]:
             cmd += ["--image", str(Path(path).resolve()), "--anchor", anchor]
+    if plan.get("int8"):
+        cmd += ["--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *sized(fast_switches(), plan)]
+    elif fast_parts_on():
+        cmd += sized(DRIVE_SAME_OUTPUT, plan) + ["--adaln-disk-cache", str(CACHE / "adaln"),
+                                                 "--video-vae-param-cache", str(CACHE / "vae-param")]
+    cmd += own_sound_loudness()
     return cmd
 
 
@@ -1784,6 +1858,15 @@ def fmt_estimate(seconds):
     return f"{seconds:.0f} 秒" if seconds < 120 else f"{seconds / 60:.0f} 分鐘"
 
 
+def loudness_gain(log):
+    """What the engine measured before its one gain, and the gain (its "audio loudness" line), or None."""
+    m = re.search(r"audio loudness (\S+) LUFS, true peak (\S+) dBTP -> gain (\S+) dB",
+                  Path(log).read_text(encoding="utf-8", errors="replace"))
+    # silence reads "-inf": None, results.json stays valid JSON
+    return {k: float(v) if "inf" not in v else None
+            for k, v in zip(("lufs", "true_peak_dbtp", "gain_db"), m.groups())} if m else None
+
+
 def peak_memory_gb(log):
     text = Path(log).read_text(encoding="utf-8", errors="replace")[-6000:]
     m = re.search(r"(\d+)\s+peak memory footprint", text)
@@ -1860,10 +1943,11 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": ref_weights(cmd) if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else WEIGHTS,
+           "peak_memory_gb": peak_memory_gb(log), "weights": ref_weights(cmd) if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else
+           WEIGHTS.replace("INT8 DiT", "INT8 DiT (W8A8 store)") if "--w8a8-weights" in cmd else WEIGHTS,
            "path": "fast" if plan.get("fast_path") else "standard",
            "audio_only_forwards": 1 if plan.get("fast_path") else 0,
-           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"]}
+           "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"] + (" (W8A8 decoder)" if "--video-vae-w8a8" in cmd else "")}
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
         return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
@@ -1906,7 +1990,12 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
         res[f"{anchor}_frame_match"] = match
         if match and match["psnr_db"] < 20:
             warn.append(f"{anchor} 那一格和圖片對不上（PSNR {match['psnr_db']} dB）：看一下")
-    if info.get("audio_mean_db") is not None and info["audio_mean_db"] < -60:
+    gain = None if src or plan.get("drive") else loudness_gain(log)
+    if gain:
+        res["audio_before_gain"] = gain
+    if gain and gain["gain_db"] > LOUDNESS_WARN_GAIN_DB:
+        warn.append(f"聲音原本很小（{gain['lufs']} LUFS），放大了 {gain['gain_db']} dB，雜訊也一起放大：聽一下")
+    elif info.get("audio_mean_db") is not None and info["audio_mean_db"] < -60:
         warn.append(f"聲音幾乎是靜音（平均 {info['audio_mean_db']} dB）：聽一下")
     if warn:
         res["warning"] = "；".join(warn)
