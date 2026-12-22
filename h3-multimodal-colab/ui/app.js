@@ -197,6 +197,7 @@ function mayGenerate() { return !!S.license && (S.license.accepted || !!S.licens
 function wireLicense() {
   const d = $("#license-dialog");
   d.addEventListener("cancel", (e) => { if (!mayGenerate()) e.preventDefault(); });
+  d.addEventListener("close", () => { if (!mayGenerate()) showLicense(); });  // a second Esc closes it without "cancel"
   $("#license-ok").addEventListener("change", (e) => { $("#license-accept").disabled = !e.target.checked; });
   $("#license-accept").addEventListener("click", async () => {
     $("#license-accept").disabled = true;
