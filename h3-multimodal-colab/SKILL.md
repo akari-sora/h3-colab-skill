@@ -92,7 +92,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   setup 時設 `H3MAC_ACCEPT_LICENSE=1`。已經有權重的舊安裝不會被擋：印一次重點，記為 existing-install。同意紀錄在
   `~/.config/minimax-h3-mlx/license-accepted.json`（和引擎共用），之後不再問。旗標和環境變數都不能自己加。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
-- 一段要 2–17 分鐘（有參考影片的更久），比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
+- 480P、5 秒一段 2–8 分鐘；`quality`、720P、10 秒以上、有參考影片的更久（`run` 會先印估計，長的超過 40 分鐘），比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
   ```
   nohup sh scripts/h3mac.sh run h3job/manifest.json > h3job/run.log 2>&1 &
   tail -3 h3job/run.log          # 每 10 秒一行進度，做完最後一行是「完成：…」
@@ -135,7 +135,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
     `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
   哪些類型這台裝好了，以 `h3mac.sh caps` 為準；沒裝好的那種會寫成 `"status": "skipped"`、`"unsupported": true` 和原因。
-- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重或 `H3MAC_FAST_PATH=0` 時照舊。480P、16:9、5 秒的 quality 約 7 分鐘（M6、24 GB 實測，記憶體峰值 9.3 GB）；`H3MAC_FAST_PATH=0` 時 preview／quality 實測 8.0／13.8 分鐘。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
+- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重（`setup` 還不會準備，指令見 localguide.md「快速路徑要的兩份權重」）或 `H3MAC_FAST_PATH=0` 時照舊。快速路徑、480P 的 W8A8 DiT 和 int8 影片解碼都是有損的。480P、16:9、5 秒的 quality 約 7 分鐘（M6、24 GB 實測，記憶體峰值 9.3 GB）；`H3MAC_FAST_PATH=0` 時 preview／quality 實測 8.0／13.8 分鐘。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落不走快速路徑，480P preview 約 11 分鐘；720P、5 秒約 17 分鐘。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。

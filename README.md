@@ -4,6 +4,15 @@
 
 [引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)　同一段 864×480 狐狸影片提示詞，暖快取快速路徑的生成時間中位數為 M6 24 GB 91.46 秒、M5 Ultra 256 GB 25.10 秒。每台各測三次。
 
+**Mac 這一版（引擎 v0.3.0）**
+- 頭尾格、參考圖、`quality`、其他尺寸和更長的片段，也用快速路徑的引擎開關。步數和 LoRA 不變。
+- 直式 480×864、5 秒的純文字 preview 也走兩步快速路徑：M6 24 GB 91 秒（引擎含載入，1 次）。
+- 自己發聲的片段會調到 -16 LUFS；不走快速路徑的最多放大 20 dB。
+- **有損的部分**：兩步快速路徑的成片和四步 preview 不同；480P 面積以內的片段用 W8A8 的 DiT 和 int8 影片解碼，輸出不是逐位相同。`H3MAC_FAST_PATH=0` 全部關掉，指令和上一版一樣。
+- **要自己多做一步**：`setup` 還不會準備快速路徑要的 pDMD LoRA 和 W8A8 權重。[兩個指令在指南裡](localguide.md#快速路徑要的兩份權重)；沒有它們，480P 的片段照舊跑，生圖會跳過。
+
+M6 24 GB 實測（480P、5 秒，seed 43，各 1 次，引擎含載入，兩份權重都有）：第一格 244 秒、頭尾格 266 秒、一張參考圖 267 秒、純文字 `quality` 415 秒。其他尺寸與記憶體見[指南](localguide.md#preview-的快速路徑2026-12-20)。
+
 ## Colab GPU
 
 讓 Claude、Codex（ChatGPT 桌面版）、Hermes 這類 AI，**在你自己的 Google Colab GPU 上**用 MiniMax H3 生成：

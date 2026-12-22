@@ -216,7 +216,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 
 更正：較早一次量測寫的「485 → 427 秒」是提示詞檔遺失、用空提示詞跑出來的；同一組開關用真正的提示詞是 511.5 → 461.7 秒（M6，各 1 次，md5 相同），有參考圖 473.9 → 417.2 秒。數字以這裡為準。
 
-參考生成與延伸實測（480P 直式 480×864、5 秒、preview 4 步；參考是 iPhone 直拍照，存成橫的、EXIF 轉 6）：
+參考生成與延伸實測（2026-12-22 以前的指令；一張參考圖現在約 4.5 分鐘，見「preview 的快速路徑」一節。480P 直式 480×864、5 秒、preview 4 步；參考是 iPhone 直拍照，存成橫的、EXIF 轉 6）：
 
 | 工作 | 每步 | 總時間 | 記憶體峰值 | 成品 |
 |---|---:|---:|---:|---|
@@ -309,17 +309,29 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 - 語音品質評分（DNSMOS，模型評分）跟 4 步持平；語音辨識全對；SyncNet 量到的口型偏移相同。
 - 畫面構圖跟 4 步不同：pDMD 傾向近景加淺景深。
 
-需要的檔案：
-- `models/pdmd/2nfe/lora_model_0.safetensors`；
-- `models/H3-W8A8-hadamard`，用引擎的 `scripts/convert_int8_w8a8.py` 轉出。
+#### 快速路徑要的兩份權重
 
-缺任一個、或設定 `H3MAC_FAST_PATH=0`，就照舊跑 4 步。
+`setup` 還不會準備這兩份，跑完 setup 後自己執行一次（第一個下載約 1.4 GB，第二個在這台轉換）：
+
+```sh
+H="${H3MAC_HOME:-$HOME/h3}"
+"$H/minimax-h3-mac/.venv/bin/hf" download pdmd2026/pdmd_2NFE_lora lora_model_0.safetensors \
+  --revision 3bc1bf125da77483a5d7819dae6b745b0404dadf --local-dir "$H/models/pdmd/2nfe"
+"$H/minimax-h3-mac/.venv/bin/python" "$H/minimax-h3-mac/scripts/convert_int8_w8a8.py" \
+  --transformer "$H/models/MiniMax-H3-MLX-Argus-Calibrated-INT8" --out "$H/models/H3-W8A8-hadamard"
+```
+
+- 缺任一個、或設定 `H3MAC_FAST_PATH=0`，preview 就照舊跑 4 步。
+- 沒有 `H3-W8A8-hadamard` 時，480P 面積以內的頭尾格、參考圖、`quality` 只用逐位相同的開關，生圖（P-Image-OSS 的 LoRA 路線）會跳過。
 
 其他片段（頭尾格、參考圖、`quality`、其他尺寸、更長的片段）的步數和 LoRA 不變，改用快速路徑的引擎開關：
 - 輸出逐位相同的開關：都用。6 GB 的 DiT 快取只給 16,195 列以內的片段（480P、5 秒，加一張參考圖和 5 秒聲音）。
-- 不是逐位相同的兩項（W8A8 的 DiT、影片 VAE 解碼 W8A8 fused）：只用在 480P 面積以內。
+- 有損（不是逐位相同）的兩項，W8A8 的 DiT 和影片 VAE 的 W8A8 fused 解碼：只用在 480P 面積以內。
 - 有參考影片的片段、延伸：開關不變。
 - `H3MAC_FAST_PATH=0`：全部關掉，指令和以前一樣。
+- 自己發聲的片段（鎖音、延伸、配音除外）整支調到 -16 LUFS、真峰值最高 -1 dBTP；不走快速路徑的最多放大 20 dB，免得底噪一起變大。
+  results.json 的 `audio_before_gain` 是調整前的音量；放大超過 35 dB 會有 warning。
+- 換引擎版本後，快速路徑的第一支要重建 AdaLN 快取，多約 3 秒（M6、24 GB 實測）。
 
 M6、24 GB 實測（2026-12-22，沒註明的都是 5 秒，seed 43，各 1 次；整段＝引擎含載入，參考圖用 v0.1 的 Ref2V Turbo）：
 
