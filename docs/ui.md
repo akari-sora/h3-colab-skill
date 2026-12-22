@@ -112,7 +112,8 @@ sh <skill>/scripts/h3mac.sh ui --lan
 ## 安全設計
 
 - 預設只聽 127.0.0.1；`--lan` 要通行碼（HttpOnly、SameSite=Strict 的 cookie）。
-- 只回應自己的位址（擋 DNS rebinding），寫入要求要同源的 `Origin` 和 JSON 內容（擋其他網站代送表單）。
+- 只回應自己的位址（擋 DNS rebinding），寫入要求要同源的 `Origin` 和 JSON 內容（擋其他網站代送表單）；有內容的要求處理完就關閉連線，被拒絕的內容不會變成下一個要求。
+- 同一台 Mac 上的程式不用通行碼。自己加反向代理時要在代理那一層做登入：經過它的連線都算這台 Mac 自己的。
 - 頁面有嚴格的 Content-Security-Policy，不載入任何外部資源。
 - 上傳只收圖片、聲音、影片檔，一個檔案最多 2 GB；檔名會整理過，不能跳出工作資料夾。
 

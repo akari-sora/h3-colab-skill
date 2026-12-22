@@ -71,6 +71,12 @@ class Forms(unittest.TestCase):
         self.assertTrue(h3jobs.has_sound(MEDIA / "ref.mp4"))
         self.assertFalse(h3jobs.has_sound(silent))
         self.assertTrue(h3jobs.has_sound(MEDIA / "gone.mp4"))                    # not readable: ask
+        self.assertTrue(h3jobs.has_sound("a\0b.mp4"))
+        store = h3jobs.Store(MEDIA / "store", runner=RUNNER)
+        loop = store.jobs_dir / "loop.mp4"
+        loop.parent.mkdir(parents=True, exist_ok=True)
+        loop.symlink_to(loop)
+        self.assertFalse(store.made_here(loop) or store.made_here("a\0b.mp4"))
 
     def test_another_address_needs_lan_mode(self):
         for host in ("0.0.0.0", "192.0.2.10", "::"):
@@ -157,6 +163,35 @@ class LocalServer(Http):
         r, data = self.req("GET", "/")
         self.assertIn(b"MiniMax H3", data)
         self.assertIn("default-src 'self'", r.getheader("Content-Security-Policy"))
+
+    def test_a_refused_body_never_becomes_the_next_request(self):
+        import socket
+        inner = (f"POST /api/license/accept HTTP/1.1\r\nHost: {self.host}\r\nOrigin: http://{self.host}\r\n"
+                 "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+        record = Path(os.environ["MINIMAX_H3_LICENSE_RECORD"])
+        record.unlink(missing_ok=True)
+        for first, host, origin, extra in (
+                ("POST /api/jobs", self.host, "http://attacker.example", ""),
+                ("POST /api/jobs", "attacker.example", "http://attacker.example", ""),
+                ("POST /api/license/accept", self.host, f"http://{self.host}", "Content-Type: text/plain\r\n"),
+                ("POST /no/such/page", self.host, f"http://{self.host}", ""),
+                ("PUT /api/uploads", self.host, f"http://{self.host}", ""),
+                ("GET /api/state", self.host, "http://attacker.example", ""),
+                ("HEAD /", "attacker.example", "http://attacker.example", "")):
+            with self.subTest(first, host=host, origin=origin):
+                with socket.create_connection(("127.0.0.1", self.app.port), timeout=10) as s:
+                    s.sendall((f"{first} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n{extra}"
+                               f"Content-Length: {len(inner)}\r\n\r\n{inner}").encode())
+                    got = b""
+                    try:
+                        while chunk := s.recv(65536):
+                            got += chunk
+                    except ConnectionResetError:
+                        pass
+                self.assertEqual(got.count(b"HTTP/1.1 "), 1, got[:400])
+                self.assertIn(b"Connection: close", got)
+                self.assertFalse(record.exists())
+        self.assertIsNone(self.req("GET", "/")[0].getheader("Connection"), "a plain GET keeps the connection")
 
     def state(self):
         return json.loads(self.req("GET", "/api/state")[1])["license"]
@@ -255,6 +290,11 @@ class OpenServer(Http):
 @unittest.skipIf(h3ui.lan_address() == "127.0.0.1", "no network interface to test LAN mode on")
 class LanServer(Http):
     lan = True
+
+    def test_the_chosen_address_is_the_one_in_the_qr_code(self):
+        app = h3ui.App(self.store, lan=True, host="192.0.2.7", port=8199)
+        self.assertTrue(app.lan_url.startswith("http://192.0.2.7:8199/?t="))
+        self.assertIn("192.0.2.7:8199", app.allowed_hosts())
 
     def test_other_devices_need_the_token(self):
         ip = self.app.lan_ip

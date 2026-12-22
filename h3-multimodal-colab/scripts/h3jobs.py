@@ -230,7 +230,7 @@ def has_sound(path):
     try:
         head = subprocess.run([ffmpeg() or "ffmpeg", "-hide_banner", "-i", str(path)], capture_output=True, text=True,
                               errors="replace", timeout=30, stdin=subprocess.DEVNULL).stderr
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return True
     return "Stream #" not in head or bool(re.search(r"Stream #[^\n]*Audio:", head))
 
@@ -271,7 +271,7 @@ class Store:
         """The file is one that an earlier job of this store made (its voices were asked about then)."""
         try:
             parts = Path(path).resolve().relative_to(self.jobs_dir.resolve()).parts
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a loop of links
             return False
         return len(parts) == 3 and parts[1] == "out"
 

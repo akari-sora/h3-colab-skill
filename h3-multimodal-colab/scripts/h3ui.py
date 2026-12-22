@@ -219,10 +219,11 @@ def qr_terminal(text, border=2):
 
 # ---------------------------------------------------------------- the app (shared by every request thread)
 class App:
-    def __init__(self, store, lan=False, host="127.0.0.1", port=DEFAULT_PORT, token=None):
-        self.store, self.lan, self.host, self.port = store, lan, host, port
+    def __init__(self, store, lan=False, host=None, port=DEFAULT_PORT, token=None):
+        """host: the address of this Mac that other devices use (LAN mode); None: the default network's."""
+        self.store, self.lan, self.port = store, lan, port
         self.token = token or (secrets.token_urlsafe(18) if lan else None)
-        self.lan_ip = lan_address() if lan else None
+        self.lan_ip = (host or lan_address()) if lan else None
         self.caps, self.caps_at = None, 0.0
         self.caps_lock = threading.Lock()
         self.store.uploads.mkdir(parents=True, exist_ok=True)
@@ -489,7 +490,16 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     # -------- dispatch
+    def end_headers(self):
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        super().end_headers()
+
     def handle_any(self, write):
+        # One request with a body per connection: a refused body stays unread, and on a connection that stays open its
+        # bytes would be taken as the next request, with a Host and an Origin of the sender's choice.
+        if write or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in (None, "0"):
+            self.close_connection = True
         try:
             if self.command == "GET" and self.path.startswith("/?") and self.app.lan:
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -685,10 +695,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
         self.close_connection = True
+        self.end_headers()
         seen, last_ping = None, time.time()
         try:
             while True:
@@ -730,7 +739,7 @@ def serve(host=None, port=0, lan=False, open_browser=False, store=None, ready=No
     if host not in (None, "", "127.0.0.1", "localhost") and not lan:
         raise SystemExit(f"h3mac ui: --host {host} 會讓別的裝置連得到，要一起加 --lan（其他裝置要通行碼）")
     store = store or h3jobs.Store()
-    app = App(store, lan=lan)
+    app = App(store, lan=lan, host=None if host in ("", "0.0.0.0", "localhost") else host)
     bind = host or ("0.0.0.0" if lan else "127.0.0.1")
     srv = make_server(app, bind, port)
     store.start_worker()

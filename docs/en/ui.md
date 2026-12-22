@@ -131,7 +131,10 @@ phone's browser and leaves the address bar.
 
 - 127.0.0.1 by default; `--lan` needs the token (an HttpOnly, SameSite=Strict cookie).
 - Answers only to its own address (against DNS rebinding); writes need a same-origin `Origin` and a JSON body
-  (against forms posted from other sites).
+  (against forms posted from other sites). A connection closes after a request with a body, so a refused body never
+  becomes the next request.
+- Programs on this Mac need no token. If you put a reverse proxy in front, do the login there: every connection
+  through it counts as this Mac's own.
 - A strict Content-Security-Policy; nothing is loaded from elsewhere.
 - Uploads take pictures, sound and video only, up to 2 GB a file; names are cleaned and stay inside the job folder.
 
