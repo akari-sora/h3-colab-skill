@@ -1,7 +1,7 @@
 #!/bin/sh
 # Apple Silicon entry point for h3mac.py. A Mac without Xcode's command line tools has no working python3 or git,
 # so this brings uv (pinned release, sha256-checked) and runs h3mac.py on uv's own Python 3.12.
-#   sh h3mac.sh check | setup | run <manifest.json> [--confirmed] [--profile preview|quality]
+#   sh h3mac.sh check | setup [--accept-license] | run <manifest.json> [--confirmed] [--profile preview|quality]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 UV_VERSION=0.13.17

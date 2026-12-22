@@ -273,6 +273,7 @@ def build_ref_w8a8(h):
     if not h.ref_ready():
         h.say("   先要有 Ref2VA DiT，這次跳過")
         return
+    h.licence()
     d = ref_w8a8_dir(h)
     import shutil
     shutil.rmtree(d, ignore_errors=True)

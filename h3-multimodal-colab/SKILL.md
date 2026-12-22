@@ -57,7 +57,7 @@ G4 約 11 點；每次開機先下載模型 3–5 分鐘，之後每段影片 L4
 沒有 colab-cli、不用登入、不用等 GPU、沒有 15 分鐘保留與關機；影片預設 **480P**。
 ```
 python scripts/h3local.py check            # ComfyUI 開了沒、缺哪些模型與節點
-python scripts/h3local.py setup            # 第一次：下載缺的模型（約 50 GB）、節點組
+python scripts/h3local.py setup            # 第一次：下載缺的模型（約 50 GB）、節點組；先要同意模型授權（見下）
 python scripts/h3local.py run h3job/manifest.json [--confirmed]
 ```
 - 模型放 `%LOCALAPPDATA%\Comfy-Desktop\ComfyUI-Shared\models`（例如 `C:\Users\<使用者>\AppData\Local\Comfy-Desktop\ComfyUI-Shared\models`）；放別處加 `--models-dir`。
@@ -77,6 +77,20 @@ sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些�
 sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 200 GB 模型（可以重跑）
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
+- **模型授權（Colab 和兩種本地版都一樣）**：第一次 `setup`（Colab 是第一次 `h3run.py run`）先印 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE) 的重點。
+  把下面幾點告訴使用者，**使用者說同意後**才加 `--accept-license` 重跑：
+  - 只在適用地區內授予權利：全世界扣掉歐盟、英國、南韓、美國；不得在適用地區以外使用權重或產出（第 V.4 條）。
+  - 公開分享的內容要清楚標明是機器生成（可接受使用政策第 12 條）。
+  - 沒有本人同意、授權或合法權利，不得冒充他人（第 13 條）：聲音參考、配音、鎖音只用使用者有權使用的臉和聲音。
+  - 商業產品標示「MiniMax H3」（第 IV.2 條）；年營收超過 2,000 萬美元（第 IV.1 條）：使用 MiniMax H3 或 MiniMax H3 Works（含衍生模型）的商業產品或服務，介面上要顯著標示「MiniMax H3」。商業產品和服務的年營收超過 2,000 萬美元（或等值的其他貨幣）時，必須另外事先取得 MiniMax 的書面授權（聯絡 api@minimax.io）。
+  - 你讓誰使用（第 III.1、V.2 條）：把 MiniMax H3 Works 或包含它們的產品、服務給別人用之前，要先用可執行、至少和第 V 條及 Exhibit A 一樣嚴格的條款約束每一位接收者或使用者，並告知這些限制適用。凡是收到 MiniMax H3 Works，或使用你的相關產品、服務的第三方，都必須給他們一份這份授權合約。
+  - 讓別人用它生成的產品或服務（第 V.5 條）：提供給任何第三方的產品、服務或 Hosted Service，只要能用 MiniMax H3 或任何衍生模型生成產出，在開放之前和整個營運期間，必須實施、維持、測試並定期檢討合理且相稱的技術與組織防護措施，用來防止和減輕違反第 V 條或 Exhibit A 的存取、使用和產出；不得明知而停用、實質削弱這些措施或容許繞過；必須維持一個合理可及的管道讓人舉報疑似違規。收到善意舉報或實際得知違規時，必須盡快調查，並在能控制的範圍內採取合理步驟制止或減輕。
+  - 你交給別人的檔案（第 III.2、III.4 條）：改過的檔案必須有顯著的聲明，說明你改過。散布給第三方時（透過 Hosted Services 的除外），必須附上「NOTICE」文字檔，內容是：「MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.」
+  - 不得改進其他模型（第 V.3 條）：不得用 MiniMax H3 Works 或它們的產出改進其他 AI 模型（MiniMax H3 和它的衍生模型除外）。
+
+  全新安裝、沒有終端機時不加就停在 exit code 65，什麼都沒下載。服務或 CI 代已同意的使用者跑
+  setup 時設 `H3MAC_ACCEPT_LICENSE=1`。已經有權重的舊安裝不會被擋：印一次重點，記為 existing-install。同意紀錄在
+  `~/.config/minimax-h3-mlx/license-accepted.json`（和引擎共用），之後不再問。旗標和環境變數都不能自己加。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
 - 一段要 8–15 分鐘，比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
   ```
@@ -128,13 +142,14 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
 
 ### Colab 版：先跟使用者說清楚，再安裝
 
-如果 `python scripts/h3run.py check` 找不到 colab 或還沒登入，**先停下來**，用使用者的語言說明這五件事，等對方說「好」才開始：
+如果 `python scripts/h3run.py check` 找不到 colab 或還沒登入，**先停下來**，用使用者的語言說明這六件事，等對方說「好」才開始：
 
 1. **會做什麼**：在使用者的 Google 帳號開一台 Colab GPU，裝 ComfyUI＋H3，生成完把檔案下載回這台電腦，然後**關掉那台 GPU**。
 2. **要什麼訂閱**：至少 **Google AI Pro**（附 Colab 運算單元）。Plus 不夠。在 Colab 右上角「資源」可以看剩多少點。
 3. **花多少點**：L4 約每小時 1.5 點（≈ RTX 4060，練習用），G4 約每小時 11 點（≈ RTX Pro 6000，快）。每次開機要先裝環境＋下載約 50 GB 模型（加生圖約 60 GB），Colab 網路快，大約 3–5 分鐘；之後每段影片 L4 約數分鐘。
 4. **會從哪裡抓什麼**：GitHub 的 ComfyUI、3 個節點組；Hugging Face 的 H3 模型（Comfy-Org、OliviaRossi PRISM、PrunaAI P-H3-Image、dseditor 鏡像的 LoRA）。**全部下載到 Colab 上，不佔這台電腦的空間。**
 5. **何時要登入**：只有第一次。你會給他一個 Google 網址，他用**有 AI Pro 的帳號**登入、按允許，把頁面上的授權碼貼回對話。token 存在 `~/.config/colab-cli/token.json`，之後不用再登入。
+6. **模型授權**：把上面「模型授權（Colab 和兩種本地版都一樣）」那幾點告訴他。他同意後，第一次 `h3run.py run` 加 `--accept-license`；沒有紀錄也沒加時停在 exit code 65，不會開 GPU、什麼都不下載。同意過一次就不用再加。
 
 說明完、使用者同意安裝後，再問兩個選擇（**沒有回答就用預設**），記住他的答案，之後每批照用：
 - **要不要安裝生圖？**（預設：**不裝**。使用者已經有別的生圖工具時就不需要；裝的話每次開機多下載約 10 GB）
@@ -169,6 +184,7 @@ python scripts/h3run.py check              # 看到剩餘運算單元＝成功
    ```
    python scripts/h3run.py run h3job/manifest.json --gpu L4
    ```
+   （第一次、使用者同意模型授權之後，多加 `--accept-license`）
    它會開機 → 上傳 → 背景生成 → 每 30 秒回報 → 每完成一個就下載到 `h3job/out/`。
 7. **檢查成果**：圖片打開看；影片至少抽幾格看＋聽聲音；有錯就只重做那一個（改 prompt 或 seed）。
 8. **回報，並問使用者要不要保留 GPU**：每個檔案的路徑、花了多久、用了哪個 seed；有失敗的說原因。

@@ -6,7 +6,7 @@ and the graphs it posts (remote/h3graph.py + workflows/) are the very same code 
 ComfyUI they talk to is local. Nothing but ComfyUI is needed.
 
   python h3local.py check                      ComfyUI up? models and nodes present? what is missing
-  python h3local.py setup [--with-pictures] [--with-official | --official-only]
+  python h3local.py setup [--with-pictures] [--with-official | --official-only] [--accept-license]
                                                download missing models, clone missing node packs
   python h3local.py run <manifest.json> [--confirmed] [--force]
 
@@ -36,6 +36,7 @@ sys.path.insert(0, str(HERE))
 import remote_job as R                                                     # noqa: E402  model and node lists
 import h3graph                                                             # noqa: E402  node classes the graphs use
 from h3run import load_manifest, skip_finished, spec_summary              # noqa: E402
+import h3license                                                           # noqa: E402  model licence gate
 
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
@@ -222,6 +223,9 @@ def setup(args):
         sys.exit(f"❌ {args.comfy} 沒有回應：先打開 ComfyUI Desktop")
     if not c.custom_nodes:
         sys.exit("❌ 找不到 ComfyUI 的資料夾：加上 --comfy-dir <ComfyUI 資料夾>（有 custom_nodes 的那一層）")
+    print("⓪ 模型授權（下載任何模型之前）")
+    have = [m for m in needed(args.with_pictures, official_flag(args)) if c.has_model(m[2], m[1])]
+    h3license.ensure(accept=args.accept_license, existing=bool(have), ask=True, by="h3-colab-skill h3local.py setup")
     print(f"① 節點組 → {c.custom_nodes}")
     new_nodes = []
     if not missing_nodes(c, args.with_pictures):  # already there, maybe under other folder names: cloning again would load them twice
@@ -331,6 +335,8 @@ def main():
     s.add_argument("--with-pictures", action="store_true", help="也下載生圖模型（約多 10 GB）")
     s.add_argument("--with-official", action="store_true", help="也下載 Comfy-Org 官方模型組（model_set: official；Ref2VA＋FL2VA 兩組，約多 48 GB）")
     s.add_argument("--official-only", action="store_true", help="只用官方模型組：不下載社群主模型、MysticXXX、社群 turbo（不能生圖與配音）")
+    s.add_argument("--accept-license", action="store_true",
+                   help="同意 MiniMax H3 Community License（條款重點照樣印出；AI 先給使用者看過、使用者同意後才加）")
     r = sub.add_parser("run")
     r.add_argument("manifest")
     r.add_argument("--confirmed", action="store_true")

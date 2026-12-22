@@ -41,6 +41,9 @@ STATE = {"stage": "starting", "log": [], "jobs": {}, "done": False, "error": Non
 TEMPLATE_DIRS = [JOB, Path(__file__).resolve().parent.parent / "workflows"]  # uploaded copies first
 
 ASSETS = "dseditor/minimax-h3-studio-assets"
+# The MiniMax H3 Community License text the user accepted on the local side (h3run.py runs h3license.ensure() and puts
+# its sha256 in the manifest). Without it nothing is downloaded. Same value as scripts/h3license.py SHA256.
+LICENSE_SHA256 = "59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44"
 COMMON_MODELS = [  # (repo, file in repo, models/ subfolder): every video/TTS batch, whatever the model set
     ("Comfy-Org/MiniMax-H3", "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "text_encoders"),
     ("Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_int8_convrot.safetensors", "vae"),
@@ -584,6 +587,9 @@ def main():
         STATE["jobs"][j["id"]] = {"type": j["type"], "status": "queued"}
     save()
     if not LOCAL_TEST:
+        if manifest.get("license_sha256") != LICENSE_SHA256:
+            raise RuntimeError("MiniMax H3 Community License not accepted on the local side (h3run.py run "
+                             "--accept-license after the user agrees); nothing was downloaded")
         install()
         pictures = any(j["type"] == "image" for j in jobs) or manifest.get("install_pictures", False)
         log("models: downloading what is missing", "models")

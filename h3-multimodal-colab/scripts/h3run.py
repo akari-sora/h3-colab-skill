@@ -23,6 +23,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import h3license  # noqa: E402  (standard library only)
+
 SKILL = HERE.parent
 REMOTE = SKILL / "remote"
 GPUS = ("L4", "G4", "A100", "H100")   # colab-cli turns an unknown name into A100 without a word: only these pass
@@ -278,6 +281,8 @@ def run(args):
         print("📋 這批：" + spec_summary(m, gpu))
         sys.exit("兩支以上的影片要先跟使用者確認規格（解析度、直式或橫式、秒數），確認後再加 --confirmed 送出。")
     print("📋 這批：" + spec_summary(m, gpu), flush=True)
+    # the model licence before any GPU is started or anything is downloaded (exit 65 when nobody accepted)
+    m["license_sha256"] = h3license.ensure(accept=args.accept_license, by="h3-colab-skill h3run.py run")["sha256"]
     if not token_ok():
         sys.exit("還沒登入 Colab：先跑 python colab_login.py url，照指示登入")
     units, _ = usage()
@@ -406,6 +411,8 @@ def main():
     r.add_argument("--force", action="store_true", help="out/ 裡已經有的也重做")
     r.add_argument("--with-pictures", action="store_true", help="這次開機也下載生圖模型（約多 10 GB）")
     r.add_argument("--confirmed", action="store_true", help="使用者已經確認過規格（兩支以上影片必填）")
+    r.add_argument("--accept-license", action="store_true",
+                   help="使用者看過模型授權重點並同意後才加（服務或 CI 設 H3MAC_ACCEPT_LICENSE=1）；同意過一次就不用再加")
     sub.add_parser("sessions")
     k = sub.add_parser("keep")
     k.add_argument("--session", required=True)

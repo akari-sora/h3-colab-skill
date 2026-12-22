@@ -36,12 +36,16 @@ AI 一樣負責寫提示詞、組工作清單、檢查成果；生成交給你�
 
 ```
 python <skill>/scripts/h3local.py check            # ComfyUI 有沒有開、缺哪些模型與節點
-python <skill>/scripts/h3local.py setup            # 下載缺的模型、節點組（只有第一次）
+python <skill>/scripts/h3local.py setup            # 同意模型授權後，下載缺的模型、節點組（只有第一次）
 python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放進 h3job/out/
 ```
 
 1. **check**：連 `127.0.0.1:8188`，回報 ComfyUI 版本、顯示卡、缺的模型與節點。ComfyUI 沒開會叫你先打開。
 2. **setup**：
+   - 先印模型授權 MiniMax H3 Community License 的重點（適用地區是全世界扣掉歐盟、英國、南韓、美國；第 V.4 條管產出；
+     公開分享要標明是機器生成；不得冒充他人；其餘見 [README 的義務摘要](README.md#模型授權的義務)），你輸入 `accept` 才往下。
+     AI 代你操作、沒有終端機時，它會先把重點告訴你，你同意後才加 `--accept-license`。同意過的授權 sha256 記在 `~/.config/minimax-h3-mlx/license-accepted.json`，之後不再問。
+     已經下載過模型的舊安裝不會被擋：只印一次重點，記為 existing-install。服務或 CI 用 `H3MAC_ACCEPT_LICENSE=1`。
    - 模型下載到 `%LOCALAPPDATA%\Comfy-Desktop\ComfyUI-Shared\models\<資料夾>`
      （例如 `C:\Users\<你>\AppData\Local\Comfy-Desktop\ComfyUI-Shared\models`；你放在別處就加 `--models-dir <路徑>`）。
      舊版 Desktop 的共用資料夾在 `C:\Users\<你>\ComfyUI-Shared\models`，找不到新位置時會自動改用它；兩個都沒有才會用該安裝自己的 `models`。
@@ -127,11 +131,13 @@ Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所�
 ```
 sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh <skill>/scripts/h3mac.sh caps                   # 這台會做哪些類型（JSON，給代理或前面的服務看）
-sh <skill>/scripts/h3mac.sh setup                  # 第一次：裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
+sh <skill>/scripts/h3mac.sh setup                  # 第一次：同意模型授權，裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
 sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
 
 - 全部裝在 `~/h3`（要換地方設 `H3MAC_HOME`）：`minimax-h3-mac/`（引擎＋`.venv`）、`models/`、`bin/ffmpeg`。
+- `setup` 第一步是模型授權（同上面 ComfyUI 版的說明，同一份紀錄）。全新安裝沒同意就什麼都不下載；已經有權重的舊安裝只印一次
+  重點、記為 existing-install，照常繼續。服務或 CI 代已同意的使用者跑 setup 時設 `H3MAC_ACCEPT_LICENSE=1`。
 - `setup` 下載固定 commit 的上游引擎原始碼，套上 `h3-multimodal-colab/mac/engine-patches/` 的補丁，`uv sync --frozen`；
   模型用固定 revision 從 Hugging Face 下載（`HF_HUB_DISABLE_XET=1`，一般 HTTP 比 Xet 快），中斷了再跑一次會接著下載。
 - `run`：一次只跑一段（有鎖，兩批不會同時吃記憶體）、全程 `caffeinate` 不讓 Mac 睡著、每 10 秒回報進度

@@ -7,7 +7,8 @@ block by block so a 24 GB Mac can run it. Start it through h3mac.sh (it brings u
 without Xcode's command line tools has no working python3 or git).
 
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
-  sh h3mac.sh setup                         install / download what is missing (idempotent, ~185 GB once)
+  sh h3mac.sh setup [--accept-license]      accept the model licence, then install / download what is missing
+                                            (idempotent, ~185 GB once)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
   sh h3mac.sh caps                          what this install generates (JSON, file checks only)
 
@@ -41,6 +42,7 @@ sys.path.insert(0, str(SKILL / "remote"))
 sys.path.insert(0, str(HERE))
 import h3graph as G                                                        # noqa: E402  sizes, seeds
 from h3run import load_manifest, skip_finished                            # noqa: E402  same schema checks
+import h3license                                                           # noqa: E402  model licence gate
 
 HOME = Path(os.environ.get("H3MAC_HOME", "~/h3")).expanduser()
 ENGINE = HOME / "minimax-h3-mac"
@@ -49,6 +51,7 @@ MODELS = HOME / "models"
 TOOLS = HOME / "tools"
 FFMPEG = HOME / "bin" / "ffmpeg"
 LOCK = HOME / "run.lock"
+LICENSE_TEXT = HOME / "models" / "MiniMax-H3" / "LICENSE"  # the MiniMax H3 Community License, pinned revision
 
 # ---------------------------------------------------------------- pinned engine, weights, ffmpeg
 # mac/engine.json pins the engine: the upstream commit (fetched as a tarball, no git needed), the fork commit our
@@ -1616,6 +1619,8 @@ def setup(args):
         sys.exit("❌ 找不到 uv：用 `sh h3mac.sh setup` 啟動（它會先裝 uv）")
     if sys.platform != "darwin" or os.uname().machine != "arm64":
         sys.exit("❌ Mac 版只在 Apple Silicon 上跑")
+    say("⓪ 模型授權（下載任何權重之前）")
+    licence(accept=getattr(args, "accept_license", False), ask=True)
     say(f"① 引擎 → {ENGINE}")
     install_engine()
     sh([uv, "sync", "--frozen", "--python", "3.12", "--project", ENGINE])
@@ -1712,6 +1717,26 @@ def setup(args):
     check()
 
 
+def existing_install():
+    """Weights or stores from an earlier setup are here (an install from before the licence step): the licence step
+    prints the terms and records "existing-install" instead of stopping it. Only real weight files count: FL2VA
+    safetensors, the INT8 store, the 4-bit text encoder. Folders and small files do not, because the licence step
+    itself writes models/MiniMax-H3/LICENSE before anyone accepted."""
+    def weights(folder, pattern="*.safetensors"):
+        return any(p.is_file() and p.stat().st_size > 0 for p in (MODELS / folder).glob(pattern))
+    return (weights("MiniMax-H3/FL2VA", "**/*.safetensors")
+            or ((MODELS / ASSETS[1][0] / "quant_config.json").is_file() and weights(ASSETS[1][0]))
+            or ((MODELS / TE4 / "quant_config.json").is_file() and weights(TE4)))
+
+
+def licence(accept=False, ask=False):
+    """The model licence step (h3license.ensure): setup's first step, and the first step of the weight builders that
+    a pin flow runs on their own (build_tts_q4, h3mac_audio.build_ref_w8a8). One record per user, shared with the
+    engine's own check."""
+    return h3license.ensure(license_path=LICENSE_TEXT, accept=accept, existing=existing_install(), ask=ask, say=say,
+                            by="h3-colab-skill h3mac.py")
+
+
 def build_tts_q4():
     """The voice-line DiT: built from the BF16 Ref2VA DiT shard by shard (about 25 GB, under a minute), then every
     file checked against mac/ref2va-4bit.sha256. On a mismatch it is removed and voice lines keep the BF16 DiT."""
@@ -1722,6 +1747,7 @@ def build_tts_q4():
     if not ref_ready():
         say("   先要有 Ref2VA DiT（上一步），這次跳過")
         return
+    licence()
     shutil.rmtree(TTS_Q4, ignore_errors=True)
     sh([PY, ENGINE / "scripts" / "build_stream_quant.py", "--src", REF_TRANSFORMER, "--out", TTS_Q4,
         "--bits", "4", "--group-size", "64", "--adaln-bits", "8"])
@@ -2150,7 +2176,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("caps")
-    sub.add_parser("setup")
+    s = sub.add_parser("setup")
+    s.add_argument("--accept-license", action="store_true",
+                   help="同意 MiniMax H3 Community License（條款重點照樣印出；AI 先給使用者看過、使用者同意後才加）")
     sub.add_parser("warm-cache", help="build the AdaLN cache entries of every tts / drive_audio job shape")
     r = sub.add_parser("run")
     r.add_argument("manifest")
