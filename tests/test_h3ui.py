@@ -4,7 +4,9 @@ licence, consent, LAN token, Range, file paths). The browser run is tests/e2e_ui
 
   uv run --no-project --python 3.12 python -m unittest tests.test_h3ui
 """
+import contextlib
 import http.client
+import io
 import json
 import os
 import shutil
@@ -295,6 +297,21 @@ class LanServer(Http):
         app = h3ui.App(self.store, lan=True, host="192.0.2.7", port=8199)
         self.assertTrue(app.lan_url.startswith("http://192.0.2.7:8199/?t="))
         self.assertIn("192.0.2.7:8199", app.allowed_hosts())
+        app = h3ui.App(self.store, lan=True, host="My-Mac.local", port=8199)
+        self.assertTrue(app.lan_url.startswith("http://my-mac.local:8199/?t="))
+        self.assertIn("my-mac.local:8199", app.allowed_hosts())  # what a browser sends for it
+
+    def test_every_interface_puts_this_macs_address_in_the_qr_code(self):
+        for host in (None, "0", "0.0.0.0"):
+            seen = []
+
+            def ready(app, srv):
+                seen.append((app.lan_ip, srv.server_address[0]))
+                srv.serve_forever = lambda **_: None
+
+            with self.subTest(host), contextlib.redirect_stdout(io.StringIO()):
+                h3ui.serve(host=host, lan=True, store=h3jobs.Store(MEDIA / "every", runner=RUNNER), ready=ready)
+                self.assertEqual(seen, [(h3ui.lan_address(), "0.0.0.0")])
 
     def test_other_devices_need_the_token(self):
         ip = self.app.lan_ip

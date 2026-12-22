@@ -223,7 +223,7 @@ class App:
         """host: the address of this Mac that other devices use (LAN mode); None: the default network's."""
         self.store, self.lan, self.port = store, lan, port
         self.token = token or (secrets.token_urlsafe(18) if lan else None)
-        self.lan_ip = (host or lan_address()) if lan else None
+        self.lan_ip = (host or lan_address()).lower() if lan else None  # browsers send the name in lower case
         self.caps, self.caps_at = None, 0.0
         self.caps_lock = threading.Lock()
         self.store.uploads.mkdir(parents=True, exist_ok=True)
@@ -739,7 +739,7 @@ def serve(host=None, port=0, lan=False, open_browser=False, store=None, ready=No
     if host not in (None, "", "127.0.0.1", "localhost") and not lan:
         raise SystemExit(f"h3mac ui: --host {host} 會讓別的裝置連得到，要一起加 --lan（其他裝置要通行碼）")
     store = store or h3jobs.Store()
-    app = App(store, lan=lan, host=None if host in ("", "0.0.0.0", "localhost") else host)
+    app = App(store, lan=lan, host=None if host in ("", "0", "0.0.0.0", "localhost") else host)
     bind = host or ("0.0.0.0" if lan else "127.0.0.1")
     srv = make_server(app, bind, port)
     store.start_worker()
