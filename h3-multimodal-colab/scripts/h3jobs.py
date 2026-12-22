@@ -220,6 +220,21 @@ def parse_progress(lines):
 
 
 # ---------------------------------------------------------------- the store
+def ffmpeg():
+    home = h3_home() / "bin" / "ffmpeg"
+    return str(home) if home.is_file() else shutil.which("ffmpeg")
+
+
+def has_sound(path):
+    """The video has an audio track (which H3 then takes as a voice reference). Unreadable, or no ffmpeg: assume it has."""
+    try:
+        head = subprocess.run([ffmpeg() or "ffmpeg", "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                              errors="replace", timeout=30, stdin=subprocess.DEVNULL).stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return "Stream #" not in head or bool(re.search(r"Stream #[^\n]*Audio:", head))
+
+
 class Store:
     def __init__(self, home=None, runner=None, grace=45.0, poll=0.5):
         self.home = Path(home) if home else h3_home()
@@ -252,6 +267,14 @@ class Store:
             return self._version
 
     # -------- reading
+    def made_here(self, path):
+        """The file is one that an earlier job of this store made (its voices were asked about then)."""
+        try:
+            parts = Path(path).resolve().relative_to(self.jobs_dir.resolve()).parts
+        except (OSError, ValueError):
+            return False
+        return len(parts) == 3 and parts[1] == "out"
+
     def job_dir(self, jid):
         if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", str(jid)):
             raise KeyError(jid)

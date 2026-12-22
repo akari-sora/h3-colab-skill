@@ -2217,10 +2217,15 @@ def run(args):
 
     HOME.mkdir(parents=True, exist_ok=True)
     lock = open(LOCK, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit(f"❌ 這台 Mac 已經有一批在跑（{LOCK}）：24 GB 一次只能跑一段，等它做完")
+    for last in (False, False, True):  # the web UI's queue tests this lock for an instant
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if not last:
+                time.sleep(0.1)
+                continue
+            sys.exit(f"❌ 這台 Mac 已經有一批在跑（{LOCK}）：24 GB 一次只能跑一段，等它做完")
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, stop_on_signal)
     caffeinate = subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])  # no sleep while this batch runs
@@ -2442,7 +2447,7 @@ def main():
     pl.add_argument("manifest")
     pl.add_argument("--profile", choices=sorted(PROFILES), default="preview")
     u = sub.add_parser("ui", help="local web UI")
-    u.add_argument("--host", default=None, help="bind address (default 127.0.0.1; with --lan every interface, other devices need the token)")
+    u.add_argument("--host", default=None, help="bind address (default 127.0.0.1; any other address needs --lan)")
     u.add_argument("--port", type=int, default=0, help="default 7865 (the next free one if taken)")
     u.add_argument("--lan", action="store_true", help="reachable from your own phone on this network: token + QR")
     u.add_argument("--open", action="store_true", help="open the page in the default browser")

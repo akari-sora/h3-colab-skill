@@ -92,8 +92,9 @@ def seed_of(v):
     return s
 
 
-def build_job(kind, f, files):
-    """A manifest job from a form. files(field) -> [absolute paths] of the uploads named in that field.
+def build_job(kind, f, files, sounding=h3jobs.has_sound):
+    """A manifest job from a form. files(field) -> [absolute paths] of the uploads named in that field;
+    sounding(video) -> its sound may hold somebody's voice (H3 takes it along as a reference).
     Returns (job, needs_voice_consent)."""
     prompt = str(f.get("prompt") or "").strip()
     if not prompt:
@@ -153,12 +154,12 @@ def build_job(kind, f, files):
             refs = need("inputs", {"image", "video", "audio"}, 1, 9, "參考素材")
             if not any(media_kind(p) in ("image", "video") for p in refs):
                 raise Refuse(400, "bad_files", "參考素材至少要一張圖或一支影片（聲音不能單獨當參考）")
-            voice = any(media_kind(p) == "audio" for p in refs)
+            voice = any(media_kind(p) == "audio" or media_kind(p) == "video" and sounding(p) for p in refs)
             job.update(mode="ref", inputs=refs, seconds=seconds_of(f.get("seconds")))
         elif kind == "extend":
             src = need("extend", {"video"}, 1, 1, "要延伸的影片")
             refs = need("inputs", {"image", "audio"}, 0, 8, "參考素材")
-            voice = any(media_kind(p) == "audio" for p in refs)
+            voice = any(media_kind(p) == "audio" for p in refs) or sounding(src[0])
             job.update(mode="ref", extend=src[0], seconds=seconds_of(f.get("seconds")))
             if refs:
                 job["inputs"] = refs
@@ -214,11 +215,6 @@ def qr_terminal(text, border=2):
                        for x in range(-border, n + border))
         rows.append("\x1b[30;47m" + line + "\x1b[0m")
     return "\n".join(rows)
-
-
-def ffmpeg():
-    home = h3jobs.h3_home() / "bin" / "ffmpeg"
-    return str(home) if home.is_file() else shutil.which("ffmpeg")
 
 
 # ---------------------------------------------------------------- the app (shared by every request thread)
@@ -301,7 +297,8 @@ class App:
         if profile not in ("preview", "quality"):
             raise Refuse(400, "bad_profile", "profile 只能是 preview 或 quality")
         form = body.get("form") or {}
-        job, voice = build_job(kind, form, self.files_of(body.get("uploads") or {}))
+        job, voice = build_job(kind, form, self.files_of(body.get("uploads") or {}),
+                               lambda p: not self.store.made_here(p) and h3jobs.has_sound(p))
         return kind, profile, form, job, voice
 
     def submit(self, body):
@@ -392,9 +389,9 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").lower()
         if host not in app.allowed_hosts():
             raise Refuse(421, "bad_host", "這個伺服器只回應自己的位址")
-        if app.lan and not self.is_loopback():
+        if not self.is_loopback():  # whatever address it listens on; without --lan there is no token to give
             got = self.cookies().get(COOKIE) or self.headers.get("X-H3-Token") or ""
-            if not hmac.compare_digest(got.encode(), app.token.encode()):
+            if not app.token or not hmac.compare_digest(got.encode(), app.token.encode()):
                 raise Refuse(401, "token_required", "需要通行碼：在 Mac 的終端機掃 QR code 或用它印出的網址")
         if write:
             origin = self.headers.get("Origin")
@@ -669,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Refuse(404, "no_file", "找不到檔案")
         dst = d / f".thumb-{src.name}.jpg"
         if not dst.is_file() or dst.stat().st_mtime < src.stat().st_mtime:
-            ff = ffmpeg()
+            ff = h3jobs.ffmpeg()
             if not ff or media_kind(src) not in ("image", "video"):
                 raise Refuse(404, "no_thumb", "沒有縮圖")
             tmp = dst.with_name(f".thumb-{secrets.token_hex(4)}.tmp.jpg")  # two requests may build it at once
@@ -730,6 +727,8 @@ def make_server(app, host, port):
 
 
 def serve(host=None, port=0, lan=False, open_browser=False, store=None, ready=None):
+    if host not in (None, "", "127.0.0.1", "localhost") and not lan:
+        raise SystemExit(f"h3mac ui: --host {host} 會讓別的裝置連得到，要一起加 --lan（其他裝置要通行碼）")
     store = store or h3jobs.Store()
     app = App(store, lan=lan)
     bind = host or ("0.0.0.0" if lan else "127.0.0.1")

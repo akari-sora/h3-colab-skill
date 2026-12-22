@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -34,8 +35,8 @@ def files_from(d):
 
 
 class Forms(unittest.TestCase):
-    def build(self, kind, form, files=None):
-        return h3ui.build_job(kind, dict({"prompt": P}, **form), files_from(files or {}))
+    def build(self, kind, form, files=None, **kw):
+        return h3ui.build_job(kind, dict({"prompt": P}, **form), files_from(files or {}), **kw)
 
     def test_every_kind(self):
         j, v = self.build("text", {"seconds": 5, "seed": "7"})
@@ -45,7 +46,11 @@ class Forms(unittest.TestCase):
         j, v = self.build("ref", {}, {"inputs": ["ref.png", "ref.mp4", "voice.wav"]})
         self.assertEqual((j["mode"], len(j["inputs"]), v), ("ref", 3, True))   # reference audio is a voice
         j, v = self.build("extend", {}, {"extend": ["clip.mp4"]})
-        self.assertEqual((j["mode"], j["extend"].endswith("clip.mp4"), v), ("ref", True, False))
+        self.assertEqual((j["mode"], j["extend"].endswith("clip.mp4"), v), ("ref", True, True))
+        self.assertTrue(self.build("ref", {}, {"inputs": ["ref.mp4"]})[1])      # a video's sound is taken along
+        for kind, field in (("ref", "inputs"), ("extend", "extend")):
+            self.assertFalse(self.build(kind, {}, {field: ["ref.mp4"]}, sounding=lambda p: False)[1])
+        self.assertFalse(self.build("ref", {}, {"inputs": ["ref.png"]})[1])
         j, v = self.build("drive", {}, {"drive_audio": ["voice.wav"], "inputs": ["ref.png"]})
         self.assertEqual((j["mode"], "seconds" in j, v), ("ref", False, True))  # length = the recording
         j, v = self.build("drive", {}, {"drive_audio": ["voice.wav"]})
@@ -57,6 +62,21 @@ class Forms(unittest.TestCase):
         j, v = self.build("image", {"size": "1K"}, {"inputs": ["pic.png"]})
         self.assertEqual((j["type"], j["size"], j["aspect"]), ("image", "1K", "auto"))
         json.dumps(j)  # plain JSON (paths as strings)
+
+    def test_a_video_with_an_audio_track_has_sound(self):
+        silent = MEDIA / "silent.mp4"
+        subprocess.run([make_media.ffmpeg(), "-y", "-loglevel", "error", "-i", str(MEDIA / "ref.mp4"), "-an", "-c", "copy",
+                        str(silent)], check=True)
+        self.addCleanup(silent.unlink)
+        self.assertTrue(h3jobs.has_sound(MEDIA / "ref.mp4"))
+        self.assertFalse(h3jobs.has_sound(silent))
+        self.assertTrue(h3jobs.has_sound(MEDIA / "gone.mp4"))                    # not readable: ask
+
+    def test_another_address_needs_lan_mode(self):
+        for host in ("0.0.0.0", "192.0.2.10", "::"):
+            with self.assertRaises(SystemExit) as stop:
+                h3ui.serve(host=host)
+            self.assertIn("--lan", str(stop.exception.code))
 
     def test_refusals(self):
         bad = [("text", {"prompt": ""}, {}), ("text", {"seconds": 30}, {}), ("text", {"seed": "x"}, {}),
@@ -77,7 +97,7 @@ class Forms(unittest.TestCase):
 
 
 class Http(unittest.TestCase):
-    lan = False
+    lan, bind = False, None
 
     @classmethod
     def setUpClass(cls):
@@ -87,7 +107,7 @@ class Http(unittest.TestCase):
                           H3MAC_HOME=str(cls.home / "older"), H3MAC_ACCEPT_LICENSE="", MINIMAX_H3_ACCEPT_LICENSE="")
         cls.store = h3jobs.Store(cls.home, runner=RUNNER, poll=0.05)
         cls.app = h3ui.App(cls.store, lan=cls.lan)
-        cls.srv = h3ui.make_server(cls.app, "0.0.0.0" if cls.lan else "127.0.0.1", cls.free_port())
+        cls.srv = h3ui.make_server(cls.app, cls.bind or ("0.0.0.0" if cls.lan else "127.0.0.1"), cls.free_port())
         cls.store.start_worker()
         threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         cls.host = f"127.0.0.1:{cls.app.port}"
@@ -214,6 +234,22 @@ class LocalServer(Http):
         r, _ = self.req("PUT", "/api/uploads?name=a.png", b"x", headers={"Content-Length": str(h3ui.MAX_UPLOAD + 1)})
         self.assertEqual(r.status, 413)
         self.assertEqual(self.req("GET", "/api/qr.svg")[0].status, 404)    # no LAN mode, no QR
+
+
+@unittest.skipIf(h3ui.lan_address() == "127.0.0.1", "no network interface to test LAN mode on")
+class OpenServer(Http):
+    """However the server came to listen on every interface: without LAN mode no other device gets anything."""
+    bind = "0.0.0.0"
+
+    def test_other_devices_are_refused(self):
+        ip = h3ui.lan_address()
+        for method, path, body in (("GET", "/api/state", None), ("GET", "/api/jobs", None), ("GET", "/", None),
+                                   ("POST", "/api/license/accept", {}), ("POST", "/api/jobs", {"kind": "text", "form": {"prompt": P}})):
+            for headers in ({}, {"Cookie": "h3t="}, {"Cookie": "h3t=None"}, {"X-H3-Token": "None"}):
+                with self.subTest(path, **headers):
+                    self.assertEqual(self.req(method, path, body, headers=headers, addr=ip)[0].status, 401)
+        self.assertFalse(Path(os.environ["MINIMAX_H3_LICENSE_RECORD"]).exists())
+        self.assertEqual(self.req("GET", "/api/state")[0].status, 200)
 
 
 @unittest.skipIf(h3ui.lan_address() == "127.0.0.1", "no network interface to test LAN mode on")

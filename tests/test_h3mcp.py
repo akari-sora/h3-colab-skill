@@ -196,6 +196,9 @@ class MCP(unittest.TestCase):
         self.assertTrue(self.c.tool("run", {"jobs": [drive]})["isError"])
         ref_audio = dict(FOX, id="refa", mode="ref", inputs=[str(MEDIA / "pic.png"), str(MEDIA / "voice.wav")])
         self.assertTrue(self.c.tool("run", {"jobs": [ref_audio]})["isError"])
+        for job in (dict(FOX, id="refv", mode="ref", inputs=[str(MEDIA / "ref.mp4")]),
+                    dict(FOX, id="ext", mode="ref", extend=str(MEDIA / "clip.mp4"))):
+            self.assertIn("AUP 13", self.c.tool("run", {"jobs": [job]})["content"][0]["text"])
         jid = self.run_ok({"jobs": [line], "voice_consent": True})
         self.assertEqual(self.wait_final(jid)["status"], "done")
         bad = self.c.tool("run", {"jobs": [dict(FOX, seconds=40)]})

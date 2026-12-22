@@ -36,12 +36,13 @@ INSTRUCTIONS = (
     "only after the user approved two or more videos) -> status with wait_seconds until the status is final -> "
     "results (absolute file paths). The first run needs the MiniMax H3 licence accepted: show the user the licence "
     "points the error lists and pass accept_license=true only after the user agrees. Voice references, reference "
-    "audio and drive_audio recordings need voice_consent=true: only after the user confirms the voices are their own "
+    "audio, the sound of reference or extended videos and drive_audio recordings need voice_consent=true: only after the user confirms the voices are their own "
     "or used with the person's consent (AUP 13). One job runs at a time; the web UI (h3mac.sh ui) shows the same "
     "queue.")
 
 PROFILE = {"type": "string", "enum": ["preview", "quality"], "default": "preview",
-           "description": "preview (default, fast path where measured) or quality (8 DiT forwards)"}
+           "description": "preview (default): 4 DiT forwards; a 5 s 480P text clip in 16:9 or 9:16 takes the two-step fast "
+                          "path, which is lossy and makes another clip than 4 steps. quality: 8 DiT forwards"}
 MANIFEST = {"type": "string", "description": "absolute path of a manifest.json (skill format)"}
 JOBS = {"type": "array", "items": {"type": "object"},
         "description": "inline manifest jobs (skill format) instead of `manifest`; file paths must be absolute"}
@@ -92,14 +93,22 @@ class ToolError(Exception):
     """A tool execution error: reported to the model with isError, so it can fix its call."""
 
 
-def voice_inputs(jobs):
-    """Jobs whose inputs carry a person's voice: tts voices, audio files among ref inputs, drive_audio recordings."""
-    audio = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
-    hits = []
+def voice_inputs(jobs, base=None, made_here=lambda path: False):
+    """Jobs whose inputs may carry a person's voice: tts voices, audio files among ref inputs, drive_audio recordings,
+    and reference or extended videos with sound (not those that an earlier job here made). An unreadable path counts."""
+    audio, video = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}, {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+    ids, hits = {str(j.get("id")) for j in jobs}, []
+
+    def speaks(v):
+        v = str(v)
+        if v.startswith("@") or v in ids or Path(v).suffix.lower() not in video:
+            return Path(v).suffix.lower() in audio
+        path = Path(base or ".") / Path(v).expanduser()
+        return not made_here(path) and h3jobs.has_sound(path)
     for j in jobs:
         if j.get("drive_audio") or [v for v in j.get("voices") or [] if not str(v).startswith("@")]:
             hits.append(j.get("id"))
-        elif any(Path(str(v)).suffix.lower() in audio for v in j.get("inputs") or []):
+        elif any(speaks(v) for v in [*(j.get("inputs") or []), *([j["extend"]] if j.get("extend") else [])]):
             hits.append(j.get("id"))
     return hits
 
@@ -173,10 +182,10 @@ class Server:
                                 "points and the full text, ask whether they accept, and only then call run again with "
                                 "accept_license=true:\n- " + "\n- ".join(h3license.points("en")) +
                                 f"\nFull text: {h3license.PAGE}")
-        voiced = voice_inputs(jobs)
+        voiced = voice_inputs(jobs, base, self.store.made_here)
         if voiced and not a.get("voice_consent"):
-            raise ToolError(f"Jobs {voiced} use a person's voice (voice reference, reference audio or a drive_audio "
-                            "recording). Ask the user to confirm that each voice is their own or used with that "
+            raise ToolError(f"Jobs {voiced} use a person's voice (voice reference, reference audio, the sound of a "
+                            "reference or extended video, or a drive_audio recording). Ask the user to confirm that each voice is their own or used with that "
                             "person's consent (MiniMax H3 AUP 13), then call run again with voice_consent=true.")
         videos = [j for j in jobs if j.get("type") == "video"]
         if len(videos) >= 2 and not a.get("confirmed"):

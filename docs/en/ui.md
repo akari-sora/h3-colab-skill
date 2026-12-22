@@ -70,8 +70,8 @@ prompts: describe videos fully in English, because a short prompt can make H3 bu
 **Know how long it takes before you send it**: once the form is complete the UI asks `h3mac.sh plan` for the canvas,
 frame count and time estimate on this Mac, and shows warnings or the reason this Mac cannot do it.
 
-**Voice consent**: a lip-sync recording, voice references for a voice line, and sound files among references or an
-extend need a tick on "These voices and recordings are my own, or I have the person's consent" (AUP 13) before
+**Voice consent**: a lip-sync recording, voice references for a voice line, sound files among references or an
+extend, and reference or extended videos that have sound (except clips made here) need a tick on "These voices and recordings are my own, or I have the person's consent" (AUP 13) before
 sending. Once per job; the server checks it too.
 
 ## Progress, cancel, queue
@@ -124,7 +124,8 @@ phone's browser and leaves the address bar.
   open it and for as long as it runs, "reasonable and proportionate technical and organizational safeguards" and "a
   reasonably accessible mechanism for reporting suspected violations" (§V.5). The UI has no reporting mechanism
   built in.
-- Without `--lan` the UI listens on 127.0.0.1 only; other devices cannot reach it.
+- Without `--lan` the UI listens on 127.0.0.1 only; other devices cannot reach it. `--host` with another address
+  needs `--lan` too.
 
 ## Safety
 

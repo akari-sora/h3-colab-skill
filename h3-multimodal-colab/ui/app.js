@@ -26,7 +26,7 @@ const STR = {
     f_extend: "要延伸的影片", f_drive_audio: "錄音（15 秒以內）", f_inputs_drive: "人物或場景圖（選填）",
     f_voices: "參考聲音（選填，最多 3 段）", f_inputs_image: "要改的圖和參考圖（選填，最多 8 張）",
     preview: "試拍", quality: "定稿", auto: "照圖片", seed_ph: "留空＝隨機", seconds_auto: "留空＝依字數",
-    pick: "選檔案", or_drop: "或拖進來", remove: "移除", uploading: "上傳中", from_job: "取自先前的工作",
+    m_image: "圖片", m_video: "影片", m_audio: "音訊", pick: "選檔案", or_drop: "或拖進來", remove: "移除", uploading: "上傳中", from_job: "取自先前的工作",
     hint_video: "用英文完整描述（主體、動作、場景、光線、運鏡、聲音；350 字以上最好），太短 H3 可能會在畫面上燒字幕。台詞寫成 <d>[Mandarin] 台詞。</d>。",
     hint_refs: "點素材的標籤插進提示詞，例如 @圖片1；沒點名的素材不會用到。",
     hint_tts: "寫出誰在說、怎麼說，台詞照原文。沒有參考聲音時，描述一定要寫性別和年紀。",
@@ -67,7 +67,7 @@ const STR = {
     f_extend: "Clip to extend", f_drive_audio: "Recording (up to 15 s)", f_inputs_drive: "Person or scene picture (optional)",
     f_voices: "Voice references (optional, up to 3)", f_inputs_image: "Picture to edit and references (optional, up to 8)",
     preview: "Preview", quality: "Final", auto: "From picture", seed_ph: "random", seconds_auto: "from the text",
-    pick: "Choose files", or_drop: "or drop them here", remove: "Remove", uploading: "Uploading", from_job: "From an earlier job",
+    m_image: "Picture", m_video: "Video", m_audio: "Audio", pick: "Choose files", or_drop: "or drop them here", remove: "Remove", uploading: "Uploading", from_job: "From an earlier job",
     hint_video: "Describe it fully in English (subject, action, place, light, camera, sound; 350+ words works best); a short prompt can make H3 burn captions into the picture. Lines go in <d>[English] line.</d>.",
     hint_refs: "Tap a file's tag to put it in the prompt, e.g. @圖片1; files the prompt does not name are not used.",
     hint_tts: "Say who speaks and how; write the line as it is spoken. Without a voice reference, give gender and age.",
@@ -116,7 +116,7 @@ const FINAL = new Set(["done", "partial", "error", "skipped", "cancelled", "inte
 
 const S = {
   lang: pickLang(), kind: "text", forms: {}, files: {}, jobs: [], caps: null, license: null, selected: null,
-  detail: null, view: "compose", lanUrl: null, lan: false, macBusy: false, planSeq: 0, consent: false,
+  detail: null, view: "compose", lanUrl: null, lan: false, macBusy: false, planSeq: 0, consent: false, voice: false,
 };
 
 function pickLang() {
@@ -376,7 +376,7 @@ function fileRow(spec, item, i) {
   if (item.media === "image" && item.url) thumb = el("img", { class: "thumb", src: item.url, alt: "" });
   else thumb = el("span", { class: "thumb", text: item.media === "audio" ? "♪" : item.media === "video" ? "▶" : "?" });
   const meta = el("div", {}, el("div", { class: "name", text: item.name }),
-    el("div", { class: "tag", text: item.ref ? t("from_job") : item.error ? item.error : item.uid ? (item.media ? TAG[item.media] : "") : t("uploading") }),
+    el("div", { class: "tag", text: item.ref ? t("from_job") : item.error ? item.error : item.uid ? (item.media ? t("m_" + item.media) : "") : t("uploading") }),
     !item.uid && !item.ref && !item.error ? el("div", { class: "bar" }, el("i", { "data-up": item.key, style: `width:${Math.round((item.progress || 0) * 100)}%` })) : null);
   return el("li", {}, thumb, meta, el("button", { type: "button", class: "quiet", "aria-label": t("remove") + " " + item.name,
     onclick: () => { files(spec.f).splice(i, 1); if (item.url) URL.revokeObjectURL(item.url); renderForm(); } }, "✕"));
@@ -387,7 +387,7 @@ function addFiles(spec, picked) {
     if (list.length >= spec.max) break;
     const media = mediaOf(file.name);
     if (!media || !spec.media.includes(media)) {
-      showError(`${file.name}: ${t("need_files", { f: spec.media.map((m) => TAG[m]).join("/") })}`);
+      showError(`${file.name}: ${t("need_files", { f: spec.media.map((m) => t("m_" + m)).join("/") })}`);
       continue;
     }
     const item = { name: file.name, media, progress: 0, key: Math.random().toString(36).slice(2),
@@ -422,7 +422,7 @@ function needsConsent() {
   const k = kindSpec();
   if (k.id === "drive") return true;
   if (k.id === "tts") return files("voices").length > 0;
-  if (k.id === "ref" || k.id === "extend") return files("inputs").some((x) => x.media === "audio");
+  if (k.id === "ref" || k.id === "extend") return S.voice || files("inputs").some((x) => x.media === "audio");
   return false;
 }
 function updateConsent() {
@@ -456,6 +456,12 @@ function missing() {
   return null;
 }
 let planTimer = null;
+function setVoice(v) { // the server looked: a video of the form has sound, which goes along as a voice reference
+  if (S.voice === v) return;
+  S.voice = v;
+  updateConsent();
+  updateSubmit();
+}
 function changed() {
   updateConsent();
   updateSubmit();
@@ -463,7 +469,7 @@ function changed() {
   const why = missing();
   const box = $("#plan");
   // the estimate does not wait for the consent tick (the button does): the box above the button already asks for it
-  if (why && why !== t("need_consent")) { box.replaceChildren(el("span", { text: why })); return; }
+  if (why && why !== t("need_consent")) { setVoice(false); box.replaceChildren(el("span", { text: why })); return; }
   planTimer = setTimeout(runPlan, 500);
 }
 async function runPlan() {
@@ -472,6 +478,7 @@ async function runPlan() {
   try {
     const p = await api("POST", "/api/plan", body());
     if (seq !== S.planSeq) return;
+    setVoice(!!p.voice);
     const j = p.jobs[0] || {};
     if (j.skip) { box.replaceChildren(el("p", { class: "skip", text: t("skip_here") + j.skip })); return; }
     const kids = [el("span", { class: "est", text: t("est", { t: dur(j.estimate_s || p.estimate_s) }) })];
@@ -495,6 +502,7 @@ function showError(msg) {
 }
 function jobRefused(err) { // the licence record can go away while the page is open
   if (err.code === "license_required") { S.license.accepted = false; S.license.record = null; showLicense(); }
+  if (err.code === "consent_required") setVoice(true); // sent before the estimate came back
   showError(t("error_generic", { m: err.message }));
 }
 async function submit(e) {

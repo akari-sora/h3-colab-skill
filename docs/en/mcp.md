@@ -96,7 +96,7 @@ again once the user agrees:
 | Argument | When | What the agent does |
 |---|---|---|
 | `accept_license=true` | The first generation on this Mac (MiniMax H3 licence not accepted yet) | Shows the user the licence points and the link from the error, passes it only if the user accepts |
-| `voice_consent=true` | Voice references, sound files among references, or a drive_audio recording | Asks whether every voice is the user's own or used with that person's consent (AUP 13) |
+| `voice_consent=true` | Voice references, sound files among references, reference or extended videos with sound, or a drive_audio recording | Asks whether every voice is the user's own or used with that person's consent (AUP 13) |
 | `confirmed=true` | Two or more videos at once | Calls `plan`, shows sizes, seconds and the time estimate, passes it once the user approves |
 
 The licence acceptance (`~/.config/minimax-h3-mlx/license-accepted.json`) is shared with `setup`, the web UI and the engine: accepted in one place,

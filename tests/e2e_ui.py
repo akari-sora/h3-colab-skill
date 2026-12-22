@@ -276,6 +276,26 @@ class Session:
         check(info.value.status == 201, f"{self.tag} {kind}: queued as {rec.get('id')}")
         return rec["id"]
 
+    def sound_of_a_video(self):
+        """A reference video with sound asks for the voice consent as soon as the server has looked at it; a picture does not."""
+        pg, box = self.page, "document.querySelector('#consent-box').hidden"
+        self.view("compose")
+        pg.click("#kinds button[data-kind=ref]")
+        while pg.locator("[data-files=inputs] .files button").count():
+            pg.click("[data-files=inputs] .files li:first-child button")
+        pg.fill("#prompt", PROMPTS["ref"])
+        pg.set_input_files("input[data-field=inputs]", [str(MEDIA / "ref.png")])
+        pg.wait_for_selector("#plan .est", timeout=15000)
+        check(pg.evaluate(box) and pg.is_enabled("#submit"), f"{self.tag} a reference picture needs no voice consent")
+        pg.set_input_files("input[data-field=inputs]", [str(MEDIA / "ref.mp4")])
+        pg.wait_for_function(f"() => !{box}", timeout=15000)
+        check(pg.is_disabled("#submit"), f"{self.tag} a reference video with sound: voice consent asked and the button waits for it")
+        pg.click("[data-files=inputs] .files li:nth-child(2) button")
+        pg.wait_for_function(f"() => {box}", timeout=15000)
+        check(pg.is_enabled("#submit"), f"{self.tag} and no longer once the video is removed")
+        pg.click("[data-files=inputs] .files button")
+        pg.fill("#prompt", "")
+
     def files_changed_while_sending(self):
         """A file added while a job is being sent stays, a removed one does not come back, and the form can be sent again."""
         pg = self.page
@@ -499,6 +519,7 @@ def main():
                 s.all_kinds()
                 s.player_and_actions()
                 s.files_changed_while_sending()
+                s.sound_of_a_video()
                 s.rerun_without_a_record()
                 s.cancel_and_restart()
             finally:

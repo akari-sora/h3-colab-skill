@@ -91,7 +91,7 @@ caps → plan（把摘要給使用者看）→ run → status(wait_seconds=50)�
 | 參數 | 什麼時候要 | 代理該做的 |
 |---|---|---|
 | `accept_license=true` | 這台第一次生成（還沒同意過 MiniMax H3 授權） | 把錯誤訊息裡的授權重點和全文連結給使用者看，使用者同意才帶 |
-| `voice_consent=true` | 有參考聲音、參考生成裡的聲音檔或 drive_audio 錄音 | 問使用者這些聲音是不是本人的、或已取得本人同意（使用政策第 13 條） |
+| `voice_consent=true` | 有參考聲音、參考生成裡的聲音檔、帶聲音的參考影片或要延伸的影片、drive_audio 錄音 | 問使用者這些聲音是不是本人的、或已取得本人同意（使用政策第 13 條） |
 | `confirmed=true` | 一次兩支以上影片 | 先 `plan`，把尺寸、秒數、預估時間給使用者看，同意後才帶 |
 
 授權同意紀錄（`~/.config/minimax-h3-mlx/license-accepted.json`）和 `setup`、本機介面、引擎共用：在任一處同意過就不會再擋。
