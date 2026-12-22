@@ -103,12 +103,14 @@ MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_
 # Fast path for the preview profile (measured 2026-12-20 on the M6 24 GB, 864x480 5 s, interleaved n=3: 113 s vs
 # 443 s for the 4-NFE preview, 3.91-3.93x; about 104 s with --video-vae-w8a8 fused and --dit-cache-mb 6144). The
 # two-step pDMD LoRA, the first forward on a 448x256 draft, W8A8 projections, one audio-only extra forward, and the
-# bit-identical speed switches. Only for what was measured: text jobs at 864x480 (16:9 480P), 124 frames (5 s);
-# anything else (keyframes, references, portrait, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
+# bit-identical speed switches. Only for what was measured: text jobs at 864x480 and 480x864 (480P, 16:9 and 9:16), 124
+# frames (5 s); 9:16 on 2026-12-22, M5 Ultra: 116 -> 24.5 s, against the same LoRA without the draft over two prompts and
+# two seeds sharpness 0.82-2.00x, flicker 0.55-1.09x, DNSMOS OVRL not lower, every word spoken.
+# Anything else (keyframes, references, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
 # W8A8 store is missing (setup does not fetch them yet), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_W8A8 = "H3-W8A8-hadamard"
-FAST_DRAFT = {(864, 480): "448x256"}
+FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
 FAST_FRAMES = 124
 FAST_EST_S = 115.0
 # one int8 GEMM tile for the fast path's W8A8 projections (engine --w8a8-tile, same output bits): M6, fox fast path,

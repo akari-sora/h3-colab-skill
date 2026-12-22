@@ -135,7 +135,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
     `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
   哪些類型這台裝好了，以 `h3mac.sh caps` 為準；沒裝好的那種會寫成 `"status": "skipped"`、`"unsupported": true` 和原因。
-- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P 16:9、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重或 `H3MAC_FAST_PATH=0` 時照舊。480P、16:9、5 秒一段實測 8.0／13.8 分鐘，記憶體峰值約 8.6 GB。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
+- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重或 `H3MAC_FAST_PATH=0` 時照舊。480P、16:9、5 秒一段實測 8.0／13.8 分鐘，記憶體峰值約 8.6 GB。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落時間約兩倍半。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。

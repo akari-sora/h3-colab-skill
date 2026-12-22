@@ -924,7 +924,12 @@ class FastPath(unittest.TestCase):
             q = h3mac.plan_job(dict(job, seconds=10), "preview", rng=random.Random(1))
             self.assertFalse(q.get("fast_path"))  # longer than measured: stays on the 4-NFE preview
             self.assertFalse(h3mac.plan_job(dict(job, seconds=5.4), "preview", rng=random.Random(1)).get("fast_path"))
-            self.assertFalse(h3mac.plan_job(dict(job, aspect="9:16"), "preview", rng=random.Random(1)).get("fast_path"))
+            self.assertFalse(h3mac.plan_job(dict(job, aspect="1:1"), "preview", rng=random.Random(1)).get("fast_path"))
+            tall = h3mac.plan_job(dict(job, aspect="9:16"), "preview", rng=random.Random(1))
+            self.assertEqual((tall.get("fast_path"), tall["steps"], tall["width"], tall["height"]), (True, 3, 480, 864))
+            tcmd = [str(c) for c in h3mac.engine_cmd(tall, Path("/x/o.mp4"), Path("/x/p.json"))]
+            swap = {"864x480": "480x864", "448x256": "256x448"}  # the 16:9 command with both canvases turned
+            self.assertEqual(tcmd, [swap.get(str(c), str(c)) for c in cmd])
             r = h3mac.plan_job(job, "quality", rng=random.Random(1))
             self.assertFalse(r.get("fast_path"))
             h3mac.fast_path_ready = lambda: False
