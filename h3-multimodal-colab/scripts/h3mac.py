@@ -11,6 +11,9 @@ without Xcode's command line tools has no working python3 or git).
                                             (idempotent; ~200 GB of downloads once, ~280 GB on disk)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
   sh h3mac.sh caps                          what this install generates (JSON, file checks only)
+  sh h3mac.sh plan <manifest.json> [--profile preview|quality]   what run would do (JSON; nothing is generated)
+  sh h3mac.sh ui [--port N] [--lan] [--open]  local web UI (127.0.0.1; --lan: token + QR for your own phone)
+  sh h3mac.sh mcp                           MCP server on stdio (caps, check, plan, run, status, cancel, results)
 
 What runs here: video jobs with mode "ref" (Ref2VA: pictures, videos and audio clips as references, @圖片N /
 @影片N / @音訊N), "extend" (continue an earlier clip, joined back onto it), "text", and "frames" (first and/or last
@@ -2389,6 +2392,38 @@ def capabilities():
             "fast_path": fast_path_ready(), "types": types}
 
 
+def plan_report(args):
+    """`plan`: what `run` would do with a manifest, as JSON; nothing is generated, no lock is taken. A seed the
+    manifest leaves open is drawn again by `run`."""
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the JSON
+        m, base = load_manifest(args.manifest)
+        ids = [j["id"] for j in m["jobs"]]
+        plans = {j["id"]: plan_job(j, args.profile, base=base, batch_ids=ids) for j in m["jobs"]}
+        summary = spec_summary(m, plans, args.profile)
+    keys = ("task", "mode", "width", "height", "seconds", "frames", "steps", "estimate_s", "seed", "warnings",
+            "fast_path", "rows")
+    jobs = []
+    for j in m["jobs"]:
+        p = plans[j["id"]]
+        row = {"id": j["id"], "type": j["type"]}
+        if "skip" in p:
+            row["skip"] = p["skip"]
+        else:
+            row.update({k: p[k] for k in keys if k in p})
+            if p.get("deferred"):
+                row["deferred"] = True  # its input comes from an earlier job of the batch: planned again at run time
+            if "steps" in p and j["type"] != "image":
+                row["nfe"] = p["steps"] - 1
+            if "seed" not in j:
+                row["seed_fixed"] = False
+        jobs.append(row)
+    vids = [r for r in jobs if r["type"] == "video" and "skip" not in r]
+    print(json.dumps({"profile": args.profile, "summary": summary, "needs_confirmation": len(vids) >= 2,
+                      "estimate_s": round(sum(r.get("estimate_s") or 0 for r in jobs), 1), "jobs": jobs},
+                     ensure_ascii=False, indent=1, default=str))
+
+
 def main():
     ap = argparse.ArgumentParser(description="H3 Mac mode (MLX on Apple Silicon)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2403,7 +2438,27 @@ def main():
     r.add_argument("--confirmed", action="store_true")
     r.add_argument("--force", action="store_true")
     r.add_argument("--profile", choices=sorted(PROFILES), default="preview")
+    pl = sub.add_parser("plan", help="what run would do (JSON), nothing generated")
+    pl.add_argument("manifest")
+    pl.add_argument("--profile", choices=sorted(PROFILES), default="preview")
+    u = sub.add_parser("ui", help="local web UI")
+    u.add_argument("--host", default=None, help="bind address (default 127.0.0.1; with --lan every interface, other devices need the token)")
+    u.add_argument("--port", type=int, default=0, help="default 7865 (the next free one if taken)")
+    u.add_argument("--lan", action="store_true", help="reachable from your own phone on this network: token + QR")
+    u.add_argument("--open", action="store_true", help="open the page in the default browser")
+    sub.add_parser("mcp", help="MCP server on stdio")
     args = ap.parse_args()
+    if args.cmd == "plan":
+        plan_report(args)
+        return
+    if args.cmd in ("ui", "mcp"):  # leave like Ctrl-C: a licence record kept for this run only goes with the server
+        signal.signal(signal.SIGTERM, stop_on_signal)
+    if args.cmd == "ui":
+        import h3ui
+        sys.exit(h3ui.serve(host=args.host, port=args.port, lan=args.lan, open_browser=args.open))
+    if args.cmd == "mcp":
+        import h3mcp
+        sys.exit(h3mcp.serve())
     if args.cmd == "check":
         sys.exit(0 if check() else 1)
     if args.cmd == "caps":

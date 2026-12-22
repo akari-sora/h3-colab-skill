@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>MiniMax H3 本機生成</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="7" width="26" height="18" rx="3"/><path d="M13 12l7 4-7 4z"/></svg>
+    <div>
+      <h1>MiniMax H3</h1>
+      <p class="sub" data-t="subtitle">在這台 Mac 上生成</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="mac-state" class="pill" role="status"></span>
+    <button id="phone-btn" class="ghost" type="button" data-t="phone">手機</button>
+    <button id="lang-btn" class="ghost" type="button" aria-label="Language">EN</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section id="compose" class="pane compose" aria-labelledby="compose-h">
+    <h2 id="compose-h" class="visually-hidden" data-t="new_job">新工作</h2>
+    <nav id="kinds" class="kinds" role="tablist" aria-label="工作種類"></nav>
+    <p id="kind-note" class="kind-note" hidden></p>
+    <form id="job-form" novalidate>
+      <div id="fields"></div>
+      <div id="consent-box" class="consent" hidden>
+        <label><input type="checkbox" id="consent"> <span data-t="consent">這些聲音和錄音是我自己的，或已經取得本人同意（MiniMax H3 使用政策第 13 條：不得未經同意冒充他人）。</span></label>
+      </div>
+      <div id="plan" class="plan" aria-live="polite"></div>
+      <div class="submit-row">
+        <button id="submit" class="primary" type="submit" data-t="generate">開始生成</button>
+      </div>
+      <p id="form-error" class="form-error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section id="work" class="pane work" aria-labelledby="work-h">
+    <h2 id="work-h" class="visually-hidden" data-t="jobs">工作</h2>
+    <div id="busy-note" class="busy-note" hidden data-t="mac_busy">這台 Mac 正在跑另一批（不是從這個介面送的），做完才會開始這裡排隊的工作。</div>
+    <div id="viewer" class="viewer" hidden></div>
+    <div id="active"></div>
+    <div class="history-head">
+      <h3 data-t="history">做過的</h3>
+      <span id="history-count" class="count"></span>
+    </div>
+    <ul id="history" class="history"></ul>
+    <p id="history-empty" class="empty" data-t="history_empty">還沒有做過東西。左邊選一種工作、寫好提示詞，按「開始生成」。</p>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="切換">
+  <button type="button" data-view="compose" class="on" data-t="new_job">新工作</button>
+  <button type="button" data-view="work"><span data-t="jobs">工作</span> <span id="tab-badge" class="badge" hidden></span></button>
+</nav>
+
+<footer class="foot">
+  <span data-t="powered">Powered by MiniMax H3。公開發布產出時請標明是 AI 生成。</span>
+  <a id="license-link" href="#" target="_blank" rel="noopener noreferrer" data-t="license_link">授權條款</a>
+</footer>
+
+<dialog id="license-dialog" class="sheet">
+  <form method="dialog" id="license-form">
+    <h2 id="license-title" tabindex="-1" autofocus data-t="license_title">開始之前：MiniMax H3 授權</h2>
+    <p data-t="license_intro">這個介面用 MiniMax H3 在你的 Mac 上生成。使用 H3 和它的產出，要遵守 MiniMax H3 Community License Agreement 和它的使用政策，重點如下：</p>
+    <ul id="license-points"></ul>
+    <p><a id="license-full" href="#" target="_blank" rel="noopener noreferrer" data-t="license_full">閱讀授權全文</a></p>
+    <label class="check"><input type="checkbox" id="license-ok"> <span data-t="license_check">我已閱讀並同意 MiniMax H3 授權條款和使用政策。</span></label>
+    <div class="dialog-actions">
+      <button id="license-accept" class="primary" type="button" disabled data-t="license_accept">同意並開始</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="phone-dialog" class="sheet">
+  <form method="dialog">
+    <h2 data-t="phone_title">用手機開</h2>
+    <div id="phone-body"></div>
+    <div class="dialog-actions"><button class="ghost" value="close" data-t="close">關閉</button></div>
+  </form>
+</dialog>
+</body>
+</html>

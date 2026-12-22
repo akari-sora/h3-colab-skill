@@ -25,6 +25,11 @@ Third-party code
 - The Colab login flow follows auth.py of google-colab-cli (Google, Apache License 2.0,
   https://pypi.org/project/google-colab-cli/).
 - Windows patches and troubleshooting principles: https://github.com/bockybocky/colab-gpu-runner (MIT).
+- h3-multimodal-colab/scripts/vendor/qrcodegen.py is the QR Code generator library (Python) 1.8.0 by
+  Project Nayuki (https://www.nayuki.io/page/qr-code-generator-library, MIT License, "Copyright (c) Project
+  Nayuki"), included unchanged with its licence notice (sha256
+  b089855caf16185c61421ea4927c1b213cf9468940d71fa8ab11ef83662dcc84). The local web UI uses it to show the
+  address of `h3mac.sh ui --lan` as a QR code.
 
 Installed at run time, not included here (each under its own licence):
 - ComfyUI (https://github.com/Comfy-Org/ComfyUI, GPL-3.0) and the node packs the Colab and local modes clone:
