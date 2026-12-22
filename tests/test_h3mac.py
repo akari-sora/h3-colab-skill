@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1026,9 +1027,31 @@ class FastPath(unittest.TestCase):
                 self.assertNotIn("skip", plan, plan.get("skip"))
                 cmd = h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")
                 self.assertEqual((cmd.count("--ref-image"), "--dit-cache-mb" in cmd, "6144" in cmd), (n, cached, cached))
+            square = h3mac.plan_job(text_job(aspect="1:1", seconds=10), "preview", base=d)  # 480x480, 16,200 rows
+            self.assertNotIn("--dit-cache-mb", h3mac.engine_cmd(square, d / "o.mp4", d / "p.json"))
         finally:
             h3mac.ref_ready = ready
             shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_time_estimates_are_the_measured_ones(self):
+        import h3mac_audio as A
+        saved = h3mac.int8_ready, A.ref_w8a8_on
+        rows = [((864, 480, 5, 9), 415.0), ((864, 480, 5, 5, 1), 243.7), ((864, 480, 5, 5, 2), 266.4),  # M6 24 GB, engine
+                ((480, 864, 5, 5, 1, True), 267.0), ((480, 864, 5, 5, 9, True), 483.7), ((864, 480, 10, 5), 644.2),
+                ((1280, 704, 5, 5), 1002.2)]
+        try:
+            h3mac.int8_ready, A.ref_w8a8_on = lambda: True, lambda h: True
+            for args, measured in rows:
+                self.assertAlmostEqual(h3mac.faster_estimate_s(*args), measured + h3mac.RUNNER_S, delta=0.02 * measured)
+            quality = h3mac.plan_job(text_job(), "quality")
+            self.assertEqual(quality["estimate_s"], h3mac.faster_estimate_s(864, 480, 5, 9))
+            with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):  # the numbers from before
+                self.assertIsNone(h3mac.faster_estimate_s(864, 480, 5, 9))
+                self.assertEqual(h3mac.plan_job(text_job(), "quality")["estimate_s"], 120.0 + 8 * 92.5)
+            A.ref_w8a8_on = lambda h: False                              # the BF16 Ref2VA DiT: not measured with them
+            self.assertIsNone(h3mac.faster_estimate_s(480, 864, 5, 5, 1, True))
+        finally:
+            h3mac.int8_ready, A.ref_w8a8_on = saved
 
     def test_the_loudness_off_the_fast_path_waits_for_an_engine_with_the_limit(self):
         d = Path(tempfile.mkdtemp(prefix="h3mac-loud-"))

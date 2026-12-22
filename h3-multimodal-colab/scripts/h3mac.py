@@ -96,7 +96,16 @@ PROFILES = {
 # measured at 864x480 (480P 16:9), 5 s = 124 frames = 14,985 packed video rows: 92.5 s per DiT forward; the fixed
 # part of a job (text encoder, loads, bfloat16 VAE decode, mux) is about 120 s. The estimate scales the forward by
 # rows^1.45 (768x448 measured 70 s, i.e. attention grows faster than linear) and the fixed part by pixels x frames.
-MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_frames": 864 * 480 * 124}
+MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_frames": 864 * 480 * 124, "power": 1.45}
+# The same for text, keyframe and reference-picture clips with the fast path's switches (faster_estimate_s): True = up to the
+# 480P area, with the int8 parts, False = larger, with the bit-identical switches only. M6 24 GB, 2026-12-22, one run each,
+# measured engine time and the estimate without RUNNER_S: quality text 415 / 415 s, first frame 244 / 245, first + last
+# 266 / 268, one reference picture 267 / 268, nine 484 / 491, 480P text for 10 s 644 / 647, 720P text 1002 / 1002.
+MEASURED_FASTER = {True: {"s_per_nfe": 48.4, "fixed_s": 28.0, "power": 1.68},
+                   False: {"s_per_nfe": 68.2, "fixed_s": 74.3, "power": 1.45}}
+PICTURE_FIXED_S = 5.0    # each keyframe or reference picture: vision tower, float32 VAE encode
+REF_NFE_FACTOR = 1.11    # a forward of the Ref2VA DiT (W8A8 store) against the FL2VA DiT's at the same number of rows
+RUNNER_S = 7.0           # a job around the engine: planning, checks, copies (4-10 s on three jobs of a 24 GB M6)
 # Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
 # language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
 # (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
@@ -112,7 +121,7 @@ FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_W8A8 = "H3-W8A8-hadamard"
 FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
 FAST_FRAMES = 124
-FAST_EST_S = 115.0
+FAST_EST_S = 100.0  # the whole job; the engine alone 91 s (480x864, M6 24 GB, 2026-12-22), 89 s (864x480)
 # one int8 GEMM tile for the fast path's W8A8 projections (engine --w8a8-tile, same output bits): M6, fox fast path,
 # interleaved: 95.8 s median -> 92.6 s, mp4 259629a7 / wav 4255ecff unchanged. Not for pictures: a 2K picture
 # was slower with it (8.84 -> 9.6 s per forward).
@@ -169,12 +178,13 @@ def own_sound_loudness():
 # path's engine switches: the bit-identical ones (DRIVE_SAME_OUTPUT) always, and with plan["int8"] also the parts that are
 # not bit-identical, only up to the 480P area, where they were compared with the clips before: the W8A8 store and the int8
 # video VAE decode; for reference pictures, which have their own W8A8 store already (H3MAC_REF_W8A8), the int8 decode.
-# H3MAC_FAST_PATH=0 turns all of it off (fast_parts_on). Reference videos and extensions keep their switches (not compared).
+# H3MAC_FAST_PATH=0 turns all of it off (fast_parts_on). Reference videos and extensions keep their switches (not compared);
+# a clip with a reference video does get the loudness below.
 INT8_MAX_PIXELS = 864 * 480
 # Their 6 GB buffer cache (--dit-cache-mb) only for a clip of at most this many rows: 5 s at 480P with one reference
 # picture (15,795 rows, the largest it was measured with; M5 Ultra: peak 7.92 -> 10.79 GB with all the switches), plus a
-# 5 s voice (400 rows). Larger clips run without it.
-DIT_CACHE_MAX_ROWS = 16200
+# 5 s voice (400 rows). Larger clips run without it, also 480x480 for 10 s (16,200 rows).
+DIT_CACHE_MAX_ROWS = 16195
 # One static gain on the clip's own sound to -16 LUFS, true peak at most -1 dBTP: on the fast path from the start. The
 # other routes that make their own sound can be far quieter (a quality text clip came out at -54.9 LUFS, a 720P preview at
 # -52.0), and the full gain would raise their noise floor above 5 kHz to -45 and -39 dBFS. They get it with a limit of
@@ -373,10 +383,24 @@ def tokens_for(width, height, seconds):
     return latent_frames * (height // 32) * (width // 32)  # VAE /16, patch 2x2
 
 
-def estimate_seconds(width, height, seconds, steps):
-    scale = (tokens_for(width, height, seconds) / MEASURED["tokens"]) ** 1.45
-    fixed = MEASURED["fixed_s"] * width * height * frames_for(seconds) / MEASURED["pixel_frames"]
-    return fixed + (steps - 1) * MEASURED["s_per_nfe"] * scale
+def estimate_seconds(width, height, seconds, steps, m=MEASURED, rows=0):
+    scale = ((tokens_for(width, height, seconds) + rows) / MEASURED["tokens"]) ** m["power"]
+    fixed = m["fixed_s"] * width * height * frames_for(seconds) / MEASURED["pixel_frames"]
+    return fixed + (steps - 1) * m["s_per_nfe"] * scale
+
+
+def faster_estimate_s(width, height, seconds, steps, pictures=0, ref=False, rows=None):
+    """Seconds of a text, keyframe or reference-picture (ref) job with the fast path's switches; None when it runs without
+    them (H3MAC_FAST_PATH=0) or, for ref, without the W8A8 store. rows: what the references add, else counted from the
+    number of pictures (a keyframe: its DiT rows and as many vision tokens, like a reference picture of the canvas's shape)."""
+    import h3mac_audio as A
+    small = width * height <= INT8_MAX_PIXELS
+    if not fast_parts_on() or small and not int8_ready() or ref and not A.ref_w8a8_on(sys.modules[__name__]):
+        return None
+    m = dict(MEASURED_FASTER[small])
+    m["s_per_nfe"] *= REF_NFE_FACTOR if ref else 1
+    rows = pictures * ref_picture_rows(width, height, width, height) if rows is None else rows
+    return RUNNER_S + pictures * PICTURE_FIXED_S + estimate_seconds(width, height, seconds, steps, m, rows)
 
 
 def image_size(path):
@@ -1230,7 +1254,9 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
             return {"skip": why}
         if refs.get("deferred"):
             seconds = float(job.get("seconds", 10))
-            est = estimate_seconds(refs["width"], refs["height"], seconds, p["steps"]) + KEYFRAME_FIXED_S
+            est = (not job.get("extend") and faster_estimate_s(refs["width"], refs["height"], seconds, p["steps"],
+                                                               len(job["inputs"]), ref=True)
+                   or estimate_seconds(refs["width"], refs["height"], seconds, p["steps"]) + KEYFRAME_FIXED_S)
             return {"deferred": True, "width": refs["width"], "height": refs["height"], "seconds": seconds,
                     "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "estimate_s": est,
                     "warnings": [], "mode": mode, "task": "Ref2VA"}
@@ -1247,9 +1273,11 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         if pending:  # a picture an image job of this batch has not made yet: planned again right before it runs
             seconds = float(job.get("seconds", 10))
             width, height = canvas(job, profile)
+            est = (faster_estimate_s(width, height, seconds, p["steps"], sum(1 for a in ("first", "last") if job.get(a)))
+                   or estimate_seconds(width, height, seconds, p["steps"]) + KEYFRAME_FIXED_S)
             return {"deferred": True, "width": width, "height": height, "seconds": seconds,
                     "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "mode": mode, "task": "FL2VA",
-                    "warnings": [], "estimate_s": estimate_seconds(width, height, seconds, p["steps"]) + KEYFRAME_FIXED_S}
+                    "warnings": [], "estimate_s": est}
         kplan, images = plan_keyframes(job, base, profile, rng, frames_for(job.get("seconds", 10)) / 24)
         if images is None:
             return {"skip": kplan}
@@ -1275,7 +1303,8 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
-    est = estimate_seconds(width, height, seconds, p["steps"]) + (KEYFRAME_FIXED_S if images else 0)
+    est = (faster_estimate_s(width, height, seconds, p["steps"], len(images))
+           or estimate_seconds(width, height, seconds, p["steps"]) + (KEYFRAME_FIXED_S if images else 0))
     plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
@@ -1303,6 +1332,8 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
                                 "這一段 480P、5 秒以內再試，或改用 Colab。"}
         plan.update(ref_images=refs["images"], ref_audios=refs["audios"], ref_videos=[v[0] for v in refs["videos"]],
                     extend_src=refs["extend_src"], estimate_s=est)
+        if pictures_only(plan):
+            plan["estimate_s"] = faster_estimate_s(width, height, seconds, p["steps"], len(refs["images"]), True, extra) or est
         if refs["extend_src"]:
             plan["warnings"].append(f"延伸：開頭 {EXTEND_FRAMES} 格（{EXTEND_FRAMES / 24:.2f} 秒）是原片結尾、會切掉，"
                                     f"新的部分約 {(frames - EXTEND_FRAMES) / 24:.1f} 秒，接回原片後放在 out/")
