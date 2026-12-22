@@ -65,7 +65,9 @@ first/last-frame video, TTS voice lines, audio lock (a clip driven by a recordin
 `sh <skill>/scripts/h3mac.sh setup` (it installs uv, Python 3.12, the engine and ffmpeg under `~/h3` and downloads
 about 187 GB, and converts a 19 GB W8A8 store for the fast path; the 4-bit voice-line DiT, the Ref2VA W8A8 store and
 P-Image-OSS add about 60 GB, see `localguide.md`). Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
-See the "Apple Silicon Mac" part of `localguide.md`.
+See the "Apple Silicon Mac" part of `localguide.md`. After setup the user can also work from a browser
+(`sh <skill>/scripts/h3mac.sh ui`, see `docs/en/ui.md`), and you can be given the tools as an MCP server
+(`sh <skill>/scripts/h3mac.sh mcp`, see `docs/en/mcp.md` for the Claude Code and Codex settings).
 
 **How the licence step runs.** The first `setup` (local modes) or `h3run.py run` (Colab) prints the same terms and
 the licence link. On a fresh install without a terminal it stops with exit code 65, starts no GPU and downloads

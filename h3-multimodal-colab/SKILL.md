@@ -75,6 +75,7 @@ python scripts/h3local.py run h3job/manifest.json [--confirmed]
 sh scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些類型（JSON：types 每種 ok／reason，只看檔案，不到一秒）
 sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 200 GB 模型（可以重跑）
+sh scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
 - **模型授權（Colab 和兩種本地版都一樣）**：第一次 `setup`（Colab 是第一次 `h3run.py run`）先印 [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE) 的重點。
@@ -91,6 +92,13 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   全新安裝、沒有終端機時不加就停在 exit code 65，模型、引擎都還沒下載（沒有 `uv` 時會先裝它）。服務或 CI 代已同意的使用者跑
   setup 時設 `H3MAC_ACCEPT_LICENSE=1`。已經有權重的舊安裝不會被擋：印一次重點，記為 existing-install。同意紀錄在
   `~/.config/minimax-h3-mlx/license-accepted.json`（和引擎共用），之後不再問。旗標和環境變數都不能自己加。
+- **使用者想自己點、或要用手機看**：`sh scripts/h3mac.sh ui`（http://127.0.0.1:7865/；`--lan` 給使用者自己的手機，終端機印 QR code）。
+  七種工作的表單、進度、取消、紀錄與重跑；第一次會先問授權、用到人聲會先問同意。介面和你的 `run` 共用 run.lock：你的批次在跑時，介面的工作會等。
+  說明在 repo 的 `docs/ui.md`。
+- **要用工具呼叫而不是跑指令**：`sh scripts/h3mac.sh mcp` 是 stdio MCP 伺服器（caps／check／plan／run／status／cancel／results，和介面同一個佇列與紀錄）。
+  Claude Code：`claude mcp add --transport stdio --scope user h3mac -- sh <skill 完整路徑>/scripts/h3mac.sh mcp`；
+  Codex：`codex mcp add h3mac -- sh <skill 完整路徑>/scripts/h3mac.sh mcp`（`tool_timeout_sec` 設 120 以上）。
+  `run` 的 `accept_license`、`voice_consent`、`confirmed` 只在使用者看過、同意後才帶 true。說明在 repo 的 `docs/mcp.md`。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
 - 480P、5 秒一段 2–8 分鐘；`quality`、720P、10 秒以上、有參考影片的更久（`run` 會先印估計，長的超過 40 分鐘），比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
   ```

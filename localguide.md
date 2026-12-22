@@ -132,8 +132,14 @@ Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所�
 sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh <skill>/scripts/h3mac.sh caps                   # 這台會做哪些類型（JSON，給代理或前面的服務看）
 sh <skill>/scripts/h3mac.sh setup                  # 第一次：同意模型授權，裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
+sh <skill>/scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
+sh <skill>/scripts/h3mac.sh ui [--lan] [--open]    # 瀏覽器介面：http://127.0.0.1:7865/（--lan：自己的手機掃 QR code）
+sh <skill>/scripts/h3mac.sh mcp                    # 給 Claude Code、Codex 等代理用的 MCP 伺服器（stdio）
 ```
+
+不想寫 manifest 的話，用**本機介面**：七種工作都有表單、看得到進度、可以取消、紀錄裡能播放和重跑，手機也能開。
+說明見 [docs/ui.md](docs/ui.md)。讓 AI 代理直接呼叫（和介面共用同一個佇列）見 [docs/mcp.md](docs/mcp.md)。
 
 - 全部裝在 `~/h3`（要換地方設 `H3MAC_HOME`）：`minimax-h3-mac/`（引擎＋`.venv`）、`models/`、`bin/ffmpeg`。
 - `setup` 第一步是模型授權（同上面 ComfyUI 版的說明，同一份紀錄）。全新安裝沒同意就不下載引擎和模型（沒有 `uv` 時會先裝它）；已經有權重的舊安裝只印一次
