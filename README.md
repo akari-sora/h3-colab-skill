@@ -2,7 +2,7 @@
 
 **在 Mac 上使用 MLX**　請先看 [Mac 安裝與空間需求](localguide.md#mac-mlx)。這個 fork 的 `mac-mlx` 分支包含 Mac 後端，以下 Colab 安裝連結指向上游專案。
 
-[引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)　同一段 864×480 狐狸影片提示詞，暖快取快速路徑的生成時間中位數為 M6 24 GB 91.46 秒、M5 Ultra 256 GB 25.10 秒。每台各測三次。
+[引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)　同一段 864×480、5 秒的狐狸影片提示詞，引擎 v0.3.0 的快速路徑在 M6 24 GB 上是 85.20 秒，在 M5 Ultra 256 GB 上是 18.19 秒；原始的四步指令是 427.84 秒和 118.86 秒。不開 profiler，快取已暖，每台各測三次取中位數。快速路徑是有損的，成片和四步的不同。
 
 **Mac 這一版（引擎 v0.3.0）**
 - 頭尾格、參考圖、`quality`、其他尺寸和更長的片段，也用快速路徑的引擎開關。步數和 LoRA 不變。
