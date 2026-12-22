@@ -57,7 +57,7 @@ and running (https://comfy.org/download), an NVIDIA GPU with 16 GB+ VRAM and abo
 there is no colab-cli, no login and no compute units: still run Step 2 (it copies the skill), skip Step 3, and
 follow `localguide.md` (`scripts/h3local.py check` -> `setup` -> `run`). No answer -> Colab.
 
-On an **Apple Silicon Mac** (`uname -sm` prints `Darwin arm64`, 24 GB+ unified memory, ~230 GB free disk, ~290 GB with every job type), local mode
+On an **Apple Silicon Mac** (`uname -sm` prints `Darwin arm64`, 24 GB+ unified memory, ~290 GB free disk), local mode
 is the MLX backend instead of ComfyUI, and it makes **reference video (pictures, videos and audio), extensions, text-to-video,
 first/last-frame video, TTS voice lines, audio lock (a clip driven by a recording) and pictures (P-Image-OSS)**;
 `h3mac.sh caps` lists what an install can make. Copy the

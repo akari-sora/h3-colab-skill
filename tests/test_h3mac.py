@@ -1219,6 +1219,15 @@ class Picture(unittest.TestCase):
             self.assertTrue(h3mac.image_ready())
             h3mac.image_merged_ready = lambda: False  # no merged store and no LoRA: not ready
             self.assertFalse(h3mac.image_ready())
+            h3mac.IMAGE_LORA.parent.mkdir()
+            h3mac.IMAGE_LORA.write_text("x")
+            store = models / h3mac.FAST_W8A8
+            store.mkdir()
+            (store / "block_000.safetensors").write_text("x")
+            self.assertFalse(h3mac.image_ready(), "the LoRA route needs the whole W8A8 store")
+            for f in h3mac.fast_w8a8_missing():
+                (store / f).write_text("x")
+            self.assertTrue(h3mac.image_ready())
         finally:
             for k, v in saved.items():
                 setattr(h3mac, k, v)
@@ -1598,6 +1607,18 @@ class FastWeightsSetup(unittest.TestCase):
         h3mac.build_fast_weights()
         self.assertEqual(h3mac.fast_w8a8_missing(), [])
 
+    def test_a_link_or_a_file_in_the_stores_place_is_replaced(self):
+        half = self.t / "elsewhere"
+        half.mkdir()
+        (half / "block_000.safetensors").write_bytes(self.block)
+        for make in (lambda: self.store.symlink_to(half), lambda: self.store.write_text("x")):
+            make()
+            h3mac.build_fast_weights()
+            self.assertEqual(h3mac.fast_w8a8_missing(), [])
+            self.assertFalse(self.store.is_symlink())
+            shutil.rmtree(self.store)
+        self.assertTrue((half / "block_000.safetensors").is_file(), "the link's target stays")
+
     def test_a_wrong_or_failed_lora_is_not_kept_and_does_not_stop_setup(self):
         self.lora_bytes = b"not the lora"
         h3mac.build_fast_weights()
@@ -1614,8 +1635,12 @@ class FastWeightsSetup(unittest.TestCase):
         self.assertEqual(self.ran, ["licence", "download"])
         self.assertIn("60 GB", " ".join(self.said))
         (self.t / "ref").mkdir()
-        (self.t / "ref" / "model.safetensors.index.json").write_text("{}")
+        (self.t / "ref" / "config.json").write_text("{}")
+        (self.t / "ref" / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "1.safetensors"}}))
         with mock.patch.object(h3mac, "REF_TRANSFORMER", self.t / "ref"):
+            h3mac.build_fast_weights()
+            self.assertFalse(h3mac.int8_ready(), "an interrupted download still needs its space")
+            (self.t / "ref" / "1.safetensors").write_text("x")
             self.free = 20e9
             h3mac.build_fast_weights()
             self.assertFalse(h3mac.int8_ready())
@@ -1634,8 +1659,6 @@ class FastWeightsSetup(unittest.TestCase):
                 p.start()
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 FAKE_WORKER = r'''
@@ -1822,3 +1845,7 @@ class RefW8A8(unittest.TestCase):
         ref, drive, tts = self.cmds(256)
         self.assertEqual([h3mac.ref_weights(c) for c in (ref, drive)], [h3mac.REF_WEIGHTS] * 2)
         self.assertIn("4-bit built here", h3mac.ref_weights(tts))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -795,14 +795,26 @@ def pictures_only(plan):
     return bool(plan.get("ref_images")) and not plan.get("ref_videos") and not plan.get("extend_src")
 
 
-def ref_ready():
-    """The Ref2VA DiT (every shard its index names) and the converted Turbo LoRA are on disk."""
+def remove_tree(path):
+    """A folder, or the file or link that is in its place (a link's target stays)."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    else:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def ref_dit_ready():
+    """The Ref2VA DiT: its config and every shard its index names."""
     index = REF_TRANSFORMER / "model.safetensors.index.json"
-    if not (index.is_file() and (REF_TRANSFORMER / "config.json").is_file()
-            and (REF_TURBO / "conversion_manifest.json").is_file()):
+    if not (index.is_file() and (REF_TRANSFORMER / "config.json").is_file()):
         return False
     shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
     return all((REF_TRANSFORMER / s).is_file() for s in shards)
+
+
+def ref_ready():
+    """The Ref2VA DiT and the converted Turbo LoRA are on disk."""
+    return ref_dit_ready() and (REF_TURBO / "conversion_manifest.json").is_file()
 
 
 # ---------------------------------------------------------------- pictures (P-Image-OSS on the H3 model)
@@ -956,7 +968,7 @@ def image_ready():
     shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
     if not all((index.parent / s).is_file() for s in shards):
         return False
-    return image_merged_ready() or (IMAGE_LORA.is_file() and (MODELS / FAST_W8A8).is_dir())
+    return image_merged_ready() or (IMAGE_LORA.is_file() and not fast_w8a8_missing())
 
 
 def size_within_area(width, height, pixels):
@@ -1902,9 +1914,9 @@ def build_fast_weights(env=None):
     if store.exists():
         say(f"   {store.name} 少 {len(missing)} 個檔案（{', '.join(missing[:3])}），重新轉換")
     part = store.with_name(store.name + ".part")
-    shutil.rmtree(part, ignore_errors=True)
+    remove_tree(part)
     free = shutil.disk_usage(MODELS).free / 1e9
-    ahead = 0 if (REF_TRANSFORMER / "model.safetensors.index.json").is_file() else REF_DOWNLOAD_GB  # setup's next step
+    ahead = 0 if ref_dit_ready() else REF_DOWNLOAD_GB  # setup's next step
     if free < FAST_W8A8_GB + 5 + ahead:
         say(f"   ⚠️ 硬碟剩 {free:.0f} GB，轉換要 {FAST_W8A8_GB + 5} GB"
             + (f"、後面的參考生成還要下載 {ahead} GB" if ahead else "") + "：這次跳過，騰出空間後再跑一次 setup")
@@ -1912,17 +1924,16 @@ def build_fast_weights(env=None):
     try:
         sh([PY, ENGINE / "scripts" / "convert_int8_w8a8.py", "--transformer", MODELS / ASSETS[1][0], "--out", part])
     except subprocess.CalledProcessError:
-        shutil.rmtree(part, ignore_errors=True)
+        remove_tree(part)
         say("   ⚠️ W8A8 轉換失敗（原因在上面）：片段照舊跑，生圖會跳過；再跑一次 setup 會重做")
         return
     manifest = read_manifest(FAST_W8A8_MANIFEST)
     bad = tree_mismatches(part, manifest)
     if bad and (fast_w8a8_missing(part) or tree_mismatches(part, converted_hashes(part, manifest))):
-        shutil.rmtree(part, ignore_errors=True)
+        remove_tree(part)
         say(f"   ⚠️ 轉出來的 W8A8 檔案不完整或壞了（{', '.join(bad[:3])}），已刪掉：片段照舊跑，生圖會跳過；再跑一次 setup 會重做")
         return
-    if store.exists():
-        shutil.rmtree(store)
+    remove_tree(store)
     part.rename(store)
     say(f"   {len(manifest)} 個區塊檔 sha256 相符" if not bad else
         f"   ⚠️ {len(bad)} 個區塊檔和 {FAST_W8A8_MANIFEST.name} 的 sha256 不同，檔案本身完整，照樣使用："
