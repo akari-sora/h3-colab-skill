@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 00:27:00 +0800
-Subject: [PATCH 091/102] docs: verify the v1.0 adapter before conversion and
+Subject: [PATCH 091/114] docs: verify the v1.0 adapter before conversion and
  match measured shard metadata
 
 ---

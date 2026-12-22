@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 16:15:22 +0800
-Subject: [PATCH 020/102] Attention: optional SDPA one head group at a time
+Subject: [PATCH 020/114] Attention: optional SDPA one head group at a time
  (--sdpa-serial-heads, off)
 
 One SDPA call over all 56 heads runs the heads side by side on Apple GPUs and

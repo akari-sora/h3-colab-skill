@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0800
+Subject: [PATCH 114/114] Release MiniMax H3 for Mac 0.3.0
+
+The version number, the lock file and the release link in the README files.
+No other change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.ja.md               | 2 +-
+ README.md                  | 2 +-
+ README.zh-CN.md            | 2 +-
+ README.zh-TW.md            | 2 +-
+ minimax_h3_mlx/__init__.py | 2 +-
+ pyproject.toml             | 2 +-
+ uv.lock                    | 2 +-
+ 7 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/README.ja.md b/README.ja.md
+index 76213a7..dcd9d2c 100644
+--- a/README.ja.md
++++ b/README.ja.md
+@@ -2,7 +2,7 @@
+ 
+ [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | 日本語
+ 
+-Apple Silicon の Mac で、ステレオ音声付きの動画をローカル生成します。 [v0.2.0 リリース](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.2.0)
++Apple Silicon の Mac で、ステレオ音声付きの動画をローカル生成します。 [v0.3.0 リリース](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.3.0)
+ 
+ <p align="center">
+   <a href="https://cdn.jsdelivr.net/gh/akari-sora/minimax-h3-mac@v0.1.0/examples/m6-24gb-fox-fast/fox-864x480-fast.mp4"><img src="docs/img/m6-fox-fast-teaser.webp" width="100%" alt="秋の森にいる銀白色のキツネ。24 GB の Apple M6 で高速パスを使って生成"></a>
+diff --git a/README.md b/README.md
+index 915214b..61e8240 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+ 
+-Generate video with stereo sound locally on Apple Silicon. [v0.2.0 release](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.2.0)
++Generate video with stereo sound locally on Apple Silicon. [v0.3.0 release](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.3.0)
+ 
+ <p align="center">
+   <a href="https://cdn.jsdelivr.net/gh/akari-sora/minimax-h3-mac@v0.1.0/examples/m6-24gb-fox-fast/fox-864x480-fast.mp4"><img src="docs/img/m6-fox-fast-teaser.webp" width="100%" alt="A silver-white fox in an autumn forest, made with the fast path on a 24 GB Apple M6"></a>
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index f82e06d..3a1539d 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -2,7 +2,7 @@
+ 
+ [English](README.md) | [繁體中文](README.zh-TW.md) | 简体中文 | [日本語](README.ja.md)
+ 
+-在 Apple Silicon Mac 本地生成视频和立体声。 [v0.2.0 发行说明](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.2.0)
++在 Apple Silicon Mac 本地生成视频和立体声。 [v0.3.0 发行说明](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.3.0)
+ 
+ <p align="center">
+   <a href="https://cdn.jsdelivr.net/gh/akari-sora/minimax-h3-mac@v0.1.0/examples/m6-24gb-fox-fast/fox-864x480-fast.mp4"><img src="docs/img/m6-fox-fast-teaser.webp" width="100%" alt="秋天森林里的银白色狐狸，24 GB Apple M6 以快速路径生成"></a>
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index d1bda46..d612dac 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -2,7 +2,7 @@
+ 
+ [English](README.md) | 繁體中文 | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+ 
+-在 Apple Silicon Mac 本機生成影片和立體聲。 [v0.2.0 發行說明](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.2.0)
++在 Apple Silicon Mac 本機生成影片和立體聲。 [v0.3.0 發行說明](https://github.com/akari-sora/minimax-h3-mac/releases/tag/v0.3.0)
+ 
+ <p align="center">
+   <a href="https://cdn.jsdelivr.net/gh/akari-sora/minimax-h3-mac@v0.1.0/examples/m6-24gb-fox-fast/fox-864x480-fast.mp4"><img src="docs/img/m6-fox-fast-teaser.webp" width="100%" alt="秋天森林裡的銀白色狐狸，24 GB Apple M6 以快速路徑生成"></a>
+diff --git a/minimax_h3_mlx/__init__.py b/minimax_h3_mlx/__init__.py
+index 10090c7..6121db4 100644
+--- a/minimax_h3_mlx/__init__.py
++++ b/minimax_h3_mlx/__init__.py
+@@ -2,6 +2,6 @@
+ 
+ from __future__ import annotations
+ 
+-__version__ = "0.2.0"
++__version__ = "0.3.0"
+ 
+ __all__ = ["__version__"]
+diff --git a/pyproject.toml b/pyproject.toml
+index fe5f110..403d2a1 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "minimax-h3-mlx"
+-version = "0.2.0"
++version = "0.3.0"
+ description = "MiniMax-H3 video with sound on Apple Silicon Macs with MLX: full precision on 24 GB, and a two-step fast path (fork of Argus-AiTeam/minimax-h3-mac)."
+ readme = "README.md"
+ requires-python = ">=3.11"
+diff --git a/uv.lock b/uv.lock
+index 13f91cb..34f2fa6 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -530,7 +530,7 @@ wheels = [
+ 
+ [[package]]
+ name = "minimax-h3-mlx"
+-version = "0.2.0"
++version = "0.3.0"
+ source = { editable = "." }
+ dependencies = [
+     { name = "huggingface-hub" },

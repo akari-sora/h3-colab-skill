@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 22:57:18 +0800
-Subject: [PATCH 083/102] examples: the stock clip of the same-session control,
+Subject: [PATCH 083/114] examples: the stock clip of the same-session control,
  and a same-seed side-by-side
 
 fox-864x480-stock.mp4 is the stock 4-step output (seed 43) from the 2026-12-21 control, md5 bbe70b79, every repeat

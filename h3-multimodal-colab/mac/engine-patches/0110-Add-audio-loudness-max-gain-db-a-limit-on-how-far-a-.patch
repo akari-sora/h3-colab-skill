@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0800
+Subject: [PATCH 110/114] Add --audio-loudness-max-gain-db: a limit on how far
+ a quiet clip is raised
+
+--audio-loudness-lufs raises a quiet track as far as the true-peak ceiling
+allows, and its noise floor rises by the same gain. The new flag limits that
+gain. The clip then stays below the loudness target, and the log line says
+so. There is no limit by default, so existing commands give the same output.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/optimizations.md             |  8 ++++
+ docs/optimizations.zh-CN.md       |  6 +++
+ docs/optimizations.zh-TW.md       |  6 +++
+ minimax_h3_mlx/generate_cli.py    | 21 ++++++++
+ minimax_h3_mlx/loudness.py        | 22 +++++++--
+ minimax_h3_mlx/pipeline.py        |  8 +++-
+ tests/test_audio_loudness.py      | 79 ++++++++++++++++++++++++++++++-
+ tests/test_generate_cli.py        | 16 +++++++
+ tests/test_generate_cli_preset.py |  4 +-
+ 9 files changed, 162 insertions(+), 8 deletions(-)
+
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index 31fcd55..7b8738a 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -123,6 +123,14 @@ cache key depends on the preset, not on the prompt, so every later run with the
+ timings above.
+ `--forward-profile-json FILE` writes the stage profile used for the charts.
+ 
++`--audio-loudness-lufs -16` applies one gain to the whole sound track, held so the true peak stays at or below
++-1 dBTP. A quiet track needs a large gain, and its noise floor rises by the same amount.
++`--audio-loudness-max-gain-db 20` limits that gain; the clip then stays below the target, and the log line says
++that the limit applied. Without the flag there is no limit. Three quiet clips made without this LoRA (-44 to -55 LUFS
++as decoded) would have been raised by 28 to 34 dB, with their noise floor above 5 kHz at -37 to -45 dBFS. With a
++limit of 20 dB the floor is -46 to -58 dBFS and the clips end at -24 to -35 LUFS (computed from the finished tracks;
++floor = 10th percentile of the 50 ms levels).
++
+ **Faster preset.** Adding `--dit-cache-mb 6144` and replacing `--video-vae-w8a8 all` with `--video-vae-w8a8 fused` gives
+ about 104 s on the fox prompt (104.14 s profiled, about 4.25x; 104.84 s and 106.49 s unprofiled, about 4.06x), with
+ peak memory about 10 GB instead of 6.1 GB. This is n = 1 and not part of the n = 3 claim.
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index 0578b84..058b270 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -115,6 +115,12 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 所以同一预设之后的每次运行都会命中缓存，就像上面的耗时。
+ `--forward-profile-json FILE` 会写出图表所用的阶段剖析数据。
+ 
++`--audio-loudness-lufs -16` 对整条音轨施加一个固定增益，并保证真峰值不超过 -1 dBTP。很小声的音轨需要很大的增益，
++底噪也会跟着提高同样的幅度。`--audio-loudness-max-gain-db 20` 限制这个增益；视频声音会停在目标以下，日志那一行会写明
++受到上限限制。不加这个参数就没有上限。三个未使用这个 LoRA 的小声视频（解码后 -44 到 -55 LUFS）原本会提高 28 到 34 dB，
++5 kHz 以上的底噪变成 -37 到 -45 dBFS；上限设为 20 dB 时，底噪是 -46 到 -58 dBFS，视频响度停在 -24 到 -35 LUFS
++（由完成的音轨计算；底噪取每 50 毫秒音量的第 10 百分位）。
++
+ **更快的预设。** 再加上 `--dit-cache-mb 6144`，并把 `--video-vae-w8a8 all` 换成 `--video-vae-w8a8 fused`，狐狸提示词约
+ 104 秒（开剖析 104.14 s，约 4.25x；不开剖析 104.84 s 和 106.49 s，约 4.06x），峰值内存约 10 GB，而不是 6.1 GB。
+ 这是 n = 1，不属于 n = 3 的结论。
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index 7b8d549..b9891b8 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -116,6 +116,12 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ 所以同一預設組合之後的每次執行都是快取已暖的狀態，就像上面的耗時。
+ `--forward-profile-json FILE` 會寫出圖表所用的階段剖析資料。
+ 
++`--audio-loudness-lufs -16` 對整條音軌套用一個固定增益，並壓在真實峰值不超過 -1 dBTP 的範圍內。很小聲的音軌需要很大的增益，
++底噪也會跟著提高同樣的幅度。`--audio-loudness-max-gain-db 20` 限制這個增益；影片聲音會停在目標以下，記錄那一行會寫明
++受到上限限制。不加這個參數就沒有上限。三支未使用這個 LoRA 的小聲影片（解碼後 -44 到 -55 LUFS）原本會提高 28 到 34 dB，
++5 kHz 以上的底噪變成 -37 到 -45 dBFS；上限設 20 dB 時，底噪是 -46 到 -58 dBFS，影片響度停在 -24 到 -35 LUFS
++（由完成的音軌計算；底噪取每 50 毫秒音量的第 10 百分位）。
++
+ **更快的預設組合。** 再加上 `--dit-cache-mb 6144`，並把 `--video-vae-w8a8 all` 換成 `--video-vae-w8a8 fused`，狐狸提示詞約
+ 104 秒（開剖析 104.14 s，約 4.25x；不開剖析 104.84 s 與 106.49 s，約 4.06x），峰值記憶體約 10 GB，而非 6.1 GB。
+ 這是 n = 1，不屬於 n = 3 的加速倍數。
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 227e3cd..929807f 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -471,6 +471,21 @@ def build_parser() -> argparse.ArgumentParser:
+         default=-1.0,
+         help="with --audio-loudness-lufs: lower the gain so the 4x-oversampled true peak stays at or below this (dBTP)",
+     )
++    parser.add_argument(
++        "--audio-loudness-max-gain-db",
++        type=float,
++        default=None,
++        help="with --audio-loudness-lufs: raise a quiet clip by at most this many dB, e.g. 20, because its noise floor "
++        "rises by the same gain; the clip then stays below the loudness target (default: no limit)",
++    )
++    # --audio-l to --audio-loudness- were abbreviations of --audio-loudness-lufs until --audio-loudness-max-gain-db.
++    parser.add_argument(
++        *("--audio-loudness-"[:end] for end in range(len("--audio-l"), len("--audio-loudness-") + 1)),
++        dest="audio_loudness_lufs",
++        type=float,
++        default=argparse.SUPPRESS,
++        help=argparse.SUPPRESS,
++    )
+     parser.add_argument(
+         "--video-vae-fast-qk-norm",
+         action="store_true",
+@@ -1169,6 +1184,11 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Ma
+                 _validate_canvas_dimension(name, int(value))
+             except argparse.ArgumentTypeError as exc:
+                 parser.error(str(exc))
++    if args.audio_loudness_max_gain_db is not None:
++        if args.audio_loudness_lufs is None:
++            parser.error("--audio-loudness-max-gain-db needs --audio-loudness-lufs")
++        if not 0.0 <= args.audio_loudness_max_gain_db < math.inf:
++            parser.error("--audio-loudness-max-gain-db must be zero or a positive number")
+     if args.memory_limit_gb <= 0:
+         parser.error("--memory-limit-gb must be positive")
+     for name in ("sigma_shift_video", "sigma_shift_audio"):
+@@ -1448,6 +1468,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             video_vae_decoder=args.video_vae_decoder,
+             audio_loudness_lufs=args.audio_loudness_lufs,
+             audio_true_peak_db=args.audio_true_peak_db,
++            audio_loudness_max_gain_db=args.audio_loudness_max_gain_db,
+             vision_encoder_dir=args.vision_encoder,
+         )
+         motion_context = None
+diff --git a/minimax_h3_mlx/loudness.py b/minimax_h3_mlx/loudness.py
+index bda692d..b7243de 100644
+--- a/minimax_h3_mlx/loudness.py
++++ b/minimax_h3_mlx/loudness.py
+@@ -117,6 +117,8 @@ class LoudnessGain:
+     target_lufs: float
+     ceiling_db: float
+     peak_limited: bool
++    max_gain_db: float | None = None
++    gain_limited: bool = False
+ 
+     @property
+     def gain(self) -> float:
+@@ -126,6 +128,8 @@ class LoudnessGain:
+         after_lufs = self.measured_lufs + self.gain_db
+         after_peak = self.true_peak_db + self.gain_db
+         note = f", capped by the {self.ceiling_db:+.1f} dBTP ceiling" if self.peak_limited else ""
++        if self.gain_limited:
++            note = f", limited to the {self.max_gain_db:+.1f} dB maximum gain"
+         return (
+             f"audio loudness {self.measured_lufs:.2f} LUFS, true peak {self.true_peak_db:+.2f} dBTP -> "
+             f"gain {self.gain_db:+.2f} dB{note} -> {after_lufs:.2f} LUFS, {after_peak:+.2f} dBTP "
+@@ -133,14 +137,24 @@ class LoudnessGain:
+         )
+ 
+ 
+-def loudness_gain(audio: np.ndarray, sample_rate: int, target_lufs: float, ceiling_db: float = -1.0) -> LoudnessGain:
+-    """One static gain that brings ``audio`` to ``target_lufs`` with its true peak at most ``ceiling_db``."""
++def loudness_gain(
++    audio: np.ndarray, sample_rate: int, target_lufs: float, ceiling_db: float = -1.0, max_gain_db: float | None = None
++) -> LoudnessGain:
++    """One static gain that brings ``audio`` to ``target_lufs`` with its true peak at most ``ceiling_db``.
++
++    ``max_gain_db`` limits how far a quiet clip is raised, because its noise floor rises by the same gain.
++    """
+     measured = integrated_loudness(audio, sample_rate)
+     peak = true_peak_db(audio)
+     if not math.isfinite(measured) or not math.isfinite(peak):
+-        return LoudnessGain(0.0, measured, peak, target_lufs, ceiling_db, False)
++        return LoudnessGain(0.0, measured, peak, target_lufs, ceiling_db, False, max_gain_db)
+     gain_db = target_lufs - measured
+     limited = peak + gain_db > ceiling_db
+     if limited:
+         gain_db = ceiling_db - peak
+-    return LoudnessGain(gain_db, measured, peak, target_lufs, ceiling_db, limited)
++    gain_limited = max_gain_db is not None and gain_db > max_gain_db
++    if gain_limited:
++        gain_db = max_gain_db
++    return LoudnessGain(
++        gain_db, measured, peak, target_lufs, ceiling_db, limited and not gain_limited, max_gain_db, gain_limited
++    )
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 32207a0..3b10daa 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -238,6 +238,7 @@ class MiniMaxH3Pipeline:
+         self._dump_video_latent: Path | None = None
+         self._audio_loudness_lufs: float | None = None
+         self._audio_true_peak_db = -1.0
++        self._audio_loudness_max_gain_db: float | None = None
+         self._prewarm_pending = False
+         self._prewarm_thread = None
+ 
+@@ -272,6 +273,7 @@ class MiniMaxH3Pipeline:
+         video_vae_decoder: str | Path | None = None,
+         audio_loudness_lufs: float | None = None,
+         audio_true_peak_db: float = -1.0,
++        audio_loudness_max_gain_db: float | None = None,
+         vision_encoder_dir: str | Path | None = None,
+         verbose: bool = True,
+         video_vae_tight_tiles: bool = False,
+@@ -353,6 +355,7 @@ class MiniMaxH3Pipeline:
+             pipeline._video_vae_decoder_path = Path(video_vae_decoder) if video_vae_decoder else None
+             pipeline._audio_loudness_lufs = audio_loudness_lufs
+             pipeline._audio_true_peak_db = float(audio_true_peak_db)
++            pipeline._audio_loudness_max_gain_db = audio_loudness_max_gain_db
+             pipeline._low_memory = True
+             pipeline._checkpoint_root = root
+             pipeline._dit_path = dit_path
+@@ -430,6 +433,7 @@ class MiniMaxH3Pipeline:
+         pipeline._video_vae_decoder_path = decoder_path
+         pipeline._audio_loudness_lufs = audio_loudness_lufs
+         pipeline._audio_true_peak_db = float(audio_true_peak_db)
++        pipeline._audio_loudness_max_gain_db = audio_loudness_max_gain_db
+         pipeline._block_provider = block_provider
+         pipeline._stream_block_group_size = stream_block_group_size
+         pipeline.set_dense_dequant_profile(
+@@ -2052,6 +2056,8 @@ class MiniMaxH3Pipeline:
+         from .loudness import loudness_gain
+ 
+         raw = np.array(self.audio_vae.decode(latents.astype(mx.float32), clamp=False))[:, 0, :].astype(np.float32)
+-        gain = loudness_gain(raw, cfg.sampling_rate, self._audio_loudness_lufs, self._audio_true_peak_db)
++        gain = loudness_gain(
++            raw, cfg.sampling_rate, self._audio_loudness_lufs, self._audio_true_peak_db, self._audio_loudness_max_gain_db
++        )
+         print(f"  {gain.describe()}", flush=True)
+         return np.clip(raw * np.float32(gain.gain), -1.0, 1.0).astype(np.float32)
+diff --git a/tests/test_audio_loudness.py b/tests/test_audio_loudness.py
+index 686c2d0..61ebfdf 100644
+--- a/tests/test_audio_loudness.py
++++ b/tests/test_audio_loudness.py
+@@ -1,20 +1,25 @@
+-"""``--audio-loudness-lufs``: BS.1770 loudness, the true-peak ceiling, and an untouched default path."""
++"""``--audio-loudness-lufs``: BS.1770 loudness, the true-peak ceiling, the gain limit, and an untouched default path."""
+ from __future__ import annotations
+ 
+ import math
++import os
++import subprocess
+ import sys
+ from pathlib import Path
+ from types import SimpleNamespace
+ 
+ import mlx.core as mx
+ import numpy as np
++import pytest
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
++sys.path.insert(0, str(ROOT / "tests"))
+ 
+ from minimax_h3_mlx.audio_vae import AudioVAE, AudioVAEConfig
+ from minimax_h3_mlx.loudness import integrated_loudness, loudness_gain, true_peak_db
+ from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++from test_low_memory_init import write_metadata
+ 
+ RATE = 32000
+ 
+@@ -56,6 +61,31 @@ def test_true_peak_ceiling_holds() -> None:
+     assert loudness_gain(np.zeros((2, RATE), np.float32), RATE, -16.0).gain_db == 0.0
+ 
+ 
++def test_a_limit_stops_the_gain_and_the_log_line_says_so() -> None:
++    quiet = sine(0.003)  # about -50.4 LUFS: -16 LUFS takes +34.4 dB
++    free = loudness_gain(quiet, RATE, -16.0)
++    assert 34.0 < free.gain_db < 35.0 and not free.gain_limited and "maximum gain" not in free.describe()
++    limited = loudness_gain(quiet, RATE, -16.0, max_gain_db=20.0)
++    assert limited.gain_db == 20.0 and limited.gain_limited and not limited.peak_limited
++    assert "gain +20.00 dB, limited to the +20.0 dB maximum gain -> -30.44 LUFS" in limited.describe(), limited.describe()
++
++    # a limit that the gain does not reach changes nothing, for a clip that is raised and for one that is lowered
++    for amplitude in (0.05, 0.9):
++        audio = sine(amplitude)
++        assert loudness_gain(audio, RATE, -16.0, max_gain_db=20.0).gain_db == loudness_gain(audio, RATE, -16.0).gain_db
++    lowered = loudness_gain(sine(0.9), RATE, -16.0, max_gain_db=0.0)  # a limit on raising never stops lowering
++    assert lowered.gain_db == loudness_gain(sine(0.9), RATE, -16.0).gain_db < -14.0 and not lowered.gain_limited
++
++    # the lower of the two limits decides, and the log line names that one
++    spike = sine(0.003)
++    spike[:, RATE] = 0.2  # the ceiling allows about +13 dB
++    ceiling = loudness_gain(spike, RATE, -16.0, max_gain_db=20.0)
++    assert ceiling.peak_limited and not ceiling.gain_limited and "dBTP ceiling" in ceiling.describe()
++    limit = loudness_gain(spike, RATE, -16.0, max_gain_db=6.0)
++    assert limit.gain_db == 6.0 and limit.gain_limited and not limit.peak_limited
++    assert "maximum gain" in limit.describe() and "dBTP ceiling" not in limit.describe()
++
++
+ def tiny_audio_vae() -> AudioVAE:
+     cfg = AudioVAEConfig(
+         encoder_dim=8, encoder_rates=(4, 4), latent_dim=64, latent_channels=8, num_attention_heads=2,
+@@ -92,13 +122,58 @@ def test_switch_off_is_bit_identical_and_on_scales_before_the_clamp() -> None:
+     assert not gain.peak_limited
+     assert abs(integrated_loudness(on, RATE) + 30.0) < 0.5
+ 
++    # --audio-loudness-max-gain-db reaches the decode: this clip needs a gain above the limit
++    needed = loudness_gain(raw, RATE, -1.0, 60.0).gain_db
++    pipe._audio_loudness_lufs, pipe._audio_true_peak_db = -1.0, 60.0
++    pipe._audio_loudness_max_gain_db = needed - 3.0
++    held = pipe._decode_audio(rows, num_latents)
++    assert np.allclose(held, np.clip(raw * np.float32(10 ** ((needed - 3.0) / 20)), -1.0, 1.0))
++
++
++# The real CLI and loader up to the first denoising step, in its own process: main() sets process-wide switches.
++_HAND_OVER = """
++import sys
++import mlx.core as mx
++mx.set_default_device(mx.cpu)
++from minimax_h3_mlx import generate_cli, load, pipeline, streaming, text_encoder
++
++def start(self, prompt, **kwargs):
++    print("GOT", self._low_memory, self._audio_loudness_lufs, self._audio_true_peak_db, self._audio_loudness_max_gain_db)
++    raise SystemExit(0)
++
++pipeline.MiniMaxH3Pipeline.__call__ = start
++# with --no-low-memory the loader reads the weights first; the hand-over does not need them
++text_encoder.MiniMaxH3TextEncoder = load.load_dit = load.load_audio_vae = lambda *args, **kwargs: None
++pipeline._load_decode_video_vae = lambda *args, **kwargs: None
++streaming.load_streaming_dit = lambda *args, **kwargs: (None, None)
++generate_cli.main(sys.argv[1:])
++"""
++
++
++@pytest.mark.parametrize("low_memory", [True, False])
++@pytest.mark.parametrize("flags, got", [
++    ([], "None -1.0 None"),
++    (["--audio-loudness-lufs", "-16"], "-16.0 -1.0 None"),
++    (["--audio-loudness-lufs", "-16", "--audio-true-peak-db", "-2", "--audio-loudness-max-gain-db", "20"], "-16.0 -2.0 20.0"),
++])
++def test_the_flags_reach_the_pipeline_by_both_ways_to_load(tmp_path, low_memory, flags, got) -> None:
++    """From the command line to the attributes that the decode above reads."""
++    text, dit = write_metadata(tmp_path)
++    argv = ["a prompt", "--checkpoint", str(tmp_path), "--transformer", str(dit), "--text-encoder", str(text),
++            "-o", str(tmp_path / "clip.mp4"), "--low-memory" if low_memory else "--no-low-memory", *flags]
++    done = subprocess.run([sys.executable, "-c", _HAND_OVER, *argv], env={**os.environ, "PYTHONPATH": str(ROOT)},
++                          capture_output=True, text=True, timeout=120)
++    assert done.returncode == 0, done.stderr
++    assert f"GOT {low_memory} {got}" in done.stdout.splitlines()
++
+ 
+ def main() -> None:
+     test_sine_reads_its_level()
+     test_gain_lands_on_target()
+     test_true_peak_ceiling_holds()
++    test_a_limit_stops_the_gain_and_the_log_line_says_so()
+     test_switch_off_is_bit_identical_and_on_scales_before_the_clamp()
+-    print("audio loudness: sine levels, target within 0.5 LU, true-peak ceiling, switch off bit-identical")
++    print("audio loudness: sine levels, target within 0.5 LU, true-peak ceiling, gain limit, switch off bit-identical")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_generate_cli.py b/tests/test_generate_cli.py
+index 616aed4..45d0f8c 100644
+--- a/tests/test_generate_cli.py
++++ b/tests/test_generate_cli.py
+@@ -6,7 +6,9 @@ resolution parsing, legacy width/height compatibility, and --steps semantics.
+ """
+ from __future__ import annotations
+ 
++import contextlib
+ import importlib.util
++import io
+ import sys
+ from pathlib import Path
+ 
+@@ -125,6 +127,20 @@ def test_profile_presets_parse_and_explicit_flags_win() -> None:
+         env={},
+     )
+     assert_case("audio loudness target can be requested", loud.audio_loudness_lufs == -16.0 and loud.audio_true_peak_db == -1.5)
++    assert_case("the loudness gain has no limit by default", loud.audio_loudness_max_gain_db is None)
++    limited = module.parse_args(
++        ["a safe prompt", "--checkpoint", "models/upstream", "--audio-loudness-lufs", "-16", "--audio-loudness-max-gain-db", "20"],
++        env={},
++    )
++    assert_case("the loudness gain can be limited", limited.audio_loudness_max_gain_db == 20.0)
++    for bad in (["--audio-loudness-max-gain-db", "20"],
++                *(["--audio-loudness-lufs", "-16", f"--audio-loudness-max-gain-db={v}"] for v in ("-1", "nan", "inf"))):
++        with contextlib.redirect_stderr(io.StringIO()) as err:
++            try:
++                module.parse_args(["a safe prompt", "--checkpoint", "models/upstream", *bad], env={})
++            except SystemExit:
++                pass
++        assert_case(f"{' '.join(bad)} is refused", "--audio-loudness-max-gain-db" in err.getvalue().splitlines()[-1])
+     assert_case("vision encoder defaults to the checkpoint's", bf16_vae.vision_encoder is None)
+     keyframes = module.parse_args(
+         ["a safe prompt", "--checkpoint", "models/upstream", "--low-memory", "--image", "a.png", "--anchor", "first",
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index ca52e37..d5922b7 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -51,7 +51,9 @@ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv
+             "video_vae_gemm_tile": None, "video_vae_gpu_post": False,
+             "video_vae_one_pass_kernels": False,
+             # the fused DiT kernels for a run without a LoRA (default off)
+-            "base_fused_kernels": "off"}
++            "base_fused_kernels": "off",
++            # the limit on the loudness gain (default: none)
++            "audio_loudness_max_gain_db": None}
+ 
+ 
+ @pytest.fixture(autouse=True)

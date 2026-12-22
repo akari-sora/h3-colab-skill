@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 22:57:18 +0800
-Subject: [PATCH 084/102] .github: a timing-report issue form (chip, memory,
+Subject: [PATCH 084/114] .github: a timing-report issue form (chip, memory,
  versions, command, times)
 
 So people on other chips and memory sizes can report fast-path times; the README links it.
