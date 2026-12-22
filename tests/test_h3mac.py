@@ -503,6 +503,21 @@ class Drive(unittest.TestCase):
         self.assertEqual(p["kind"], "drive")
         self.assertEqual(Path(p["drive"]).name, "line01.wav")
 
+    def test_a_picture_and_a_voice_line_of_the_same_batch_make_a_clip(self):
+        """image + tts -> a lip-synced clip of that character, all in one batch (the picture used to be "not found")."""
+        ids = ["char01", "line01", "sing01"]
+        job = self.job(drive_audio="@line01", inputs=["@char01"], prompt="@圖片1 sings @音訊1.")
+        self.assertTrue(h3mac.plan_job(job, "preview", base=self.dir, batch_ids=ids).get("deferred"))
+        (self.dir / "out").mkdir(exist_ok=True)
+        shutil.copy(self.dir / "rec.wav", self.dir / "out" / "line01.wav")
+        p = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=ids)      # the line is there, the picture is not yet
+        self.assertTrue(p.get("deferred"), p.get("skip"))
+        shutil.copy(self.dir / "face.png", self.dir / "out" / "char01.png")
+        p = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=ids)
+        self.assertEqual((p.get("skip"), p.get("deferred"), p.get("kind")), (None, None, "drive"))
+        self.assertEqual(len(p["ref_images"]), 1)
+        self.assertIn("skip", h3mac.plan_job(dict(job, inputs=["@nobody"]), "preview", base=self.dir, batch_ids=ids))
+
     def test_a_long_song_is_cut_to_15_seconds(self):
         p = h3mac.plan_job(self.job(drive_audio="song.wav"), "preview", base=self.dir)
         self.assertEqual(p["seconds"], 15.0)

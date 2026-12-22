@@ -753,7 +753,7 @@ def plan_drive(job, base, profile, rng=None, batch_ids=()):
         return None, f"drive_audio：{job['drive_audio']} 找不到"
     items = []
     for n, ref in enumerate(job.get("inputs") or []):
-        p, made = batch_file(ref, base)
+        p, made = batch_file(ref, base, batch_ids)
         if p is None:
             if made:
                 deferred = True
