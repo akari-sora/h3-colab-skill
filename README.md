@@ -48,6 +48,11 @@ AI 開始時會問你要用 Colab 還是本地。完整說明：**[localguide.md
 `sh scripts/h3mac.sh caps` 會列出這台裝好、能做的類型；setup 另外準備配音用的 4-bit 權重（約 25 GB）、Ref2VA W8A8 權重（約 18–19 GB）與 P-Image-OSS（約 15 GB）。
 請在 `h3-multimodal-colab/` 目錄執行上述指令，詳見 [Mac 版指南](localguide.md#mac-mlx)。
 
+**模型授權**：三條路（Colab 的第一次 `run`、兩種本地版的第一次 `setup`）都會先印 MiniMax H3 Community License 的重點，
+你同意了才下載模型（[義務摘要](#模型授權的義務)）。AI 代你操作時，會先把這幾點告訴你，你同意後它才加
+`--accept-license`；服務或 CI 用 `H3MAC_ACCEPT_LICENSE=1`。已經裝好的舊安裝不會被擋，只印一次重點。同意過的授權 sha256
+記在 `~/.config/minimax-h3-mlx/license-accepted.json`，之後不再問。
+
 **Ref2VA 畫面漂移（2026-12-21）**：目前公開的 Mac skill 在參考生成、延伸和鎖音時使用 Ref2V Turbo v0.1，主角可能往旁邊漂移。在一組 480×864 的對照中，使用相同參考圖、提示詞和 seed，v0.1 的橫向位移為 -182 px，LightX2V v1.0 768p 為 -0.2 px（各一支影片）。若只需指定首格，可改用 `frames`。要試用 v1.0，請依[引擎手動轉換步驟](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/audio-jobs.md#ref2va-the-v10-768p-adapter)直接執行引擎。
 
 ## 需要什麼
@@ -94,6 +99,7 @@ h3-multimodal-colab/          ← 裝進 AI 的 skill
   scripts/h3run.py            本機：檢查、開機、上傳、監看、下載、關機
   scripts/h3local.py          本地版：用 ComfyUI Desktop 生成（見 localguide.md）
   scripts/h3mac.sh, h3mac.py  Apple Silicon Mac 版：用 MLX 生成影片（見 localguide.md 的 Mac 一節）
+  scripts/h3license.py        下載模型前的第一步（Colab 的 run、本地版的 setup）：模型授權的重點、同意與紀錄
   mac/engine-patches/         Mac 版引擎（minimax-h3-mac）套用的補丁
   scripts/colab_login.py      兩段式登入（AI 給網址 → 你貼授權碼）
   remote/                     在 Colab 上跑：裝環境、下載模型、逐一生成
@@ -111,8 +117,22 @@ localguide.md                 本地版（ComfyUI Desktop）說明
 - 本 repo：MIT。
 - 影片與圖片工作流的接法與參數來自 [minimax-h3-colab](https://github.com/dseditor/minimax-h3-colab)（同作者），已經整理成可以直接送 ComfyUI 的檔案。
 - [google-colab-cli](https://pypi.org/project/google-colab-cli/)（Google，Apache-2.0）；登入流程照它的 `auth.py`。
-- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-Image-OSS（原名 P-H3-Image，PrunaAI；同上，它的文字編碼器以 [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 為基礎，那部分是 Apache-2.0）、Mac 快速路徑用的 pDMD 兩步 LoRA（[pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。權重一律從來源下載、不放在這個 repo；完整來源清單見 [NOTICE](NOTICE)。
+- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-Image-OSS（原名 P-H3-Image，PrunaAI；同上，它的文字編碼器以 [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 為基礎，那部分是 Apache-2.0）、Mac 快速路徑用的 pDMD 兩步 LoRA（[pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。權重一律從來源下載、不放在這個 repo；每個模型儲存庫的用途、Hugging Face 授權標籤與授權檔列在 [NOTICE](NOTICE)。
 - 前人經驗：[bockybocky/colab-gpu-runner](https://github.com/bockybocky/colab-gpu-runner)（MIT）的 Windows 補丁與排錯原則。
 - H3 官方提示詞指南不轉載，skill 會請 AI 直接讀官方固定版本。
+
+### 模型授權的義務
+
+摘要，以 [MiniMax H3 Community License 英文全文](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE)為準。這份授權只在它的 Applicable Territory（適用地區）內授予權利，
+也就是全世界扣掉歐盟、英國、南韓和美國；在這些地區使用不在授權範圍內。執行這些權重或分享產出的人，同意下面幾點：
+
+- **地區與產出（第 I.3、V.4 條）**：不得在適用地區以外使用、重製、修改、散布或展示 MiniMax H3 Works 或它們的產出。
+- **商業產品標示「MiniMax H3」（第 IV.2 條）；年營收超過 2,000 萬美元（第 IV.1 條）**：使用 MiniMax H3 或 MiniMax H3 Works（含衍生模型）的商業產品或服務，介面上要顯著標示「MiniMax H3」。商業產品和服務的年營收超過 2,000 萬美元（或等值的其他貨幣）時，必須另外事先取得 MiniMax 的書面授權（聯絡 api@minimax.io）。
+- **你讓誰使用（第 III.1、V.2 條）**：把 MiniMax H3 Works 或包含它們的產品、服務給別人用之前，要先用可執行、至少和第 V 條及 Exhibit A 一樣嚴格的條款約束每一位接收者或使用者，並告知這些限制適用。凡是收到 MiniMax H3 Works，或使用你的相關產品、服務的第三方，都必須給他們一份這份授權合約。
+- **讓別人用它生成的產品或服務（第 V.5 條）**：提供給任何第三方的產品、服務或 Hosted Service，只要能用 MiniMax H3 或任何衍生模型生成產出，在開放之前和整個營運期間，必須實施、維持、測試並定期檢討合理且相稱的技術與組織防護措施，用來防止和減輕違反第 V 條或 Exhibit A 的存取、使用和產出；不得明知而停用、實質削弱這些措施或容許繞過；必須維持一個合理可及的管道讓人舉報疑似違規。收到善意舉報或實際得知違規時，必須盡快調查，並在能控制的範圍內採取合理步驟制止或減輕。
+- **你交給別人的檔案（第 III.2、III.4 條）**：改過的檔案必須有顯著的聲明，說明你改過。散布給第三方時（透過 Hosted Services 的除外），必須附上「NOTICE」文字檔，內容是：「MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.」
+- **不得改進其他模型（第 V.3 條）**：不得用 MiniMax H3 Works 或它們的產出改進其他 AI 模型（MiniMax H3 和它的衍生模型除外）。
+- **AI 生成標示（可接受使用政策第 12 條）**：在任何公開場合分享的內容，必須清楚、顯著地標明是機器生成。
+- **不得冒充他人（可接受使用政策第 13 條）**：沒有本人同意、授權或合法權利，不得冒充他人。聲音參考、配音和鎖音對嘴很容易踩到這條：只用你有權使用的臉和聲音。
 
 DSLab 夢想空間實驗室 · 松音
