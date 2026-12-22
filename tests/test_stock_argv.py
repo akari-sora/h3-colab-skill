@@ -112,7 +112,8 @@ class StockArgv(unittest.TestCase):
     def test_the_switch_off_gives_the_command_lines_from_before(self):
         want = json.loads((HERE / "stock_argv_off.json").read_text(encoding="utf-8"))
         cli = h3mac.ENGINE / "minimax_h3_mlx" / "generate_cli.py"
-        parts = [h3mac.MODELS / h3mac.FAST_LORA, h3mac.MODELS / h3mac.FAST_W8A8 / "x", cli]
+        store = h3mac.MODELS / h3mac.FAST_W8A8
+        parts = [h3mac.MODELS / h3mac.FAST_LORA, *(store / f for f in h3mac.fast_w8a8_missing()), cli]
         made = [p for p in parts if not p.exists()]
         try:
             for p in made:  # the adapter, the W8A8 store and an engine that knows the loudness limit

@@ -136,7 +136,7 @@ sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] 
 ```
 
 - 全部裝在 `~/h3`（要換地方設 `H3MAC_HOME`）：`minimax-h3-mac/`（引擎＋`.venv`）、`models/`、`bin/ffmpeg`。
-- `setup` 第一步是模型授權（同上面 ComfyUI 版的說明，同一份紀錄）。全新安裝沒同意就什麼都不下載；已經有權重的舊安裝只印一次
+- `setup` 第一步是模型授權（同上面 ComfyUI 版的說明，同一份紀錄）。全新安裝沒同意就不下載引擎和模型（沒有 `uv` 時會先裝它）；已經有權重的舊安裝只印一次
   重點、記為 existing-install，照常繼續。服務或 CI 代已同意的使用者跑 setup 時設 `H3MAC_ACCEPT_LICENSE=1`。
 - `setup` 下載固定 commit 的上游引擎原始碼，套上 `h3-multimodal-colab/mac/engine-patches/` 的補丁，`uv sync --frozen`；
   模型用固定 revision 從 Hugging Face 下載（`HF_HUB_DISABLE_XET=1`，一般 HTTP 比 Xet 快），中斷了再跑一次會接著下載。
@@ -311,15 +311,20 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 
 #### 快速路徑要的兩份權重
 
-`setup` 第 ⑤ 步會準備：下載 pDMD LoRA（1.4 GB），再在這台把 FL2VA 的 DiT 轉成 W8A8 區塊（19 GB）。兩份都核對 sha256，不對就刪掉。
-硬碟剩不到 25 GB 時會跳過轉換，騰出空間後再跑一次 `setup`。只想單獨做這一步，用這兩個指令：
+`setup` 第 ⑤ 步會準備：下載 pDMD LoRA（1.4 GB），再在這台把 FL2VA 的 DiT 轉成 W8A8 區塊（19 GB）。
+- 這次下載的 LoRA 核對 sha256，不對就刪掉。本來就在的檔案只看有沒有缺，不重新核對。
+- 轉好的區塊和 M6、M5 Ultra 上做的 sha256 表比對。其他晶片（M1–M4）沒有試過，算出來可能差一點：檔案完整就照樣使用，並印出警告。
+- 硬碟剩不到 25 GB（參考生成的模型還沒下載時是 93 GB）會跳過轉換，騰出空間後再跑一次 `setup`。
+
+只想單獨做這一步，用這幾個指令（轉換中斷時，刪掉 `.part` 再做一次）：
 
 ```sh
 H="${H3MAC_HOME:-$HOME/h3}"
 "$H/minimax-h3-mac/.venv/bin/hf" download pdmd2026/pdmd_2NFE_lora lora_model_0.safetensors \
   --revision 3bc1bf125da77483a5d7819dae6b745b0404dadf --local-dir "$H/models/pdmd/2nfe"
 "$H/minimax-h3-mac/.venv/bin/python" "$H/minimax-h3-mac/scripts/convert_int8_w8a8.py" \
-  --transformer "$H/models/MiniMax-H3-MLX-Argus-Calibrated-INT8" --out "$H/models/H3-W8A8-hadamard"
+  --transformer "$H/models/MiniMax-H3-MLX-Argus-Calibrated-INT8" --out "$H/models/H3-W8A8-hadamard.part" &&
+  mv "$H/models/H3-W8A8-hadamard.part" "$H/models/H3-W8A8-hadamard"
 ```
 
 - 缺任一個、或設定 `H3MAC_FAST_PATH=0`，preview 就照舊跑 4 步。

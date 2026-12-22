@@ -1105,6 +1105,11 @@ class FastPath(unittest.TestCase):
         try:
             self.assertFalse(h3mac.int8_ready())
             (h3mac.MODELS / h3mac.FAST_W8A8).mkdir()
+            files = h3mac.fast_w8a8_missing()
+            for f in files:
+                self.assertFalse(h3mac.int8_ready(), f"without {f}")
+                (h3mac.MODELS / h3mac.FAST_W8A8 / f).write_text("x")
+            self.assertEqual(len(files), 51)
             self.assertTrue(h3mac.int8_ready())
             self.assertFalse(h3mac.fast_path_ready())  # the 2-NFE path also needs its LoRA
             os.environ["H3MAC_FAST_PATH"] = "0"
@@ -1531,7 +1536,7 @@ class FastWeightsSetup(unittest.TestCase):
             MODELS=self.t, FAST_W8A8_MANIFEST=manifest, FAST_LORA_SHA256=hashlib.sha256(b"lora").hexdigest(),
             say=self.said.append, licence=lambda **k: self.ran.append("licence"), sh=self.sh).items()]
         self.p.append(mock.patch.object(h3mac.shutil, "disk_usage", lambda p: mock.Mock(free=self.free)))
-        self.free, self.fail = 100e9, set()
+        self.free, self.fail, self.damage = 100e9, set(), False
         for p in self.p:
             p.start()
             self.addCleanup(p.stop)
@@ -1556,7 +1561,10 @@ class FastWeightsSetup(unittest.TestCase):
             (out / f"block_{i:03d}.safetensors").write_bytes(self.block)
             if what in self.fail:
                 raise subprocess.CalledProcessError(1, cmd)
-        (out / "w8a8_manifest.json").write_text("{}")
+        wrote = {str(i): {"file": f"block_{i:03d}.safetensors", "sha256": hashlib.sha256(self.block).hexdigest()} for i in range(3)}
+        (out / "w8a8_manifest.json").write_text(json.dumps({"blocks": wrote}))
+        if self.damage:
+            (out / "block_001.safetensors").write_bytes(b"damaged after it was written")
 
     def test_makes_both_and_then_does_nothing(self):
         h3mac.build_fast_weights()
@@ -1568,14 +1576,20 @@ class FastWeightsSetup(unittest.TestCase):
         self.assertEqual(self.ran, [])
         self.assertEqual(sorted(p.name for p in self.t.iterdir()), sorted(["fl2va.sha256", h3mac.FAST_W8A8, "pdmd"]))
 
-    def test_a_failed_conversion_or_a_wrong_block_leaves_no_store(self):
+    def test_a_failed_conversion_or_a_damaged_block_leaves_no_store(self):
         self.fail = {"convert"}
         h3mac.build_fast_weights()
-        self.fail, self.block = set(), b"other"
+        self.fail, self.damage = set(), True
         h3mac.build_fast_weights()
         self.assertFalse(self.store.exists() or self.store.with_name(self.store.name + ".part").exists())
         self.assertFalse(h3mac.int8_ready())
-        self.assertIn("block_000.safetensors", " ".join(self.said))
+        self.assertIn("block_001.safetensors", " ".join(self.said))
+
+    def test_a_chip_that_rounds_differently_keeps_its_store_with_a_warning(self):
+        self.block = b"other"  # every block differs from the list, and is as the converter wrote it
+        h3mac.build_fast_weights()
+        self.assertTrue(h3mac.int8_ready())
+        self.assertIn("3 個區塊檔和 fl2va.sha256 的 sha256 不同", " ".join(self.said))
 
     def test_a_half_store_is_made_again(self):
         self.store.mkdir()
@@ -1595,10 +1609,19 @@ class FastWeightsSetup(unittest.TestCase):
         self.assertEqual(self.ran, ["licence", "download", "download"])
 
     def test_too_little_disk_skips_the_conversion(self):
-        self.free = 20e9
+        self.free = 60e9  # enough for the store, not for the reference model that setup downloads next
         h3mac.build_fast_weights()
         self.assertEqual(self.ran, ["licence", "download"])
-        self.assertIn("20 GB", " ".join(self.said))
+        self.assertIn("60 GB", " ".join(self.said))
+        (self.t / "ref").mkdir()
+        (self.t / "ref" / "model.safetensors.index.json").write_text("{}")
+        with mock.patch.object(h3mac, "REF_TRANSFORMER", self.t / "ref"):
+            self.free = 20e9
+            h3mac.build_fast_weights()
+            self.assertFalse(h3mac.int8_ready())
+            self.free = 60e9
+            h3mac.build_fast_weights()
+            self.assertTrue(h3mac.int8_ready())
 
     def test_the_shipped_list_names_the_50_blocks(self):
         for p in self.p:

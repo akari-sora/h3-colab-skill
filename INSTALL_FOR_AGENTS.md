@@ -57,19 +57,19 @@ and running (https://comfy.org/download), an NVIDIA GPU with 16 GB+ VRAM and abo
 there is no colab-cli, no login and no compute units: still run Step 2 (it copies the skill), skip Step 3, and
 follow `localguide.md` (`scripts/h3local.py check` -> `setup` -> `run`). No answer -> Colab.
 
-On an **Apple Silicon Mac** (`uname -sm` prints `Darwin arm64`, 24 GB+ unified memory, ~210 GB free disk, ~270 GB with every job type), local mode
+On an **Apple Silicon Mac** (`uname -sm` prints `Darwin arm64`, 24 GB+ unified memory, ~230 GB free disk, ~290 GB with every job type), local mode
 is the MLX backend instead of ComfyUI, and it makes **reference video (pictures, videos and audio), extensions, text-to-video,
 first/last-frame video, TTS voice lines, audio lock (a clip driven by a recording) and pictures (P-Image-OSS)**;
 `h3mac.sh caps` lists what an install can make. Copy the
 `h3-multimodal-colab` folder into the skills folder (Step 2 does that), skip Step 3, then run
 `sh <skill>/scripts/h3mac.sh setup` (it installs uv, Python 3.12, the engine and ffmpeg under `~/h3` and downloads
-about 185 GB; the 4-bit voice-line DiT, the Ref2VA W8A8 store and P-Image-OSS add about 60 GB, see
-`localguide.md`). Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
+about 187 GB, and converts a 19 GB W8A8 store for the fast path; the 4-bit voice-line DiT, the Ref2VA W8A8 store and
+P-Image-OSS add about 60 GB, see `localguide.md`). Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
 See the "Apple Silicon Mac" part of `localguide.md`.
 
 **How the licence step runs.** The first `setup` (local modes) or `h3run.py run` (Colab) prints the same terms and
 the licence link. On a fresh install without a terminal it stops with exit code 65, starts no GPU and downloads
-nothing; after the user says yes, run it again with `--accept-license`. A service or CI job that runs it for a user
+no model and no engine (`h3mac.sh` installs `uv` first if it is missing); after the user says yes, run it again with `--accept-license`. A service or CI job that runs it for a user
 who already agreed sets `H3MAC_ACCEPT_LICENSE=1` (or `MINIMAX_H3_ACCEPT_LICENSE=1`). A local install that already has
 weights is not stopped: setup prints the terms once and records "existing-install". The record (the sha256 of the
 accepted text, how and when) is `~/.config/minimax-h3-mlx/license-accepted.json`, shared with the engine; later runs

@@ -8,7 +8,7 @@ without Xcode's command line tools has no working python3 or git).
 
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
   sh h3mac.sh setup [--accept-license]      accept the model licence, then install / download what is missing
-                                            (idempotent, ~185 GB once)
+                                            (idempotent; ~200 GB of downloads once, ~280 GB on disk)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
   sh h3mac.sh caps                          what this install generates (JSON, file checks only)
 
@@ -124,6 +124,7 @@ FAST_LORA_SHA256 = "3179e630c3fbd96b9ad7aec3a54fe23fa0ddc63e4afb64607f10cdb3d05c
 FAST_W8A8 = "H3-W8A8-hadamard"
 FAST_W8A8_MANIFEST = MAC / "fl2va-w8a8.sha256"  # the 50 block files
 FAST_W8A8_GB = 20  # 19.3 GB, written beside the store and renamed when every file is right
+REF_DOWNLOAD_GB = 68  # the Ref2VA DiT and its LoRA, which setup downloads right after that
 FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
 FAST_FRAMES = 124
 FAST_EST_S = 100.0  # the whole job; the engine alone 91 s (480x864, M6 24 GB, 2026-12-22), 89 s (864x480)
@@ -135,7 +136,7 @@ FAST_W8A8_TILE = "128/64/4/2"
 # M6 fox fast + tile 92.15 -> 90.22 s median (n=3 interleaved; the profile shows fc2 about -1.5 s per clip, within the
 # run-to-run spread, so no new multiple is claimed), mp4 259629a7 / wav 4255ecff unchanged; M5 Ultra neutral.
 FAST_FC2_SPLIT_K = "2"
-# five engine switches that change only how the same numbers are computed (same output bits on both Macs): the 448x256
+# five engine switches that change only how the same numbers are computed (same output bits on the M6 and the M5 Ultra): the 448x256
 # draft forward's attention in one SDPA call (one head per call stays from 8,000 rows, where it is faster on the M6), no
 # extra sync after each video VAE decoder block, and three W8A8 fusions (the block's gated residual in the out / fc2 GEMM
 # epilogue, the LoRA SwiGLU and the AdaLN affine inside the next projection's rotate-and-quantize). Fast path, fox clip,
@@ -153,8 +154,9 @@ def fast_parts_on():
 
 
 def int8_ready():
-    """The W8A8 store of the FL2VA DiT is there and H3MAC_FAST_PATH is not 0."""
-    return fast_parts_on() and (MODELS / FAST_W8A8).is_dir()
+    """The W8A8 store of the FL2VA DiT is complete (the engine would stop, or mix two paths, on one with missing
+    blocks) and H3MAC_FAST_PATH is not 0."""
+    return fast_parts_on() and not fast_w8a8_missing()
 
 
 def fast_path_ready():
@@ -1849,8 +1851,8 @@ def existing_install():
 
 def licence(accept=False, ask=False):
     """The model licence step (h3license.ensure): setup's first step, and the first step of the weight builders that
-    a pin flow runs on their own (build_fast_weights, build_tts_q4, h3mac_audio.build_ref_w8a8). One record per user, shared with the
-    engine's own check."""
+    can also run on their own (build_fast_weights, build_tts_q4, h3mac_audio.build_ref_w8a8). One record per user,
+    shared with the engine's own check."""
     return h3license.ensure(license_path=LICENSE_TEXT, accept=accept, existing=existing_install(), ask=ask, say=say,
                             by="h3-colab-skill h3mac.py")
 
@@ -1861,11 +1863,23 @@ def fast_w8a8_missing(root=None):
     return [f for f in ("w8a8_manifest.json", *read_manifest(FAST_W8A8_MANIFEST)) if not (root / f).is_file()]
 
 
+def converted_hashes(root, names):
+    """{file: sha256} of the store in root as its converter recorded it; a file it does not list never matches."""
+    try:
+        blocks = json.loads((root / "w8a8_manifest.json").read_text(encoding="utf-8"))["blocks"].values()
+        wrote = {b["file"]: b["sha256"] for b in blocks}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        wrote = {}
+    return {name: wrote.get(name) for name in names}
+
+
 def build_fast_weights(env=None):
     """The two weights of the fast path; pictures (P-Image-OSS LoRA route) and 480P clips use the W8A8 store too.
     Neither stops setup: without them clips run as before and pictures are skipped, and setup can be run again.
-    The store is converted into a .part folder and gets its name only when every file has its hash, so a stopped
-    conversion is never taken for a store."""
+    The store is converted into a .part folder and gets its name only when it is whole, so a stopped conversion is
+    never taken for a store. Its blocks have the hashes of the list on an M6 and an M5 Ultra; another chip may round a
+    few values differently, so a store that differs from the list but is as the converter wrote it is kept, with a
+    warning."""
     lora, store, missing = MODELS / FAST_LORA, MODELS / FAST_W8A8, fast_w8a8_missing()
     if missing or not lora.is_file():
         licence()
@@ -1890,8 +1904,10 @@ def build_fast_weights(env=None):
     part = store.with_name(store.name + ".part")
     shutil.rmtree(part, ignore_errors=True)
     free = shutil.disk_usage(MODELS).free / 1e9
-    if free < FAST_W8A8_GB + 5:
-        say(f"   ⚠️ 硬碟剩 {free:.0f} GB，轉換要 {FAST_W8A8_GB + 5} GB：這次跳過，騰出空間後再跑一次 setup")
+    ahead = 0 if (REF_TRANSFORMER / "model.safetensors.index.json").is_file() else REF_DOWNLOAD_GB  # setup's next step
+    if free < FAST_W8A8_GB + 5 + ahead:
+        say(f"   ⚠️ 硬碟剩 {free:.0f} GB，轉換要 {FAST_W8A8_GB + 5} GB"
+            + (f"、後面的參考生成還要下載 {ahead} GB" if ahead else "") + "：這次跳過，騰出空間後再跑一次 setup")
         return
     try:
         sh([PY, ENGINE / "scripts" / "convert_int8_w8a8.py", "--transformer", MODELS / ASSETS[1][0], "--out", part])
@@ -1901,14 +1917,16 @@ def build_fast_weights(env=None):
         return
     manifest = read_manifest(FAST_W8A8_MANIFEST)
     bad = tree_mismatches(part, manifest)
-    if bad:
+    if bad and (fast_w8a8_missing(part) or tree_mismatches(part, converted_hashes(part, manifest))):
         shutil.rmtree(part, ignore_errors=True)
-        say(f"   ⚠️ W8A8 檔案和 {FAST_W8A8_MANIFEST.name} 對不上（{', '.join(bad[:3])}），已刪掉：片段照舊跑，生圖會跳過")
+        say(f"   ⚠️ 轉出來的 W8A8 檔案不完整或壞了（{', '.join(bad[:3])}），已刪掉：片段照舊跑，生圖會跳過；再跑一次 setup 會重做")
         return
     if store.exists():
         shutil.rmtree(store)
     part.rename(store)
-    say(f"   {len(manifest)} 個區塊檔 sha256 相符")
+    say(f"   {len(manifest)} 個區塊檔 sha256 相符" if not bad else
+        f"   ⚠️ {len(bad)} 個區塊檔和 {FAST_W8A8_MANIFEST.name} 的 sha256 不同，檔案本身完整，照樣使用："
+        "核對表是在 M6 和 M5 Ultra 上做的，其他晶片算出來可能差一點，那種晶片上的畫質沒有量過")
 
 
 def build_tts_q4():

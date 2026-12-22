@@ -88,7 +88,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   - 你交給別人的檔案（第 III.2、III.4 條）：改過的檔案必須有顯著的聲明，說明你改過。散布給第三方時（透過 Hosted Services 的除外），必須附上「NOTICE」文字檔，內容是：「MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.」
   - 不得改進其他模型（第 V.3 條）：不得用 MiniMax H3 Works 或它們的產出改進其他 AI 模型（MiniMax H3 和它的衍生模型除外）。
 
-  全新安裝、沒有終端機時不加就停在 exit code 65，什麼都沒下載。服務或 CI 代已同意的使用者跑
+  全新安裝、沒有終端機時不加就停在 exit code 65，模型、引擎都還沒下載（沒有 `uv` 時會先裝它）。服務或 CI 代已同意的使用者跑
   setup 時設 `H3MAC_ACCEPT_LICENSE=1`。已經有權重的舊安裝不會被擋：印一次重點，記為 existing-install。同意紀錄在
   `~/.config/minimax-h3-mlx/license-accepted.json`（和引擎共用），之後不再問。旗標和環境變數都不能自己加。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。

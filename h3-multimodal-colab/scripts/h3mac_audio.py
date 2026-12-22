@@ -230,7 +230,7 @@ def ref_w8a8_ready(h) -> bool:
 
 
 def ref_w8a8_wanted(h) -> bool:
-    """H3MAC_REF_W8A8=1 / 0 decides; unset, it is wanted (faster on both Macs measured; voice lines use it only on a
+    """H3MAC_REF_W8A8=1 / 0 decides; unset, it is wanted (faster on the M6 and the M5 Ultra; voice lines use it only on a
     Mac with the memory to keep its blocks, see engine_cmd)."""
     forced = os.environ.get("H3MAC_REF_W8A8")
     if forced in ("0", "1"):
