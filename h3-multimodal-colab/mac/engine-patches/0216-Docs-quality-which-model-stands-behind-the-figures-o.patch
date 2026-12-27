@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:36:17 +0800
+Subject: [PATCH] Docs: quality: which model stands behind the figures of clips
+ from a picture
+
+- The likeness of three steps against four was measured again with the official model: no
+  clear difference. The noise levels, the loss of detail and the chains came from clips of
+  Singularity V3, and the page now says so.
+- The 2-step LoRA: what was seen in two clips, in place of a rule.
+- Figures that would need a longer explanation than they are worth are left out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/first-video.md       |  4 ++--
+ docs/first-video.zh-CN.md |  2 +-
+ docs/first-video.zh-TW.md |  2 +-
+ docs/quality.md           | 36 +++++++++++++++++++++---------------
+ docs/quality.zh-CN.md     | 19 +++++++++++--------
+ docs/quality.zh-TW.md     | 19 +++++++++++--------
+ 6 files changed, 47 insertions(+), 35 deletions(-)
+
+diff --git a/docs/first-video.md b/docs/first-video.md
+index da8ba0e..79a8afd 100644
+--- a/docs/first-video.md
++++ b/docs/first-video.md
+@@ -105,8 +105,8 @@ A clip takes about one and a half times as long as with `fast-24gb`, and memory
+ ([times on both Macs](fox-benchmark.md)). What was compared, and where the dots come from:
+ [Quality](quality.md#dots-and-strokes-on-faces).
+ 
+-Both presets make clips from text only. A clip that starts from a picture needs other flags, because the 2-step LoRA draws another
+-person: [Clips that start from a picture](quality.md#clips-that-start-from-a-picture).
++Both presets make clips from text only. A clip that starts from a picture needs other flags, because the 2-step LoRA can change the
++face: [Clips that start from a picture](quality.md#clips-that-start-from-a-picture).
+ 
+ ---
+ 
+diff --git a/docs/first-video.zh-CN.md b/docs/first-video.zh-CN.md
+index f378912..0cf5c01 100644
+--- a/docs/first-video.zh-CN.md
++++ b/docs/first-video.zh-CN.md
+@@ -97,7 +97,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 一段视频花的时间约是 `fast-24gb` 的一倍半，内存峰值 9.6 GB（[两台 Mac 的时间](fox-benchmark.md)，英文）。
+ 比较过哪些视频、黑点从哪里来：[质量](quality.zh-CN.md#脸上的黑点和笔画)。
+ 
+-两个预设都只做文生视频。从一张图开始的视频要用另一组参数，因为两步 LoRA 会画成另一个人：
++两个预设都只做文生视频。从一张图开始的视频要用另一组参数，因为两步 LoRA 可能把脸画得和图片不同：
+ [从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
+ 
+ ---
+diff --git a/docs/first-video.zh-TW.md b/docs/first-video.zh-TW.md
+index acdb74f..a077ca6 100644
+--- a/docs/first-video.zh-TW.md
++++ b/docs/first-video.zh-TW.md
+@@ -97,7 +97,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 一支片子花的時間約是 `fast-24gb` 的一倍半，記憶體峰值 9.6 GB（[兩台 Mac 的時間](fox-benchmark.md)，英文）。
+ 比較過哪些片子、黑點從哪裡來：[品質](quality.zh-TW.md#臉上的黑點和筆畫)。
+ 
+-兩個預設組合都只從文字生成影片。從一張圖開始的片子要用另一組參數，因為兩步 LoRA 會畫成另一個人：
++兩個預設組合都只從文字生成影片。從一張圖開始的片子要用另一組參數，因為兩步 LoRA 可能把臉畫得和圖片不同：
+ [從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
+ 
+ ---
+diff --git a/docs/quality.md b/docs/quality.md
+index 552c14f..9be672b 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -106,9 +106,11 @@ never read the words. In 5 s clips in which somebody speaks:
+ | from text, two steps | 9 of 14 | 0 of the same 14 |
+ | from a picture, three steps | 5 of 14 | 0 of 38, the same 14 among them |
+ 
+-Every word was still there, and the lip sync hardly changed (SyncNet confidence 6.7 instead of 7.0 over twelve pairs). The time is the
+-same where the sound comes first anyway. From a picture, three steps with the sound first are still quicker than four without it
+-([times](#clips-that-start-from-a-picture)). Leave text that should be seen, such as a shop sign, in both prompts.
++Six of the 14 were made with the community model [Singularity V3](community-models.md), all the other clips with the official one.
++
++Every word was still there. The time is the same where the sound comes first anyway. From a picture, three steps with the sound first are
++still quicker than four without it ([times](#clips-that-start-from-a-picture)). Leave text that should be seen, such as a shop sign, in
++both prompts.
+ 
+ Keep it to clips of about 5 s. In 10 s with four lines to say, one clip in four from a picture and one of two from text had faint letters
+ that H3 made up from the sound, worse than the subtitle with the right words. H3 also still draws shop signs of its own.
+@@ -182,6 +184,10 @@ flags) and add these:
+ --turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
+ ```
+ 
++Two models stand behind what follows. The noise levels, the loss of detail and the garbled lines across the mouth were found with the
++community model [Singularity V3](community-models.md). The likeness, the detail with `--sharpen`, the clips of 10 s, the clips that end
++on a picture and the letters after a second small step are the official model's.
++
+ The LoRA is made for four steps. `--sigmas-video` gives the picture's noise level at each step instead, because no shift of the usual grid
+ fits three. What the levels do, on the same seeds:
+ 
+@@ -192,12 +198,12 @@ fits three. What the levels do, on the same seeds:
+ | 1, 0.973, 0.65 and lower | sharp, but the fingers of a waving hand stick together |
+ | **1, 0.973, 0.75** | **the hands and colours of four steps** |
+ 
+-The face stays about as close to the picture's as with the four steps of Turbo v4: 0.68 against 0.65 (SFace cosine, mean over four clips of
+-two people, M5 Ultra 256 GB; one of the two came out closer, the other level). The picture is softer: fine detail was 8 to 23 % lower in the
+-same four clips made with [Singularity V3](community-models.md) (variance of the Laplacian). `--sharpen 0.15` puts it back: a 3x3 mask on
+-the brightness while the mp4 is written, which leaves the frames themselves as they are. With it the four clips had 3 to 6 % more detail
+-than four steps, which had no sharpening (variance of the Laplacian divided by that of the brightness), without halos along hair or more
+-noise in dark places. In the fastest moment of a wave the fingers can merge for a frame or two, as with four steps.
++How close the face stays to the picture's shows no clear difference to the four steps of Turbo v4: 0.68 against 0.65 (SFace cosine, mean
++over four clips of two people, M5 Ultra 256 GB; one of the two came out closer, the other level). The picture is softer: fine detail was 8
++to 23 % lower (four pairs of clips, variance of the Laplacian). `--sharpen 0.15` puts it back: a 3x3 mask on the brightness while the mp4
++is written, which leaves the frames themselves as they are. With it the official model's four clips had 3 to 6 % more detail than four
++steps, which had no sharpening (variance of the Laplacian divided by that of the brightness), without halos along hair or more noise in
++dark places. In the fastest moment of a wave the fingers can merge for a frame or two, as with four steps.
+ 
+ To make the LoRA (a download of 2.0 GB):
+ 
+@@ -238,9 +244,8 @@ enlargement. Seven seeds of a scene with a spoken line gave white strokes across
+ subtitle three times. A scene where nobody speaks and the prompt mentions no words had a garbled subtitle in one seed of six. With one
+ small step the same seeds had neither, and the scene with the spoken line had neither with all four on the full canvas.
+ 
+-**Why not the 2-step LoRA.** It draws another person. In another clip the face against the picture's was 0.66 with the four steps of
+-Turbo v4 and 0.54 with two (compare these two only with each other, not with the four clips above), and the clip came out warmer and
+-harder than its picture. `--picture-match-tone` corrects the colours; nothing corrects the face.
++**Why not the 2-step LoRA.** In two of the clips looked at, made with [Singularity V3](community-models.md), the face came out longer
++and harder than in the picture, and the clips warmer. `--picture-match-tone` corrects the colours; nothing corrects the face.
+ 
+ **Why the first may be small.** It settles where things are, the others draw them. On two thirds of each side a step
+ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the estimate comes to the full canvas:
+@@ -261,9 +266,10 @@ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the
+ | 1280x704, 5 s, four steps, draft 864x480 | 690 s | 788 s | 12.4 GB | 131 s | 157 s |
+ | 864x480, 5 s, four steps, `--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
+ 
+-The M5 Ultra's times come from different rounds. The 53, 129, 157 and 40 s are from an earlier round, in which four steps with the small
+-first one took 47 s (5 s) and 117 s (10 s) in place of 44 and 107 s. A clip in which somebody speaks was also made both ways in turn, while
+-that Mac had other work: 43.5 s in three steps with the sound first, 47.3 s in four. The M6's 174 s is the mean of two runs, 168 and 179 s.
++The M6's times are the official model's; on the M5 Ultra 5 s clips were timed with both models. The M5 Ultra's times come from different
++rounds. The 53, 129, 157 and 40 s are from an earlier round, in which four steps with the small first one took 47 s (5 s) and 117 s
++(10 s) in place of 44 and 107 s. A clip in which somebody speaks was also made both ways in turn, while that Mac had other work: 43.5 s in
++three steps with the sound first, 47.3 s in four. The M6's 174 s is the mean of two runs, 168 and 179 s.
+ 
+ A latent is not a picture, so a kernel made for pictures does not fit it. `learned` reads a table
+ (`minimax_h3_mlx/latent_enlarge.npz.b64`) fitted on footage encoded at both sizes: each cell of the full canvas is a linear function
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 0eba17f..7fb909e 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -93,7 +93,9 @@ python scripts/generate.py \
+ | 纯文字，两步 | 14 段里 9 段 | 同样的 14 段里 0 段 |
+ | 从一张图开始，三步 | 14 段里 5 段 | 38 段里 0 段（含同样的 14 段） |
+ 
+-台词一个字都没少，对嘴几乎没变（SyncNet 6.7，原本 7.0，十二对的平均）。本来就先做声音的做法，时间不变；从一张图开始时，
++这 14 段里有六段是社区模型 [Singularity V3](community-models.zh-CN.md) 做的，其他的都是官方模型。
++
++台词一个字都没少。本来就先做声音的做法，时间不变；从一张图开始时，
+ 三步加上先做声音，还是比不先做声音的四步快（[时间](#从一张图开始的视频)）。
+ 该让人看见的字，例如招牌，两份提示词都要留着。
+ 
+@@ -157,6 +159,9 @@ python scripts/generate.py \
+ --turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
+ ```
+ 
++下面的结果来自两个模型。噪声量、细节变少、嘴巴上的乱码，是用社区模型 [Singularity V3](community-models.zh-CN.md) 找出来的；
++脸的相似度、加上 `--sharpen` 之后的细节、10 秒的视频、结尾是图片的视频、第二步也小时的乱字，是官方模型的。
++
+ 这个 LoRA 原本是四步用的。平常的步数表不管怎么移，都排不出合适的三步，所以用 `--sigmas-video` 直接写每一步的噪声量。同样的种子，不同的数字：
+ 
+ | `--sigmas-video` | 对视频的影响 |
+@@ -166,9 +171,9 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 锐利，但挥手时手指粘在一起 |
+ | **1, 0.973, 0.75** | **手和颜色都和四步一样** |
+ 
+-脸和 Turbo v4 的四步差不多像图片里的人：0.68 比 0.65（SFace 余弦相似度，两个人、四段视频的平均，M5 Ultra 256 GB；一个人比较像，另一个差不多）。
+-画面比较软：同样四段视频用 [Singularity V3](community-models.zh-CN.md) 做时，细节少了 8 到 23 %（拉普拉斯方差）。由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的遮罩，帧本身不变。
+-加上之后，四段视频的细节比没有锐化的四步多 3 到 6 %（拉普拉斯方差除以亮度的方差），
++脸像不像图片里的人，和 Turbo v4 的四步没有明显差别：0.68 比 0.65（SFace 余弦相似度，两个人、四段视频的平均，M5 Ultra 256 GB；一个人比较像，另一个差不多）。
++画面比较软：细节少了 8 到 23 %（四对视频，拉普拉斯方差）。由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的遮罩，帧本身不变。
++加上之后，官方模型那四段视频的细节比没有锐化的四步多 3 到 6 %（拉普拉斯方差除以亮度的方差），
+ 头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
+ 
+ LoRA 这样做（下载 2.0 GB）：
+@@ -206,9 +211,7 @@ H3 在第二步就画出[字幕](#台词变成字幕)，而字放大之后会坏
+ 有台词的场景试了七个种子：一个在脸上画出白色笔画，三个在字幕下面多出一行乱码。没有人说话、提示词也没提到任何文字的场景，六个种子里有一个出现乱码字幕。
+ 只有第一步是小的时候，两个场景同样的种子都没有这些问题；有台词的场景四步都在全尺寸时也没有。
+ 
+-**为什么不用两步 LoRA。** 它会画成另一个人。在另一段视频里，拿脸和图片里的脸比，Turbo v4 的四步是 0.66，两步是 0.54
+-（这两个数字只能互相比，不能和上面那四段视频比）；
+-视频也比原图暖、对比重。颜色可以用 `--picture-match-tone` 修，脸没有办法修。
++**为什么不用两步 LoRA。** 看过的视频里有两段（[Singularity V3](community-models.zh-CN.md) 做的），脸比图片里的长，也比较硬，视频也比原图暖。颜色可以用 `--picture-match-tone` 修，脸没有办法修。
+ 
+ **为什么第一步可以小。** 它决定东西在哪里，后面的才把它画出来。长宽各三分之二时，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+ 画质取决于中间的估计怎么放大到全尺寸：
+@@ -229,7 +232,7 @@ H3 在第二步就画出[字幕](#台词变成字幕)，而字放大之后会坏
+ | 1280x704, 5 秒，四步，草稿 864x480 | 690 s | 788 s | 12.4 GB | 131 s | 157 s |
+ | 864x480, 5 秒，四步，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
+ 
+-M5 Ultra 的时间是分几轮量的。53、129、157、40 s 是较早一轮；那一轮里，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
++M6 的时间是官方模型的；M5 Ultra 上，5 秒的视频两个模型都量过。M5 Ultra 的时间是分几轮量的。53、129、157、40 s 是较早一轮；那一轮里，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
+ 有人说话的视频，另外在那台 Mac 忙着别的工作时轮流量过：三步加上先做声音 43.5 s，四步 47.3 s。
+ M6 的 174 s 是两次的平均：168 和 179 s。
+ 
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index e6470e3..d535650 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -93,7 +93,9 @@ python scripts/generate.py \
+ | 純文字，兩步 | 14 支裡 9 支 | 同樣的 14 支裡 0 支 |
+ | 從一張圖開始，三步 | 14 支裡 5 支 | 38 支裡 0 支（含同樣的 14 支） |
+ 
+-台詞一個字都沒少，對嘴幾乎沒變（SyncNet 6.7，原本 7.0，十二對的平均）。本來就先做聲音的做法，時間不變；從一張圖開始時，
++這 14 支裡有六支是社群模型 [Singularity V3](community-models.zh-TW.md) 做的，其他的都是官方模型。
++
++台詞一個字都沒少。本來就先做聲音的做法，時間不變；從一張圖開始時，
+ 三步加上先做聲音，還是比不先做聲音的四步快（[時間](#從一張圖開始的片子)）。
+ 該讓人看見的字，例如招牌，兩份提示詞都要留著。
+ 
+@@ -157,6 +159,9 @@ python scripts/generate.py \
+ --turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
+ ```
+ 
++下面的結果來自兩個模型。雜訊量、細節變少、嘴巴上的亂碼，是用社群模型 [Singularity V3](community-models.zh-TW.md) 找出來的；
++臉的相似度、加上 `--sharpen` 之後的細節、10 秒的片子、結尾是圖片的片子、第二步也小時的亂字，是官方模型的。
++
+ 這個 LoRA 原本是四步用的。平常的步數表不管怎麼移，都排不出合適的三步，所以用 `--sigmas-video` 直接寫每一步的雜訊量。同樣的種子，不同的數字：
+ 
+ | `--sigmas-video` | 對片子的影響 |
+@@ -166,9 +171,9 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 銳利，但揮手時手指黏在一起 |
+ | **1, 0.973, 0.75** | **手和顏色都和四步一樣** |
+ 
+-臉和 Turbo v4 的四步差不多像圖片裡的人：0.68 比 0.65（SFace 餘弦相似度，兩個人、四支片子的平均，M5 Ultra 256 GB；一個人比較像，另一個差不多）。
+-畫面比較軟：同樣四支片子用 [Singularity V3](community-models.zh-TW.md) 做時，細節少了 8 到 23 %（拉普拉斯變異數）。由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。
+-加上之後，四支片子的細節比沒有銳化的四步多 3 到 6 %（拉普拉斯變異數除以亮度的變異數），
++臉像不像圖片裡的人，和 Turbo v4 的四步沒有明顯差別：0.68 比 0.65（SFace 餘弦相似度，兩個人、四支片子的平均，M5 Ultra 256 GB；一個人比較像，另一個差不多）。
++畫面比較軟：細節少了 8 到 23 %（四對片子，拉普拉斯變異數）。由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。
++加上之後，官方模型那四支片子的細節比沒有銳化的四步多 3 到 6 %（拉普拉斯變異數除以亮度的變異數），
+ 頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
+ 
+ LoRA 這樣做（下載 2.0 GB）：
+@@ -206,9 +211,7 @@ H3 在第二步就畫出[字幕](#台詞變成字幕)，而字放大之後會壞
+ 有台詞的場景試了七個種子：一個在臉上畫出白色筆畫，三個在字幕下面多出一行亂碼。沒有人說話、提示詞也沒提到任何文字的場景，六個種子裡有一個出現亂碼字幕。
+ 只有第一步是小的時候，兩個場景同樣的種子都沒有這些問題；有台詞的場景四步都在全尺寸時也沒有。
+ 
+-**為什麼不用兩步 LoRA。** 它會畫成另一個人。在另一支片子裡，拿臉和圖片裡的臉比，Turbo v4 的四步是 0.66，兩步是 0.54
+-（這兩個數字只能互相比，不能和上面那四支片子比）；
+-片子也比原圖暖、對比重。顏色可以用 `--picture-match-tone` 修，臉沒有辦法修。
++**為什麼不用兩步 LoRA。** 看過的片子裡有兩支（[Singularity V3](community-models.zh-TW.md) 做的），臉比圖片裡的長，也比較硬，片子也比原圖暖。顏色可以用 `--picture-match-tone` 修，臉沒有辦法修。
+ 
+ **為什麼第一步可以小。** 它決定東西在哪裡，後面的才把它畫出來。長寬各三分之二時，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+ 畫質取決於中間的估計怎麼放大到全尺寸：
+@@ -229,7 +232,7 @@ H3 在第二步就畫出[字幕](#台詞變成字幕)，而字放大之後會壞
+ | 1280x704, 5 秒，四步，草稿 864x480 | 690 s | 788 s | 12.4 GB | 131 s | 157 s |
+ | 864x480, 5 秒，四步，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
+ 
+-M5 Ultra 的時間是分幾輪量的。53、129、157、40 s 是較早一輪；那一輪裡，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
++M6 的時間是官方模型的；M5 Ultra 上，5 秒的片子兩個模型都量過。M5 Ultra 的時間是分幾輪量的。53、129、157、40 s 是較早一輪；那一輪裡，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
+ 有人說話的片子，另外在那台 Mac 忙著別的工作時輪流量過：三步加上先做聲音 43.5 s，四步 47.3 s。
+ M6 的 174 s 是兩次的平均：168 和 179 s。
+ 
