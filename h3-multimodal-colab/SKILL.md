@@ -155,7 +155,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   - 24 GB 的 M6：純文字 480P 5 秒約 2.3 分鐘、10 秒約 6 分鐘、720P 5 秒約 7 分鐘（實測）；720P 10 秒約 23 分鐘（推算，記憶體沒有量過）。480P、5 秒的 quality 約 7 分鐘（實測，峰值 9.3 GB）。
   - 這些做法都是有損的，和四步的成片不同：LoRA 不同，W8A8 的 DiT 和 int8 影片解碼也不是逐位相同。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
   - 缺權重時（`setup` 第 ⑤、⑥ 步準備）自動用四步，`check` 會說缺什麼。要自己關掉：`H3MAC_FAST_PATH=0` 全部關（preview／quality 實測 8.0／13.8 分鐘），`H3MAC_PICTURE_TURBO=0` 首尾格都走四步，`H3MAC_SMALL_START=0` 每一步都用全尺寸。
-- 估計時間是照 24 GB 的 M6 算的；M5 Ultra（256 GB）實測約是五分之一到四分之一。
+- 估計時間照實測算：24 GB 的 M6、256 GB 的 M5 Ultra。其他晶片照 M6 算，摘要會註明「沒有量過」（`plan` 的 `estimate_measured` 是 false）：先跟使用者說可能差很多。
 - 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；超過 10 秒的段落、參考素材和鎖音要久得多，以 `run` 印出的估計為準。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。

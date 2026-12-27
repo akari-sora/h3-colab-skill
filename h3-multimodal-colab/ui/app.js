@@ -31,7 +31,7 @@ const STR = {
     hint_refs: "點素材的標籤插進提示詞，例如 @圖片1；沒點名的素材不會用到。",
     hint_tts: "寫出誰在說、怎麼說，台詞照原文。沒有參考聲音時，描述一定要寫性別和年紀。",
     hint_image: "描述畫面；改圖時用 @圖片1 指要改的那張。",
-    est: "預估約 {t}", est_detail: "{w}×{h}，{s} 秒", skip_here: "這台 Mac 會跳過：", checking: "估算中…",
+    est: "預估約 {t}", est_other_chip: "照 24 GB 的 M6 算的：這顆晶片沒有量過", est_detail: "{w}×{h}，{s} 秒", skip_here: "這台 Mac 會跳過：", checking: "估算中…",
     need_prompt: "先寫提示詞", need_files: "還缺檔案：{f}", need_consent: "勾選上面的聲音同意，才能送出",
     kind_off: "這台 Mac 還不能做：", queued: "排隊中", running: "生成中", waiting: "等待中",
     cancel: "取消", cancelling: "取消中…", st_done: "完成", st_partial: "部分完成", st_error: "失敗", st_skipped: "跳過",
@@ -72,7 +72,7 @@ const STR = {
     hint_refs: "Tap a file's tag to put it in the prompt, e.g. @圖片1; files the prompt does not name are not used.",
     hint_tts: "Say who speaks and how; write the line as it is spoken. Without a voice reference, give gender and age.",
     hint_image: "Describe the picture; when editing, name the edited one @圖片1.",
-    est: "About {t}", est_detail: "{w}×{h}, {s} s", skip_here: "This Mac will skip it: ", checking: "Estimating…",
+    est: "About {t}", est_other_chip: "Worked out for a 24 GB M6: not measured on this chip", est_detail: "{w}×{h}, {s} s", skip_here: "This Mac will skip it: ", checking: "Estimating…",
     need_prompt: "Write a prompt first", need_files: "Still missing: {f}", need_consent: "Tick the voice consent above to send it",
     kind_off: "This Mac cannot make this yet: ", queued: "Queued", running: "Generating", waiting: "Waiting",
     cancel: "Cancel", cancelling: "Cancelling…", st_done: "Done", st_partial: "Partly done", st_error: "Failed", st_skipped: "Skipped",
@@ -483,6 +483,7 @@ async function runPlan() {
     if (j.skip) { box.replaceChildren(el("p", { class: "skip", text: t("skip_here") + j.skip })); return; }
     const kids = [el("span", { class: "est", text: t("est", { t: dur(j.estimate_s || p.estimate_s) }) })];
     if (j.width) kids.push(el("span", { text: "  " + t("est_detail", { w: j.width, h: j.height, s: j.seconds }) }));
+    if (p.estimate_measured === false) kids.push(el("p", { text: t("est_other_chip") }));
     for (const w of j.warnings || []) kids.push(el("p", { class: "warn", text: w }));
     box.replaceChildren(...kids);
   } catch (e) {

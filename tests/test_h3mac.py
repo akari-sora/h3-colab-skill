@@ -2377,6 +2377,35 @@ class FastPath(unittest.TestCase):
         finally:
             h3mac.int8_ready, A.ref_w8a8_on = saved
 
+    def test_the_time_estimates_follow_the_chip(self):
+        import h3mac_audio as A
+        spoken = "She looks up. <d>[English] We open at nine.</d>"
+        texts = [((864, 480, 5), 28.4), ((864, 480, 10), 67.3), ((1280, 704, 5), 83.5), ((864, 480, 5, True), 20.9)]
+        clips = [((480, 864, 5, 5, 1), 34.7), ((480, 864, 5, 5, 1, spoken), 38.1), ((480, 864, 10, 5, 1), 104.6)]
+        everything = unittest.mock.patch.multiple(h3mac, engine_knows=lambda f: True, int8_ready=lambda: True,
+                                                  adapter_ready=lambda *a, **k: True)
+        chip = lambda name: unittest.mock.patch.object(h3mac, "chip_name", lambda: name)  # noqa: E731
+        with everything, unittest.mock.patch.object(A, "ref_w8a8_on", lambda h: True), chip("Apple M5 Ultra"):  # 256 GB, whole jobs
+            for args, seconds in texts:
+                self.assertAlmostEqual(h3mac.here_s(h3mac.fast_estimate_s(*args)), seconds, delta=0.06 * seconds)
+            for args, seconds in clips:
+                self.assertAlmostEqual(h3mac.here_s(h3mac.clip_estimate_s(*args)), seconds, delta=0.08 * seconds)
+            self.assertAlmostEqual(h3mac.here_s(h3mac.faster_estimate_s(480, 864, 5, 5, 1, True)), 50.7, delta=3)
+            self.assertAlmostEqual(h3mac.here_s(h3mac.TTS_EST_S[True]), 7.1, delta=0.5)
+        jobs = [text_job(), text_job(id="long", seconds=10)]
+        said, seconds = {}, {}
+        for name in ("Apple M6", "Apple M5 Ultra", "Apple M6 Pro", ""):
+            with chip(name):
+                plans = {j["id"]: h3mac.plan_job(j, "quality") for j in jobs}
+                said[name], seconds[name] = h3mac.spec_summary({"jobs": jobs}, plans, "quality"), plans["shot01"]["estimate_s"]
+                self.assertEqual(h3mac.estimate_measured(), name in ("Apple M6", "Apple M5 Ultra"))
+        self.assertEqual(seconds["Apple M6"], h3mac.clip_estimate_s(864, 480, 5, 9, 0))
+        self.assertAlmostEqual(seconds["Apple M5 Ultra"], 4 + 0.178 * seconds["Apple M6"])
+        self.assertEqual(seconds["Apple M6 Pro"], seconds["Apple M6"])                       # nobody timed it: the M6's, and said so
+        self.assertIn("Apple M6 Pro 沒有量過", said["Apple M6 Pro"])
+        self.assertIn("這顆晶片 沒有量過", said[""])
+        self.assertNotIn("沒有量過", said["Apple M6"] + said["Apple M5 Ultra"])
+
     def test_the_estimate_of_a_reference_job_whose_picture_is_not_made_yet(self):
         import h3mac_audio as A
         saved = h3mac.int8_ready, A.ref_w8a8_on, h3mac.ref_ready

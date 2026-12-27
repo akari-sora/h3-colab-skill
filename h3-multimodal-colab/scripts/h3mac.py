@@ -119,6 +119,11 @@ INT8_DECODE_SAVES_S = 32.0
 PICTURE_FIXED_S = 5.0    # each keyframe or reference picture: vision tower, float32 VAE encode
 REF_NFE_FACTOR = 1.11    # a forward of the Ref2VA DiT (W8A8 store) against the FL2VA DiT's at the same number of rows
 RUNNER_S = 7.0           # a job around the engine: planning, checks, copies (4-10 s on three jobs of a 24 GB M6)
+# Clips and voice lines on the chips they were timed on: seconds = a + b times the estimate for the 24 GB M6 (here_s). M5 Ultra
+# 256 GB, engine v0.4.0, 2026-12-27, whole jobs, estimate / measured: text 5 s 29 / 28, 10 s 69 / 67, 720P 84 / 84, quick 20 / 21,
+# first picture 33 / 35, 10 s 106 / 105, reference picture 53 / 51, lip-sync 45 / 45, extension 71 / 72, voice line 7 / 7. Too low
+# there: H3MAC_FAST_PATH=0 (91 / 119). Pictures have their own numbers (IMAGE_STEP_FIT).
+CHIP_TIMES = {"Apple M6": (0.0, 1.0), "Apple M5 Ultra": (4.0, 0.178)}
 # Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
 # language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
 # (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
@@ -1734,6 +1739,14 @@ def too_many_pixels(job, width, height):
 
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
+    plan = plan_for_m6(job, profile, rng, base, batch_ids)
+    if "estimate_s" in plan and job.get("type") != "image":
+        plan["estimate_s"] = here_s(plan["estimate_s"])
+    return plan
+
+
+def plan_for_m6(job, profile, rng, base, batch_ids):
+    """plan_job with the time of a clip or a voice line as the 24 GB M6 takes it."""
     t, mode = job.get("type"), job.get("mode", "ref")
     if t == "tts":
         return plan_tts(job, base, profile, rng, batch_ids)
@@ -1890,7 +1903,7 @@ def too_many_rows(rows, frames, est):
     if rows <= limit:
         return None
     memory = "" if big else f"、記憶體約 {13.3 + (rows - 34454) * 0.35 / 1000:.0f} GB"
-    return (f"參考影片讓這一段變成約 {rows:,} 列，估計約 {est / 60:.0f} 分鐘{memory}，超過這台 Mac 的上限（{limit:,} 列）。"
+    return (f"參考影片讓這一段變成約 {rows:,} 列，估計約 {fmt_estimate(here_s(est))}{memory}，超過這台 Mac 的上限（{limit:,} 列）。"
             "參考影片剪短一點或只放一支、這一段 480P、5 秒以內再試，或改用 Colab。")
 
 
@@ -2162,13 +2175,13 @@ def spec_summary(m, plans, profile):
     skipped = [j["id"] for j in m["jobs"] if "skip" in plans[j["id"]]]
     secs = sum(p["seconds"] for _, p in run)
     sizes = sorted({f"{p['width']}x{p['height']}" for _, p in run})
-    est = sum(p["estimate_s"] for _, p in run + lines) / 60 + sum(p["estimate_s"] for p in imgs) / 60
+    est = sum(p["estimate_s"] for _, p in run + lines) + sum(p["estimate_s"] for p in imgs)
     line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}）"
             + (f"、配音 {len(lines)} 句（共 {sum(p['seconds'] for _, p in lines):g} 秒）" if lines else ""))
     if imgs:
         canvases = "/".join(sorted({f"{p['width']}x{p['height']}" for p in imgs}))
         line += f"、圖 {len(imgs)} 張（{canvases}）"
-    line += f"，估計約 {est:.0f} 分鐘"
+    line += f"，估計約 {fmt_estimate(est)}" + ("" if estimate_measured() else f"（照 24 GB 的 M6 算，{chip_name() or '這顆晶片'} 沒有量過）")
     if skipped:
         line += f"；這台 Mac 不做、會標成 skipped：{', '.join(skipped)}"
     return line
@@ -2650,6 +2663,16 @@ def last_status(log, skip_time=False):
         if line and not line.startswith(("[transformers]", "Fetching")):
             return line[:80]
     return ""
+
+
+def here_s(m6_seconds):
+    """An estimate for the 24 GB M6 as this Mac's; unchanged on a chip nobody timed (estimate_measured)."""
+    a, b = CHIP_TIMES.get(chip_name(), (0.0, 1.0))
+    return a + b * m6_seconds
+
+
+def estimate_measured():
+    return chip_name() in CHIP_TIMES
 
 
 def fmt_estimate(seconds):
@@ -3159,7 +3182,7 @@ def run(args):
                 announce(j, plan)
             else:
                 say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{forwards(plan)}、"
-                    f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
+                    f"seed {plan['seed']}，估計 {fmt_estimate(plan['estimate_s'])}")
             res[jid] = {"type": j["type"], "status": "running"}
             save()
             try:
@@ -3289,7 +3312,8 @@ def plan_report(args):
         jobs.append(row)
     vids = [r for r in jobs if r["type"] == "video" and "skip" not in r]
     print(json.dumps({"profile": args.profile, "summary": summary, "needs_confirmation": len(vids) >= 2,
-                      "estimate_s": round(sum(r.get("estimate_s") or 0 for r in jobs), 1), "jobs": jobs},
+                      "estimate_s": round(sum(r.get("estimate_s") or 0 for r in jobs), 1),
+                      "estimate_measured": estimate_measured(), "jobs": jobs},
                      ensure_ascii=False, indent=1, default=str))
 
 

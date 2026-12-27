@@ -276,6 +276,20 @@ class Session:
         check(info.value.status == 201, f"{self.tag} {kind}: queued as {rec.get('id')}")
         return rec["id"]
 
+    def time_on_another_chip(self):
+        """The estimate says when nobody measured this Mac's chip, and says nothing when somebody did."""
+        pg, url, note = self.page, "**/api/plan", re.compile("24 GB (的 )?M6")
+        self.view("compose")
+        pg.click("#kinds button[data-kind=text]")
+        for measured in (False, True):
+            pg.route(url, lambda r: r.fulfill(json=dict(r.fetch().json(), estimate_measured=measured)))
+            with pg.expect_response(lambda r: r.url.endswith("/api/plan")):
+                pg.fill("#prompt", f"{PROMPTS['text']} {measured}")
+            pg.wait_for_selector("#plan .est", timeout=15000)
+            check((pg.locator("#plan p", has_text=note).count() == 0) == measured, f"{self.tag} estimate, chip measured {measured}: the note")
+            pg.unroute(url)
+        pg.fill("#prompt", "")
+
     def sound_of_a_video(self):
         """A reference video with sound asks for the voice consent as soon as the server has looked at it; a picture does not."""
         pg, box = self.page, "document.querySelector('#consent-box').hidden"
@@ -520,6 +534,7 @@ def main():
                 s.player_and_actions()
                 s.files_changed_while_sending()
                 s.sound_of_a_video()
+                s.time_on_another_chip()
                 s.rerun_without_a_record()
                 s.cancel_and_restart()
             finally:
