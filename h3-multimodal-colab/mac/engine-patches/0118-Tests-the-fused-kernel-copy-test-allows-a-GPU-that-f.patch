@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:47:39 +0800
+Subject: [PATCH] Tests: the fused-kernel copy test allows a GPU that flushes
+ denormals
+
+The M5 Ultra's GPU turns bfloat16 denormals (below 1.2e-38) into zero, in the old kernel and in the new one, so three
+cases of test_one_pass_qk_rope_same_bits failed there although both kernels agree bit for bit. The test now takes a
+copy with every denormal kept or every denormal flushed to a zero of the same sign. No engine code changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tests/test_video_vae_exact.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/tests/test_video_vae_exact.py b/tests/test_video_vae_exact.py
+index ddcdabc..15a8dd9 100644
+--- a/tests/test_video_vae_exact.py
++++ b/tests/test_video_vae_exact.py
+@@ -277,7 +277,8 @@ def test_one_pass_quantizers_same_bits(dtype, k, hb, nsgq):
+ @pytest.mark.parametrize("dim_head,rdim,batch,cos_batch", [(64, 64, 1, 1), (96, 48, 2, 1), (64, 32, 2, 2)])
+ def test_one_pass_qk_rope_same_bits(dim_head, rdim, batch, cos_batch):
+     """Raw bf16 bits. One head has rows of denormals, NaNs with payloads, and infinities and zeros of both signs: V is
+-    only copied, so its values keep their bits (a NaN may change its payload, the same way in both kernels)."""
++    only copied, so its values keep their bits (a NaN may change its payload, the same way in both kernels). A GPU may
++    also flush denormals to a zero of the same sign, all of them and in both kernels: the M5 Ultra does, the M6 does not."""
+     heads, tokens = 3, 29
+     rng = np.random.default_rng(dim_head + rdim + batch)
+     qkv = mx.array(rng.standard_normal((batch * tokens, heads * 3 * dim_head)).astype(np.float32) * 4).astype(
+@@ -301,7 +302,10 @@ def test_one_pass_qk_rope_same_bits(dim_head, rdim, batch, cos_batch):
+     for name, a, b in zip("qkv", got, ref):
+         assert np.array_equal(a, b), name
+     is_nan = (v_in & 0x7FFF) > 0x7F80
+-    assert is_nan.any() and np.array_equal(got[2][~is_nan], v_in[~is_nan])
++    denormal = ((v_in & 0x7F80) == 0) & ((v_in & 0x7FFF) != 0)
++    flushed = np.where(denormal, v_in & 0x8000, v_in)
++    assert is_nan.any() and denormal.any()
++    assert any(np.array_equal(got[2][~is_nan], want[~is_nan]) for want in (v_in, flushed))
+     assert ((got[2][is_nan] & 0x7FFF) > 0x7F80).all()
+ 
+ 

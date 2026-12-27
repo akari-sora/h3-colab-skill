@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:21:42 +0800
+Subject: [PATCH] --sharpen 0 wins over what a held clip end carries; a kept
+ worker takes it per clip
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py    | 7 ++++---
+ minimax_h3_mlx/worker.py          | 2 +-
+ tests/test_clip_tail.py           | 2 +-
+ tests/test_generate_cli_preset.py | 2 +-
+ tests/test_sigmas_video.py        | 1 +
+ 5 files changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index c5259eb..74aa966 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -327,9 +327,9 @@ def build_parser() -> argparse.ArgumentParser:
+     parser.add_argument(
+         "--sharpen",
+         type=_parse_sharpen,
+-        default=0.0,
++        default=None,
+         metavar="SHARE",
+-        help="add this share of the picture's finest detail once more while the mp4 is written, brightness only (default 0: off). "
++        help="add this share of the picture's finest detail once more while the mp4 is written, brightness only (0, the default: off). "
+              "0.1 to 0.15 makes up for one forward less, 0.3 for what a continued clip (--context-video) loses against the clip before; "
+              "the frames themselves are not changed. With --hold-tail the default is what the earlier clip was given",
+     )
+@@ -1690,7 +1690,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+             from minimax_h3_mlx.clip_tail import load_tail
+ 
+             drive_kwargs["hold_tail"] = load_tail(args.hold_tail)
+-            args.sharpen = args.sharpen or drive_kwargs["hold_tail"].sharpen
++        if args.sharpen is None:
++            args.sharpen = drive_kwargs["hold_tail"].sharpen if args.hold_tail else 0.0
+         if args.save_tail:
+             drive_kwargs["save_tail"] = True
+         if args.audio_only:
+diff --git a/minimax_h3_mlx/worker.py b/minimax_h3_mlx/worker.py
+index 1582355..4f1cf42 100644
+--- a/minimax_h3_mlx/worker.py
++++ b/minimax_h3_mlx/worker.py
+@@ -28,7 +28,7 @@ import traceback
+ # worker keeps depends on it (text encoder, DiT blocks and statics, both VAEs' weights)
+ PER_CLIP = frozenset({"prompt", "seed", "duration", "output", "ref_audio", "forward_profile_json", "ai_label",
+                       "resolution", "width", "height", "aspect", "draft_resolution", "save_tail", "hold_tail",
+-                      "dit_cache_mb"})  # set anew by every run, and empty between two forwards
++                      "sharpen", "dit_cache_mb"})  # the cache: set anew by every run, and empty between two forwards
+ 
+ 
+ def _rusage_v4():
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index 3f182bd..921a335 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -250,7 +250,7 @@ def test_the_mp4_has_sound_up_to_its_last_frame():
+ def test_a_worker_takes_clips_that_save_or_hold_a_tail():
+     from minimax_h3_mlx.worker import PER_CLIP
+ 
+-    assert {"save_tail", "hold_tail"} <= PER_CLIP
++    assert {"save_tail", "hold_tail", "sharpen"} <= PER_CLIP
+ 
+ 
+ def test_the_file_and_what_cannot_be_combined():
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index f5ad5cd..e32315a 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -66,7 +66,7 @@ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv
+             # the video encoder as matrix products: not the same bits (default off)
+             "video_vae_encode_matmul": False,
+             # the draft's noise goes on on the full canvas (default off)
+-            "draft_carry_noise": False, "sigmas_video": None, "sharpen": 0.0}
++            "draft_carry_noise": False, "sigmas_video": None, "sharpen": None}
+ 
+ 
+ @pytest.fixture(autouse=True)
+diff --git a/tests/test_sigmas_video.py b/tests/test_sigmas_video.py
+index 8c57bed..64e482c 100644
+--- a/tests/test_sigmas_video.py
++++ b/tests/test_sigmas_video.py
+@@ -156,5 +156,6 @@ def test_a_clip_that_goes_on_from_a_saved_end_is_sharpened_like_the_clip_before(
+     assert given_by_main(tmp_path, "whole", *second)["whole"] == 0.15
+     assert given_by_main(tmp_path, "whole", "--hold-tail", "b.safetensors")["whole"] == 0.15  # and the one after it
+     assert given_by_main(tmp_path, "whole", *second, "--sharpen", "0.3")["whole"] == 0.3
++    assert given_by_main(tmp_path, "whole", "--hold-tail", "a.safetensors", "--sharpen", "0")["whole"] == 0
+     assert given_by_main(tmp_path, "whole", *first)["whole"] == 0
+     assert given_by_main(tmp_path, "whole", *second)["whole"] == 0

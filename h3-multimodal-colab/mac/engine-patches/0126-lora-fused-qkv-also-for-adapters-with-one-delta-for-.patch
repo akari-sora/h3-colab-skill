@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 05:04:41 +0800
+Subject: [PATCH] --lora-fused-qkv: also for adapters with one delta for the
+ whole q/k/v projection
+
+Turbo v4 and the reference adapters name it attn.qkv_proj, so the switch printed a warning and ran the MLX ops. Same bits.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/dit.py          |  8 ++++---
+ minimax_h3_mlx/lora_fused.py   | 40 ++++++++++++++++++++++++++++++++++
+ tests/test_fast_exact_block.py | 39 +++++++++++++++++++++++++++++++++
+ 3 files changed, 84 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_h3_mlx/dit.py b/minimax_h3_mlx/dit.py
+index 9b77832..0d74e6c 100644
+--- a/minimax_h3_mlx/dit.py
++++ b/minimax_h3_mlx/dit.py
+@@ -38,7 +38,7 @@ from .activation_quant import project_linear
+ from .block_cache import BlockResidualCache
+ from .config import MODALITY_NUM, DiTConfig
+ from .forward_profile import profiled_call
+-from .lora_fused import adaln_affine, lora_gated_residual, lora_qkv_glue, lora_swiglu
++from .lora_fused import adaln_affine, lora_gated_residual, lora_qkv_glue, lora_qkv_glue_joint, lora_swiglu
+ 
+ 
+ DENSE_DEQUANT_PROFILE_OFF = "off"
+@@ -1986,8 +1986,7 @@ class Attention(nn.Module):
+         if not (_lora_fused_qkv and lora is not None and rotary is not None):
+             return False
+         ok = (
+-            not lora.has("attn.qkv_proj")
+-            and all(lora.has(t) for t in ("attn.to_q", "attn.to_k", "attn.to_v"))
++            (lora.has("attn.qkv_proj") or all(lora.has(t) for t in ("attn.to_q", "attn.to_k", "attn.to_v")))
+             and int(x.shape[0]) == 1
+             and self.head_dim == 128
+             and int(rotary[0].shape[-1]) == 96
+@@ -2046,6 +2045,9 @@ class Attention(nn.Module):
+         )
+ 
+         def glue() -> tuple[mx.array, mx.array, mx.array]:
++            if lora.has("attn.qkv_proj"):  # one delta for the interleaved projection
++                return lora_qkv_glue_joint(qkv, lora.apply("attn.qkv_proj", x), self.q_norm.weight, self.k_norm.weight,
++                                           rotary[0], rotary[1], self.qk_norm_eps)
+             dq = lora.apply("attn.to_q", x)
+             dk = lora.apply("attn.to_k", x)
+             dv = lora.apply("attn.to_v", x)
+diff --git a/minimax_h3_mlx/lora_fused.py b/minimax_h3_mlx/lora_fused.py
+index 0bf9488..b5b1341 100644
+--- a/minimax_h3_mlx/lora_fused.py
++++ b/minimax_h3_mlx/lora_fused.py
+@@ -251,6 +251,20 @@ def _qkv_kernel():
+         output_names=["q_out", "k_out", "v_out"], source=_QKV_SRC, compile_options=SAFE_MATH)
+ 
+ 
++# The same pass for an adapter with one delta for the whole interleaved projection ("attn.qkv_proj", the released naming).
++_QKV_JOINT_SRC = (_QKV_SRC.replace("  const size_t dl_base = ((size_t)s * H + h) * D;\n", "")
++                  .replace("(which == 0 ? dq : dk) + dl_base + d0", "delta + qkv_base + which * D + d0")
++                  .replace("dv + dl_base + d0", "delta + qkv_base + 2 * D + d0"))
++
++
++@lru_cache(maxsize=None)
++def _qkv_joint_kernel():
++    return mx.fast.metal_kernel(
++        name="h3_lora_qkv_glue_joint",
++        input_names=["qkv", "delta", "q_weight", "k_weight", "cosv", "sinv"],
++        output_names=["q_out", "k_out", "v_out"], source=_QKV_JOINT_SRC, compile_options=SAFE_MATH)
++
++
+ def lora_qkv_glue(qkv: mx.array, dq: mx.array, dk: mx.array, dv: mx.array, q_weight: mx.array,
+                   k_weight: mx.array, cos: mx.array, sin: mx.array, eps: float, sgs: int = 8):
+     """q/k/v ``[B=1, H, S, D]`` from the raw interleaved projection ``[1, S, H, 3, D]`` and the three
+@@ -276,3 +290,29 @@ def lora_qkv_glue(qkv: mx.array, dq: mx.array, dk: mx.array, dv: mx.array, q_wei
+                   ("EPS_BITS", eps_bits)],
+         grid=(groups * sgs * 32, 1, 1), threadgroup=(sgs * 32, 1, 1),
+         output_shapes=[out_shape] * 3, output_dtypes=[qkv.dtype] * 3))
++
++
++
++def lora_qkv_glue_joint(qkv: mx.array, delta: mx.array, q_weight: mx.array, k_weight: mx.array, cos: mx.array,
++                        sin: mx.array, eps: float, sgs: int = 8):
++    """:func:`lora_qkv_glue` with one ``[1, S, H*3*D]`` delta laid out as the projection itself.
++
++    Bit-identical to ``qkv + delta -> split -> q_norm / k_norm -> transpose -> apply_rotary``."""
++    if len(qkv.shape) != 5 or int(qkv.shape[0]) != 1 or int(qkv.shape[3]) != 3:
++        raise ValueError(f"expected qkv [1, S, H, 3, D], got {qkv.shape}")
++    _, seq, heads, _, head_dim = (int(v) for v in qkv.shape)
++    rot = int(cos.shape[-1])
++    if head_dim != 128 or rot != 96:
++        raise ValueError(f"lora_qkv_glue_joint is laid out for head_dim 128 and rotary dim 96, got {head_dim}, {rot}")
++    if int(delta.size) != int(qkv.size) or delta.dtype != qkv.dtype:
++        raise ValueError(f"delta {delta.shape}/{delta.dtype} does not match qkv {qkv.shape}/{qkv.dtype}")
++    eps_bits = int(np.array(float(eps), dtype=np.float32).view(np.uint32))
++    out_shape = (1, heads, seq, head_dim)
++    groups = (seq * heads + sgs - 1) // sgs
++    return tuple(_qkv_joint_kernel()(
++        inputs=[qkv, delta, q_weight.astype(qkv.dtype), k_weight.astype(qkv.dtype), cos.astype(qkv.dtype),
++                sin.astype(qkv.dtype)],
++        template=[("T", qkv.dtype), ("S", seq), ("H", heads), ("D", head_dim), ("R", rot), ("SGS", int(sgs)),
++                  ("EPS_BITS", eps_bits)],
++        grid=(groups * sgs * 32, 1, 1), threadgroup=(sgs * 32, 1, 1),
++        output_shapes=[out_shape] * 3, output_dtypes=[qkv.dtype] * 3))
+\ No newline at end of file
+diff --git a/tests/test_fast_exact_block.py b/tests/test_fast_exact_block.py
+index 2662ed5..60fc498 100644
+--- a/tests/test_fast_exact_block.py
++++ b/tests/test_fast_exact_block.py
+@@ -210,3 +210,42 @@ def test_one_sdpa_call_over_all_heads_same_block_bits(fast_path, monkeypatch, na
+             assert mx.array_equal(_run(block, inputs, lora), ref).item(), (fused, min_rows)
+             assert calls[0] == before  # the one-call path ran
+             dit.set_sdpa_serial_heads(dit.SDPA_SERIAL_HEADS_DEFAULT)
++
++
++@pytest.mark.parametrize("naming,kernel", [("diffusers", "lora_qkv_glue"), ("native", "lora_qkv_glue_joint")])
++@pytest.mark.parametrize("weights", ["w8a8", "bf16"])
++def test_lora_fused_qkv_same_block_bits_in_both_namings(fast_path, monkeypatch, naming, kernel, weights):
++    """--lora-fused-qkv also fuses an adapter with one delta for the whole q/k/v projection (Turbo v4, the reference
++    adapters), with converted and with plain projections; a batch of two still takes the MLX ops."""
++    block, inputs, lora = _block_case(naming, 2)
++    if weights == "bf16":
++        w8a8.attach_block(block, None)
++    calls = [0]
++    real = getattr(dit, kernel)
++
++    def counted(*args, **kwargs):
++        calls[0] += 1
++        return real(*args, **kwargs)
++
++    monkeypatch.setattr(dit, kernel, counted)
++    out = {}
++    for on in (False, True):
++        dit.set_lora_fused_kernels(swiglu=True, residual=True, adaln=True, qkv=on, sdpa_out_concat=True)
++        out[on] = _run(block, inputs, lora)
++        assert calls[0] == int(on)
++    assert float(mx.max(mx.abs(out[True])).item()) > 0.0
++    assert mx.array_equal(out[False], out[True]).item()
++    block, inputs, lora = _block_case(naming, 2, batch=2)
++    _run(block, inputs, lora)
++    assert calls[0] == 1
++
++
++def test_lora_fused_qkv_joint_checks_its_shapes():
++    from minimax_h3_mlx.lora_fused import lora_qkv_glue_joint
++
++    qkv, weight = mx.zeros((1, 4, 2, 3, 128), mx.bfloat16), mx.ones((128,), mx.bfloat16)
++    table = mx.ones((4, 96), mx.bfloat16)
++    for delta, turn in ((mx.zeros((1, 4, 256), mx.bfloat16), table), (mx.zeros((1, 4, 768)), table),
++                        (mx.zeros((1, 4, 768), mx.bfloat16), mx.ones((4, 64), mx.bfloat16))):
++        with pytest.raises(ValueError):
++            lora_qkv_glue_joint(qkv, delta, weight, weight, turn, turn, 1e-6)

@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:59:19 +0800
+Subject: [PATCH] The sound's forwards keep freed buffers without
+ --dit-cache-mb too
+
+At 0 every block load empties the cache, so the stage's own limit had no
+effect there. It now raises the setting itself for its forwards.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/pipeline.py  |  6 +++---
+ minimax_h3_mlx/streaming.py | 12 ++++++++++++
+ tests/test_sound_first.py   |  6 ++++--
+ 3 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 6d274ec..c5e0b01 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -720,7 +720,7 @@ class MiniMaxH3Pipeline:
+         ``num_sigmas - 1`` forwards on the schedules the weights were released with (:data:`SOUND_SHIFTS`). The video
+         (:func:`sound_canvas`) is there to give the sound a course of events and is dropped: without one, lines were said twice.
+         """
+-        from .streaming import dit_buffer_cache_mb
++        from .streaming import dit_buffer_cache_at_least, dit_buffer_cache_mb
+         from .video_vae import decode_buffer_cache
+ 
+         video_sched, audio_sched = (MiniMaxH3Scheduler(shift=shift) for shift in SOUND_SHIFTS)
+@@ -738,7 +738,7 @@ class MiniMaxH3Pipeline:
+         if verbose:
+             print(f"sound first: {len(pairs)} forwards at {canvas[1]}x{canvas[0]}, {layout.sequence_length:,} rows, "
+                   f"{Path(lora).name}", flush=True)
+-        with self._with_lora(lora):
++        with self._with_lora(lora), dit_buffer_cache_at_least(SOUND_CACHE_MB):
+             self._ensure_cache(table, drop_adaln, verbose)
+             refined = None
+             if cache_text_conditioning:
+@@ -747,7 +747,7 @@ class MiniMaxH3Pipeline:
+             for i, (t, at) in enumerate(pairs):
+                 started = time.perf_counter()
+                 # for each forward: the guard below takes the cache away
+-                with decode_buffer_cache(max(SOUND_CACHE_MB, dit_buffer_cache_mb())):
++                with decode_buffer_cache(dit_buffer_cache_mb()):
+                     video_pred, audio_pred = profiled_call(
+                         "pipeline.dit_forward_step",
+                         "dit_forward_total",
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index 858e809..3574377 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import json
++from contextlib import contextmanager
+ from pathlib import Path
+ 
+ import mlx.core as mx
+@@ -54,6 +55,17 @@ def dit_buffer_cache_mb() -> float:
+     return _DIT_BUFFER_CACHE_MB
+ 
+ 
++@contextmanager
++def dit_buffer_cache_at_least(limit_mb: float):
++    """A larger ``--dit-cache-mb`` for forwards over few rows; at 0 every block load empties the cache."""
++    before = dit_buffer_cache_mb()
++    set_dit_buffer_cache_mb(max(before, float(limit_mb)))
++    try:
++        yield
++    finally:
++        set_dit_buffer_cache_mb(before)
++
++
+ # --dit-resident-gb: keep each block's loaded tensors (and its W8A8 projections) after its first forward,
+ # up to this many GB, so later forwards reuse them instead of reading the checkpoint again. A few forwards
+ # over a short sequence (a voice line on a 32x32 canvas) are dominated by those re-reads. The tensors are
+diff --git a/tests/test_sound_first.py b/tests/test_sound_first.py
+index ec49c74..8bed192 100644
+--- a/tests/test_sound_first.py
++++ b/tests/test_sound_first.py
+@@ -18,6 +18,7 @@ from test_audio_extra import AUDIO_LATENTS, CHANNELS, DRAFT_HW, FRAMES, FULL_HW,
+ 
+ from minimax_h3_mlx import pipeline as P
+ from minimax_h3_mlx.packing import build_packed_sequence
++from minimax_h3_mlx.streaming import dit_buffer_cache_mb
+ 
+ MLX_DEFAULT_DEVICE = "cpu"
+ 
+@@ -113,7 +114,7 @@ def test_every_forward_keeps_freed_buffers_although_the_guard_takes_the_cache_aw
+         def __call__(self, *args, **kw):
+             now = mx.set_cache_limit(0)
+             mx.set_cache_limit(now)
+-            limits.append(now)
++            limits.append((now, dit_buffer_cache_mb()))  # the second one: at 0 every block load empties the cache
+             return super().__call__(*args, **kw)
+ 
+     pipe = sound_pipe(Dit())
+@@ -122,7 +123,8 @@ def test_every_forward_keeps_freed_buffers_although_the_guard_takes_the_cache_aw
+     before = mx.set_cache_limit(0)  # as in a --low-memory run
+     try:
+         make_sound(pipe)
+-        assert limits == [P.SOUND_CACHE_MB * 2**20] * 4 and mx.set_cache_limit(0) == 0
++        assert limits == [(P.SOUND_CACHE_MB * 2**20, P.SOUND_CACHE_MB)] * 4
++        assert mx.set_cache_limit(0) == 0 and dit_buffer_cache_mb() == 0
+     finally:
+         mx.set_cache_limit(before)
+ 

@@ -1,0 +1,599 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:15:59 +0800
+Subject: [PATCH] Sound first: a swap back that cannot fail, and the review's
+ other points
+
+- The picture's adapter is put back as it was, without reading it again.
+  Before, an error at that moment left a kept worker drawing every later
+  picture with the sound's adapter.
+- The kept blocks are an option now (--sound-resident-gb, off): 7 GB is
+  more than a whole run takes without a buffer cache.
+- --sound-lora takes the place of the preset's extra audio step, needs
+  --turbo-lora and a streamed transformer on the command line, and works
+  with --no-low-memory --stream-blocks.
+- Tests: whole runs on a tiny model, a kept worker against fresh runs
+  and after failures; the buffer cache of each clip.
+- Quality pages: complete tables, no claim beyond them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/clip-worker.md               |   2 +-
+ docs/quality.md                   |  24 ++++---
+ docs/quality.zh-CN.md             |  21 +++---
+ docs/quality.zh-TW.md             |  21 +++---
+ minimax_h3_mlx/generate_cli.py    |  17 ++++-
+ minimax_h3_mlx/pipeline.py        |  34 +++++----
+ minimax_h3_mlx/streaming.py       |  10 +++
+ tests/conftest.py                 |   1 +
+ tests/test_generate_cli_preset.py |   2 +-
+ tests/test_sound_first.py         | 116 ++++++++++++++++++++++++++++--
+ tests/test_video_vae_encode.py    |   2 -
+ tests/test_worker.py              |  11 +++
+ 12 files changed, 209 insertions(+), 52 deletions(-)
+
+diff --git a/docs/clip-worker.md b/docs/clip-worker.md
+index 07d5a61..a001fc4 100644
+--- a/docs/clip-worker.md
++++ b/docs/clip-worker.md
+@@ -15,7 +15,7 @@ unless the worker is run; a plain `generate.py` run is unchanged.
+ | `--keep-text-encoder` | the 4-bit text encoder's layers (fast stream; about 13 GB) |
+ 
+ A clip's own arguments are its prompt, seed, duration, canvas (`--resolution` / `--width` / `--height` / `--aspect`,
+-`--draft-resolution`), output, reference audio, profile file and `--ai-label`; any other argument that differs from the first
++`--draft-resolution`), output, reference audio, profile file, `--dit-cache-mb` and `--ai-label`; any other argument that differs from the first
+ clip's is refused (the worker would otherwise run it on a pipeline loaded for different settings).
+ 
+ Two ways to talk to it, one JSON object per line each way:
+diff --git a/docs/quality.md b/docs/quality.md
+index 618df96..08a768d 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -34,7 +34,7 @@ On the fox prompt, which asks for no sound, the audio step changes the ambience
+ sound. It also nudges the joint video latent: against the same run without the step, the video has a PSNR of
+ 28.8 dB, with the same composition to the eye.
+ 
+-## Sound first: no rumble, and every word in 10 s clips
++## Sound first: less rumble, and the right words in 10 s clips
+ 
+ The extra step has two faults that the scores above do not show. A low rumble lies under the clip: the energy below 150 Hz is
+ 28 to 40 dB, against -2 to 22 dB with the 4-step LoRA on the same prompts. And in 10 s clips words were lost or made up: the
+@@ -46,20 +46,24 @@ further step makes the rumble about 6 dB louder.
+ very small video (160x96) that is dropped; the 2-step LoRA then draws the picture to the finished sound, so the lips follow it:
+ 
+ ```
+---turbo-lora pdmd/2nfe/lora_model_0.safetensors ... --sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX
++--turbo-lora models/pdmd_2NFE_lora/lora_model_0.safetensors --turbo-lora-alpha 128 \
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --sound-resident-gb 7
+ ```
+ 
+-It replaces `--audio-extra-steps` and its context option. Sound alone, four spoken 10 s scenes with five seeds each:
++It takes the place of `--audio-extra-steps` and its context option, also in a preset. `--sound-resident-gb` keeps that much of the
++DiT loaded during these short forwards only (same output); leave it out when memory is tight. Sound alone, four spoken 10 s
++scenes with five seeds each:
+ 
+ | Video next to the sound | Character error rate | Clips with a wrong word | DNSMOS OVRL |
+ |---|---:|---:|---:|
+-| 32x32 | 0.023 | 2 of 20 | |
+-| **160x96** (used) | **0.009** | **1 of 19** | 3.06 |
+-| 256x160 | 0.011 | 1 of 20 | |
+-| 320x192 | 0.014 | 2 of 20 | |
++| 32x32 | 0.023 | 2 of 20 | 2.96 |
++| **160x96** (used) | **0.008** | **1 of 20** | 3.04 |
++| 256x160 | 0.010 | 1 of 20 | 3.00 |
++| 320x192 | 0.014 | 2 of 20 | 2.99 |
+ 
+-In whole clips (5 and 10 s, a Mandarin and an English line) every word was right, DNSMOS OVRL rose from 2.75 to 3.13 (5 s) and
+-from 2.23 to 3.02 (10 s), and the SyncNet offset stayed between -1 and 0 frames.
++In whole clips (one seed each) a Mandarin line at 5 and 10 s and an English one at 10 s had every word right; a third 10 s scene
++said four characters twice. DNSMOS OVRL rose from 2.75 to 3.13 (5 s) and from 2.23 to 3.02 (10 s), the energy below 150 Hz in
++those three clips was -15, -1 and 10 dB, and the SyncNet offset stayed between -1 and 0 frames.
+ 
+ ## Dark strokes on faces after a draft
+ 
+@@ -89,7 +93,7 @@ clip take the picture's colours:
+ 
+ ```
+ --resolution 864x480 --draft-resolution 864x480 --draft-upsample dct --draft-carry-noise \
+---sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
+ ```
+ 
+ `--picture-match-tone` is there because this LoRA draws a clip warmer and harder than its picture. It compares the first
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index ac5aabc..e847efc 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -29,7 +29,7 @@
+ 狐狸提示词没有要求声音，加入音频步后，环境音变得更有音调、更偏低频。它也会轻微改变联合的视频潜变量：与不加这一步的
+ 同一次运行相比，视频 PSNR 为 28.8 dB，肉眼看构图相同。
+ 
+-## 先做声音：没有低频轰鸣，10 秒的视频一字不漏
++## 先做声音：低频轰鸣变小，10 秒的视频台词正确
+ 
+ 多出来的那一步有两个毛病，上面的分数看不出来。第一，视频底下有低沉的轰鸣：150 Hz 以下的能量是 28–40 dB，同样的提示词用四步
+ LoRA 只有 -2–22 dB。第二，10 秒的视频会漏字或多出没写的字：同一句台词的字错率 0.44，换别的调度也在 0.17–0.67。原因在调度：
+@@ -39,19 +39,22 @@ LoRA 只有 -2–22 dB。第二，10 秒的视频会漏字或多出没写的字
+ 做好的声音画画面，所以口型跟着声音走：
+ 
+ ```
+---turbo-lora pdmd/2nfe/lora_model_0.safetensors ... --sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX
++--turbo-lora models/pdmd_2NFE_lora/lora_model_0.safetensors --turbo-lora-alpha 128 \
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --sound-resident-gb 7
+ ```
+ 
+-它取代 `--audio-extra-steps` 和它的 context 选项。只做声音的比较：四个有台词的 10 秒场景，各五个种子：
++它取代 `--audio-extra-steps` 和它的 context 选项，用预设组合时也一样。`--sound-resident-gb` 只在这几次很短的前向期间，把这么多 GB 的 DiT
++留在内存（输出相同）；内存很紧就不要加。只做声音的比较：四个有台词的 10 秒场景，各五个种子：
+ 
+ | 声音旁边的视频 | 字错率 | 有错字的视频 | DNSMOS OVRL |
+ |---|---:|---:|---:|
+-| 32x32 | 0.023 | 20 段里 2 段 | |
+-| **160x96**（采用） | **0.009** | **19 段里 1 段** | 3.06 |
+-| 256x160 | 0.011 | 20 段里 1 段 | |
+-| 320x192 | 0.014 | 20 段里 2 段 | |
++| 32x32 | 0.023 | 20 段里 2 段 | 2.96 |
++| **160x96**（采用） | **0.008** | **20 段里 1 段** | 3.04 |
++| 256x160 | 0.010 | 20 段里 1 段 | 3.00 |
++| 320x192 | 0.014 | 20 段里 2 段 | 2.99 |
+ 
+-完整的视频（5 秒和 10 秒，一句中文、一句英文）每个字都对；DNSMOS OVRL 从 2.75 升到 3.13（5 秒）、从 2.23 升到 3.02（10 秒），
++完整的视频（各一个种子）：一句中文的 5 秒和 10 秒、一句英文的 10 秒，每个字都对；第三个 10 秒场景有四个字讲了两次。
++DNSMOS OVRL 从 2.75 升到 3.13（5 秒）、从 2.23 升到 3.02（10 秒）；前三段视频 150 Hz 以下的能量是 -15、-1、10 dB，
+ SyncNet 偏移保持在 -1 到 0 帧。
+ 
+ ## 草稿之后，脸上的黑色笔画
+@@ -78,7 +81,7 @@ SyncNet 偏移保持在 -1 到 0 帧。
+ 
+ ```
+ --resolution 864x480 --draft-resolution 864x480 --draft-upsample dct --draft-carry-noise \
+---sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
+ ```
+ 
+ 需要 `--picture-match-tone`，是因为这个 LoRA 画出来的视频比原图暖、对比也重。它拿第一帧和图片比对，算出一个小幅的颜色调整，每一帧都套用同一个。
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 91a9e7c..3bee54c 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -29,7 +29,7 @@
+ 狐狸提示詞沒有要求任何聲音；在這個提示詞上，純音訊去噪步會把環境音變成更有音調、偏低頻的聲音。它也會輕微
+ 影響影音聯合的影片 latent：與同一設定但不加這一步的執行相比，影片 PSNR 為 28.8 dB，肉眼看構圖相同。
+ 
+-## 先做聲音：沒有低頻轟聲，10 秒的片子一字不漏
++## 先做聲音：低頻轟聲變小，10 秒的片子台詞正確
+ 
+ 多出來的那一步有兩個毛病，上面的分數看不出來。第一，片子底下有低沉的轟聲：150 Hz 以下的能量是 28–40 dB，同樣的提示詞用四步
+ LoRA 只有 -2–22 dB。第二，10 秒的片子會漏字或多出沒寫的字：同一句台詞的字錯率 0.44，換別的排程也在 0.17–0.67。原因在排程：
+@@ -39,19 +39,22 @@ LoRA 只有 -2–22 dB。第二，10 秒的片子會漏字或多出沒寫的字
+ 做好的聲音畫畫面，所以嘴型跟著聲音走：
+ 
+ ```
+---turbo-lora pdmd/2nfe/lora_model_0.safetensors ... --sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX
++--turbo-lora models/pdmd_2NFE_lora/lora_model_0.safetensors --turbo-lora-alpha 128 \
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --sound-resident-gb 7
+ ```
+ 
+-它取代 `--audio-extra-steps` 和它的 context 選項。只做聲音的比較：四個有台詞的 10 秒場景，各五個種子：
++它取代 `--audio-extra-steps` 和它的 context 選項，用預設組合時也一樣。`--sound-resident-gb` 只在這幾次很短的前向期間，把這麼多 GB 的 DiT
++留在記憶體（輸出相同）；記憶體很緊就不要加。只做聲音的比較：四個有台詞的 10 秒場景，各五個種子：
+ 
+ | 聲音旁邊的影片 | 字錯率 | 有錯字的片子 | DNSMOS OVRL |
+ |---|---:|---:|---:|
+-| 32x32 | 0.023 | 20 支裡 2 支 | |
+-| **160x96**（採用） | **0.009** | **19 支裡 1 支** | 3.06 |
+-| 256x160 | 0.011 | 20 支裡 1 支 | |
+-| 320x192 | 0.014 | 20 支裡 2 支 | |
++| 32x32 | 0.023 | 20 支裡 2 支 | 2.96 |
++| **160x96**（採用） | **0.008** | **20 支裡 1 支** | 3.04 |
++| 256x160 | 0.010 | 20 支裡 1 支 | 3.00 |
++| 320x192 | 0.014 | 20 支裡 2 支 | 2.99 |
+ 
+-完整的片子（5 秒和 10 秒，一句中文、一句英文）每個字都對；DNSMOS OVRL 從 2.75 升到 3.13（5 秒）、從 2.23 升到 3.02（10 秒），
++完整的片子（各一個種子）：一句中文的 5 秒和 10 秒、一句英文的 10 秒，每個字都對；第三個 10 秒場景有四個字講了兩次。
++DNSMOS OVRL 從 2.75 升到 3.13（5 秒）、從 2.23 升到 3.02（10 秒）；前三支片子 150 Hz 以下的能量是 -15、-1、10 dB，
+ SyncNet 偏移維持在 -1 到 0 影格。
+ 
+ ## 草稿之後，臉上的黑色筆畫
+@@ -78,7 +81,7 @@ SyncNet 偏移維持在 -1 到 0 影格。
+ 
+ ```
+ --resolution 864x480 --draft-resolution 864x480 --draft-upsample dct --draft-carry-noise \
+---sound-lora MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
++--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first --picture-match-tone
+ ```
+ 
+ 需要 `--picture-match-tone`，是因為這個 LoRA 畫出來的片子比原圖暖、對比也重。它拿第一格和圖片比對，算出一個小幅的顏色調整，每一格都套用同一個。
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index ec6256c..9622094 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -472,6 +472,14 @@ def build_parser() -> argparse.ArgumentParser:
+         metavar="N",
+         help="sigma points of --sound-lora, like --steps: 5 (default) is 4 forwards",
+     )
++    parser.add_argument(
++        "--sound-resident-gb",
++        type=float,
++        default=0.0,
++        metavar="GB",
++        help="with --sound-lora: keep up to this many GB of DiT blocks loaded during the sound's forwards only (same output; "
++        "0 = off). They are short, so most of their time is the reading of the blocks",
++    )
+     parser.add_argument("--memory-limit-gb", type=float, default=16.0, help="MLX allocation guideline for --low-memory")
+     parser.add_argument(
+         "--memory-pressure-guard",
+@@ -1034,6 +1042,8 @@ def resolve_args(
+     if any(dest_of[flag] in explicit and str(getattr(args, dest_of[flag])) != cli_presets.preset_default(name, flag)
+            for flag in cli_presets.DECODER_CHECKED_WITH):
+         unmet |= {dest_of[flag] for flag in cli_presets.DECODER_SWITCHES}
++    if args.sound_lora:  # it takes the place of the extra step
++        unmet |= {"audio_extra_steps", "audio_extra_context"}
+     for flag, value in cli_presets.preset_flags(name, models_dir, chip, cell):
+         dest = dest_of[flag]
+         if dest in explicit or dest in unmet or (dest == "resolution" and canvas_given):
+@@ -1256,6 +1266,10 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Ma
+                 parser.error(f"--sound-lora cannot be combined with {flag}")
+         if args.sound_steps < 2:
+             parser.error("--sound-steps must be at least 2")
++        if args.sound_resident_gb < 0:
++            parser.error("--sound-resident-gb must be >= 0")
++        if not args.turbo_lora or not (args.low_memory or args.stream_blocks):
++            parser.error("--sound-lora needs --turbo-lora for the picture and a streamed transformer (--low-memory or --stream-blocks)")
+     if args.draft_resolution is None:
+         if args.draft_steps is not None or args.refine_sigma is not None or args.refine_steps is not None:
+             parser.error("--draft-steps / --refine-sigma / --refine-steps need --draft-resolution")
+@@ -1661,7 +1675,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 if args.audio_extra_steps
+                 else {}
+             ),
+-            **({"sound_lora": args.sound_lora, "sound_steps": args.sound_steps} if args.sound_lora else {}),
++            **({"sound_lora": args.sound_lora, "sound_steps": args.sound_steps,
++                "sound_resident_gb": args.sound_resident_gb} if args.sound_lora else {}),
+             **drive_kwargs,
+             **({"video_sink": video_sink} if video_sink is not None else {}),
+         )
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index c93a61a..20a6d18 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -64,9 +64,6 @@ SOUND_SHIFTS = (PipelineConfig.sigma_shift_video, PipelineConfig.sigma_shift_aud
+ # Its forwards keep at least this much of the freed buffers (MB; --dit-cache-mb if that is larger), enough for one block and its
+ # few rows: M5 Ultra, a 10 s clip, 3.4 -> 0.9 s for each forward, no higher peak for the run.
+ SOUND_CACHE_MB = 2048
+-# A forward over so few rows is mostly the reading of the blocks, so this much of them (GB) stays loaded from one to the next. With
+-# the small canvas that is no more memory than the picture's forwards take.
+-SOUND_KEEP_GB = 7.0
+ 
+ 
+ def sound_canvas(height: int, width: int) -> tuple[int, int]:
+@@ -464,6 +461,9 @@ class MiniMaxH3Pipeline:
+         pipeline._audio_true_peak_db = float(audio_true_peak_db)
+         pipeline._audio_loudness_max_gain_db = audio_loudness_max_gain_db
+         pipeline._block_provider = block_provider
++        pipeline._turbo_lora_path = Path(turbo_lora_path) if turbo_lora_path else None
++        pipeline._turbo_lora_alpha = turbo_lora_alpha
++        pipeline._turbo_lora_scale = turbo_lora_scale
+         pipeline._stream_block_group_size = stream_block_group_size
+         pipeline.set_dense_dequant_profile(
+             dense_dequant_profile,
+@@ -704,24 +704,23 @@ class MiniMaxH3Pipeline:
+     def _with_lora(self, path):
+         """Another Turbo adapter in the streamed DiT for a while. The modulation cache belongs to an adapter, so it is dropped
+         on both ways."""
+-        def use(path, alpha, scale):
+-            self._block_provider.set_turbo_lora(path, alpha=alpha, scale=scale)
+-            self._turbo_lora_path, self._turbo_lora_alpha, self._turbo_lora_scale = Path(path), alpha, scale
+-            self._cache = self._cache_timesteps = None
+-
+         before = self._turbo_lora_path, self._turbo_lora_alpha, self._turbo_lora_scale
+-        use(path, None, 1.0)
+         try:
+-            yield
++            with self._block_provider.other_turbo_lora(path):
++                self._turbo_lora_path, self._turbo_lora_alpha, self._turbo_lora_scale = Path(path), None, 1.0
++                self._cache = self._cache_timesteps = None
++                yield
+         finally:
+-            use(*before)
++            self._turbo_lora_path, self._turbo_lora_alpha, self._turbo_lora_scale = before
++            self._cache = self._cache_timesteps = None
+ 
+     def _denoise_sound(self, lora, num_sigmas, audio_noise, embeds, text_token_tags, num_latent_frames, num_audio_latents,
+-                       canvas, seed, *, drop_adaln, cache_text_conditioning, verbose):
++                       canvas, seed, *, keep_gb, drop_adaln, cache_text_conditioning, verbose):
+         """The clip's audio rows from ``audio_noise``, denoised by the adapter at ``lora`` next to a very small video.
+ 
+         ``num_sigmas - 1`` forwards on the schedules the weights were released with (:data:`SOUND_SHIFTS`). The video
+-        (:func:`sound_canvas`) is there to give the sound a course of events and is dropped: without one, lines were said twice.
++        (:func:`sound_canvas`) is there to give the sound a course of events and is dropped: without one, a line was said twice.
++        ``keep_gb``: this much of the blocks stays loaded from one of these forwards to the next.
+         """
+         from .streaming import dit_buffer_cache_at_least, dit_buffer_cache_mb
+         from .video_vae import decode_buffer_cache
+@@ -741,7 +740,7 @@ class MiniMaxH3Pipeline:
+         if verbose:
+             print(f"sound first: {len(pairs)} forwards at {canvas[1]}x{canvas[0]}, {layout.sequence_length:,} rows, "
+                   f"{Path(lora).name}", flush=True)
+-        with self._with_lora(lora), dit_buffer_cache_at_least(SOUND_CACHE_MB), self._block_provider.keep_blocks(SOUND_KEEP_GB):
++        with self._with_lora(lora), dit_buffer_cache_at_least(SOUND_CACHE_MB), self._block_provider.keep_blocks(keep_gb):
+             self._ensure_cache(table, drop_adaln, verbose)
+             refined = None
+             if cache_text_conditioning:
+@@ -1331,6 +1330,7 @@ class MiniMaxH3Pipeline:
+         picture_match_tone: bool = False,
+         sound_lora: str | Path | None = None,
+         sound_steps: int = 5,
++        sound_resident_gb: float = 0.0,
+         decode_video: bool = True,
+         decode_audio: bool = True,
+         drive_audio: np.ndarray | None = None,
+@@ -1394,6 +1394,8 @@ class MiniMaxH3Pipeline:
+                 in ``sound_steps - 1`` forwards next to a very small video that is dropped. The picture's forwards then see it clean
+                 (``t = 1``) and never step it, as with ``drive_audio``. For a two-step picture adapter, whose own sound adds a
+                 rumble and, in long clips, loses words. Text and keyframe runs on a streamed DiT with a Turbo adapter.
++            sound_resident_gb: keep up to this many GB of DiT blocks loaded during those forwards only. Their few rows leave
++                the memory free, and most of their time is the reading of the blocks. Same output.
+             decode_video: ``False`` skips the video VAE (load and decode): ``result.video`` is
+                 ``None``. For sound-only requests, e.g. a voice line on a 32x32 canvas.
+             decode_audio: ``False`` skips the audio VAE decode: ``result.audio`` is ``None``.
+@@ -1445,6 +1447,8 @@ class MiniMaxH3Pipeline:
+                 raise ValueError("sound_lora finishes the sound before the picture: no audio_extra_steps and no refine_sigma")
+             if int(sound_steps) < 2:
+                 raise ValueError(f"sound_steps counts sigmas: at least 2, got {sound_steps}")
++            if float(sound_resident_gb) < 0:
++                raise ValueError(f"sound_resident_gb must be >= 0, got {sound_resident_gb}")
+             if self._turbo_lora_path is None or not (self._low_memory or self._block_provider is not None):
+                 raise ValueError("sound_lora needs a Turbo adapter for the picture and streamed blocks")
+         drive_rows = None
+@@ -1805,7 +1809,7 @@ class MiniMaxH3Pipeline:
+         if sound_lora is not None:
+             audio_rows = self._denoise_sound(
+                 sound_lora, int(sound_steps), audio_rows, prompt_embeds.astype(mx.bfloat16), text_token_tags, num_latent_frames,
+-                num_audio_latents, sound_canvas(height, width), seed, drop_adaln=drop_adaln,
++                num_audio_latents, sound_canvas(height, width), seed, keep_gb=float(sound_resident_gb), drop_adaln=drop_adaln,
+                 cache_text_conditioning=cache_text_conditioning, verbose=verbose,
+             )
+             if draft:  # clean at every forward, like a reference clip
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index 0d85a8e..578a643 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -265,6 +265,16 @@ class QuantizedBlockProvider:
+             self.final_lora = None
+         self.refiner_loras = self.turbo_lora.load_refiners()
+ 
++    @contextmanager
++    def other_turbo_lora(self, path: str | Path, *, alpha: float | None = None, scale: float = 1.0):
++        """Another adapter for a while. The one before is put back as it is, nothing is read again, so that cannot fail."""
++        before = self.turbo_lora, self.final_lora, self.refiner_loras
++        try:
++            self.set_turbo_lora(path, alpha=alpha, scale=scale)
++            yield
++        finally:
++            self.turbo_lora, self.final_lora, self.refiner_loras = before
++
+     @property
+     def block_count(self) -> int:
+         return self.config.num_layers
+diff --git a/tests/conftest.py b/tests/conftest.py
+index def3827..1f661f6 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -29,6 +29,7 @@ METAL_TESTS = {
+     "test_fast_exact_switches": None,
+     "test_image_pipeline": {"test_decoder_w8a8_cache"},
+     "test_macsol_metal": None,
++    "test_video_vae_encode": {"test_same_bits_on_the_gpu"},
+     "test_w8a8_splitk": None,
+ }
+ 
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index f31a85f..537bee4 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -49,7 +49,7 @@ P = "A fox runs through a forest."
+ PROJECT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv_json": False,
+             "hold_tail": None, "save_tail": None, "context_match_tone": False, "picture_match_tone": False,
+-            "sound_lora": None, "sound_steps": 5,
++            "sound_lora": None, "sound_steps": 5, "sound_resident_gb": 0.0,
+             # the exact fast-path switches (default off)
+             "sdpa_serial_heads_min_rows": 0, "video_vae_no_block_eval": False, "w8a8_fused_residual": False,
+             "w8a8_fused_swiglu_quant": False, "w8a8_fused_adaln_quant": False,
+diff --git a/tests/test_sound_first.py b/tests/test_sound_first.py
+index 37b22e8..52a3b47 100644
+--- a/tests/test_sound_first.py
++++ b/tests/test_sound_first.py
+@@ -37,6 +37,15 @@ class Provider:
+         self.now = (str(path), alpha, scale)
+         self.log.append(self.now)
+ 
++    @contextmanager
++    def other_turbo_lora(self, path):
++        before = self.now
++        try:
++            self.set_turbo_lora(path)
++            yield
++        finally:
++            self.now = before
++
+     @contextmanager
+     def keep_blocks(self, limit_gb):
+         self.kept = limit_gb
+@@ -61,7 +70,7 @@ def sound_pipe(dit):
+ def make_sound(pipe, sigmas=5, cached=False):
+     noise = mx.random.normal((AUDIO_LATENTS * 2, 32), key=mx.random.key(3))
+     rows = pipe._denoise_sound(SOUND, sigmas, noise, mx.zeros((1, 5, 8)), TEXT_TAGS, FRAMES, AUDIO_LATENTS,
+-                               P.sound_canvas(480, 864), 7, drop_adaln=True, cache_text_conditioning=cached, verbose=False)
++                               P.sound_canvas(480, 864), 7, keep_gb=7.0, drop_adaln=True, cache_text_conditioning=cached, verbose=False)
+     return noise, rows
+ 
+ 
+@@ -106,7 +115,7 @@ def test_the_other_adapter_is_in_only_while_the_sound_is_made():
+ 
+     pipe.dit = Dit()
+     make_sound(pipe)
+-    assert during == [((SOUND, None, 1.0), P.SOUND_KEEP_GB)] * 4 and pipe._block_provider.kept == 0
++    assert during == [((SOUND, None, 1.0), 7.0)] * 4 and pipe._block_provider.kept == 0
+     cache, adapter, _ = pipe.seen[0]
+     assert cache is None and adapter == (SOUND, None, 1.0)  # built for this adapter, not taken from the picture's
+     assert pipe._block_provider.now == (str(PICTURE), 128, 1.0)
+@@ -202,14 +211,113 @@ def test_the_command_line(capsys):
+ 
+     def parse(*more):
+         return parse_args(["a fox", "--checkpoint", "/no/ckpt", "--resolution", "864x480", "--steps", "3", "--no-block-cache",
+-                           "--sound-lora", SOUND, *more], env={})
++                           "--turbo-lora", "/adapters/two-step.safetensors", "--sound-lora", SOUND, *more], env={})
+ 
+     args = parse("--draft-resolution", "576x320")
+     assert (args.sound_lora, args.sound_steps) == (SOUND, 5)
+     for flag, *more in (("--audio-extra-steps", "--draft-resolution", "576x320", "--audio-extra-steps", "1"),
+                         ("--refine-sigma", "--draft-resolution", "576x320", "--draft-steps", "2", "--refine-sigma", "0.8"),
+                         ("--drive-audio", "--drive-audio", "a.wav"), ("--ref-image", "--ref-image", "a.png"),
+-                        ("--audio-only", "--audio-only", "--output", "a.wav"), ("--sound-steps", "--sound-steps", "1")):
++                        ("--audio-only", "--audio-only", "--output", "a.wav"), ("--sound-steps", "--sound-steps", "1"),
++                        ("--sound-resident-gb", "--sound-resident-gb", "-1"),
++                        ("needs --turbo-lora", "--turbo-lora", ""), ("streamed transformer", "--no-low-memory", "--no-stream-blocks")):
+         with pytest.raises(SystemExit):
+             parse(*more)
+         assert flag in capsys.readouterr().err
++
++
++# -- the whole run, on a tiny streamed DiT with two real adapter files; only the text encoder and the decoders are stand-ins ----------
++
++
++@pytest.fixture
++def tiny(tmp_path, monkeypatch):
++    import json
++
++    import minimax_h3_mlx.load as load
++    import minimax_h3_mlx.text_encoder as text
++    from minimax_h3_mlx.config import TAG_TEXT, PipelineConfig
++    from minimax_h3_mlx.dit import MiniMaxH3DiT
++    from minimax_h3_mlx.quantize import QuantConfig, quantize_dit
++    from test_streaming_block import write_checkpoint
++    from test_turbo_lora import config, write_lora
++
++    mx.random.seed(0)
++    cfg = config()
++    model = MiniMaxH3DiT(cfg)
++    quantize_dit(model, QuantConfig(bits=8, group_size=32, quantize_adaln=True, adaln_bits=8))
++    (tmp_path / "dit").mkdir()
++    write_checkpoint(tmp_path / "dit", model, cfg)
++    (tmp_path / "dit/quant_config.json").write_text(json.dumps({"bits": 8, "group_size": 32, "quantize_adaln": True, "adaln_bits": 8}))
++    for name in ("picture", "sound"):
++        write_lora(tmp_path / f"{name}.safetensors", cfg)
++
++    class Text:
++        def __init__(self, *args, **kw):
++            pass
++
++        def encode(self, prompt, images=None, references=None):
++            rows = np.random.default_rng(len(prompt)).standard_normal((1, 9 + len(prompt), cfg.text_dim)).astype(np.float32)
++            return mx.array(rows).astype(mx.bfloat16), np.full(rows.shape[1], TAG_TEXT, dtype=np.int64)
++
++    monkeypatch.setattr(text, "MiniMaxH3TextEncoder", Text)
++    monkeypatch.setattr(load, "load_audio_vae", lambda *args, **kw: None)
++    monkeypatch.setattr(P, "_load_decode_video_vae", lambda *args, **kw: None)
++
++    def pipe(keep=False):
++        p = P.MiniMaxH3Pipeline(None, None, None, None, PipelineConfig(sigma_shift_video=12.0, sigma_shift_audio=6.0))
++        p._dit_config = cfg
++        p._video_config = SimpleNamespace(latent_channels=4, spatial_compression_ratio=16, latents_mean=[0.0] * 4, latents_std=[1.0] * 4)
++        p._audio_config = SimpleNamespace(latent_channels=8, sampling_rate=32000, hop_length=800, latents_mean=[0.0] * 8, latents_std=[1.0] * 8)
++        p._low_memory, p._checkpoint_root, p._dit_path, p._text_encoder_path = True, tmp_path, tmp_path / "dit", tmp_path
++        p._turbo_lora_path, p._turbo_lora_alpha, p._turbo_lora_scale = tmp_path / "picture.safetensors", 128.0, 1.0
++        p._stream_block_group_size, p._memory_pressure_guard = 1, False
++        p._decode_video = lambda rows, *shape: np.array(rows.astype(mx.float32))
++        p._decode_audio = lambda rows, count: np.array(rows.astype(mx.float32))
++        if keep:
++            p.set_keep_loaded(dit=True, audio_vae=True, video_vae=True, text_encoder=True)
++        return p
++
++    def run(p, prompt="abc", seconds=0.25, sound=True, **kw):
++        size = dict(height=64, width=96, draft_height=32, draft_width=64, draft_upsample="dct", draft_carry_noise=True)
++        if sound:
++            size.update(sound_lora=tmp_path / "sound.safetensors", sound_resident_gb=1.0)
++        result = p(prompt, duration_seconds=seconds, seed=3, num_inference_steps=3, verbose=False, **{**size, **kw})
++        return result.video, result.audio
++    return pipe, run
++
++
++def same(a, b):
++    return all(np.array_equal(x, y) for x, y in zip(a, b))
++
++
++def test_a_kept_worker_gives_the_clips_of_fresh_runs(tiny):
++    pipe, run = tiny
++    clips = [dict(), dict(prompt="abcdefghij", seconds=1.0, draft_height=64, draft_width=96), dict(sound=False),
++             dict(draft_height=None, draft_width=None, draft_upsample="bilinear", draft_carry_noise=False), dict()]
++    fresh = [run(pipe(), **kw) for kw in clips]
++    assert same(fresh[0], fresh[4]) and not same(fresh[0], fresh[2])  # the option does something
++    kept = pipe(keep=True)
++    for want, kw in zip(fresh, clips):
++        assert same(run(kept, **kw), want), kw
++
++
++def test_a_kept_worker_is_right_again_after_a_failure(tiny):
++    pipe, run = tiny
++    with_sound, without = run(pipe()), run(pipe(), sound=False)
++    kept = pipe(keep=True)
++    run(kept)
++    provider = kept._kept["dit"][1]
++    for name, at in (("load_block", 7), ("load_block", 1), ("set_turbo_lora", 1)):
++        real, calls = getattr(provider, name), []
++
++        def broken(*args, **kw):
++            calls.append(args)
++            if len(calls) == at:
++                raise OSError("too many open files")
++            return real(*args, **kw)
++        setattr(provider, name, broken)
++        with pytest.raises(OSError, match="too many"):
++            run(kept)
++        setattr(provider, name, real)
++        assert kept._turbo_lora_path.name == "picture.safetensors" and not provider._resident
++        assert same(run(kept, sound=False), without) and same(run(kept), with_sound), name
+diff --git a/tests/test_video_vae_encode.py b/tests/test_video_vae_encode.py
+index 45e50da..746bc8b 100644
+--- a/tests/test_video_vae_encode.py
++++ b/tests/test_video_vae_encode.py
+@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT))
+ 
+ import mlx.core as mx  # noqa: E402
+ import numpy as np  # noqa: E402
+-import pytest  # noqa: E402
+ 
+ MLX_DEFAULT_DEVICE = "cpu"  # tests/conftest.py
+ 
+@@ -71,7 +70,6 @@ def test_the_kept_latents_do_not_need_the_other_frames():
+     compare_with_whole_chunks(exact=False)
+ 
+ 
+-@pytest.mark.skipif(not mx.metal.is_available(), reason="needs the Metal GPU")
+ def test_same_bits_on_the_gpu():
+     previous = mx.default_device()
+     mx.set_default_device(mx.gpu)
+diff --git a/tests/test_worker.py b/tests/test_worker.py
+index 3de0e5c..2046d97 100644
+--- a/tests/test_worker.py
++++ b/tests/test_worker.py
+@@ -158,6 +158,17 @@ def test_the_canvas_is_per_clip_and_the_video_vae_kept_on_request(fake, tmp_path
+     assert FakePipe.built == 1 and w.pipe.keep["video_vae"] is True
+ 
+ 
++def test_the_buffer_cache_is_per_clip_and_set_anew_by_each(fake, tmp_path, monkeypatch):
++    from minimax_h3_mlx.streaming import dit_buffer_cache_mb
++
++    seen, call = [], FakePipe.__call__
++    monkeypatch.setattr(FakePipe, "__call__", lambda self, prompt, **kw: (seen.append(dit_buffer_cache_mb()), call(self, prompt, **kw))[1])
++    w = worker_module.Worker()
++    for n, more in enumerate(([], ["--dit-cache-mb", "512"], [])):
++        assert w.run(argv(tmp_path / f"{n}.wav", n, *more)) == (0, None)
++    assert seen == [0, 512, 0] and FakePipe.built == 1
++
++
+ def test_serve_protocol_logs_each_clip_apart(fake, tmp_path):
+     reqs = [{"argv": argv(tmp_path / f"{n}.wav", n), "log": str(tmp_path / f"{n}.log")} for n in (1, 2)]
+     reqs.append({"argv": argv(tmp_path / "3.wav", 3, "--steps", "9"), "log": str(tmp_path / "3.log")})

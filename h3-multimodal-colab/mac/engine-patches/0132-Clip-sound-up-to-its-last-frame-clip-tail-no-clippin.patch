@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:40:53 +0800
+Subject: [PATCH] Clip: sound up to its last frame; clip tail: no clipping when
+ loud sound starts at the join
+
+The sound comes in 25 ms steps. The mp4 is now always as long as the picture: a missing bit of up to 20 ms is mirrored, and
+'-shortest' no longer drops up to 34 ms of sound at the end, which was a short hole at the join of a continued clip.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py | 11 ++++++++---
+ tests/test_clip_tail.py     | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index 187741e..594006d 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -129,6 +129,7 @@ def held_rows(tail: ClipTail, num_latent_frames: int, latent_height: int, latent
+ 
+ 
+ GAIN_RAMP_SECONDS = 0.5
++GAIN_RAMP_MIN_SECONDS = 0.02
+ PEAK_LIMIT = 10 ** (-1 / 20)
+ 
+ 
+@@ -136,13 +137,17 @@ def carry_gain(raw: np.ndarray, gain: float, cut_seconds: float, sample_rate: in
+     """The decoder's sound ``(2, samples)`` at the gain of the earlier clip, and the gain at its end.
+ 
+     That gain was measured on the earlier clip: a quiet one gets a large one, and louder sound after it would clip. The
+-    level is kept up to the join and then goes down, over half a second, to what the new sound can take.
++    level is kept up to the join and then goes down to what the new sound can take: over half a second, or by the time the
++    first loud sound comes (no faster than in GAIN_RAMP_MIN_SECONDS, which would click).
+     """
+-    peak = float(np.abs(raw[:, int(round(cut_seconds * sample_rate)):]).max(initial=0.0))
++    level = np.abs(raw[:, int(round(cut_seconds * sample_rate)):]).max(axis=0, initial=0.0)
++    peak = float(level.max(initial=0.0))
+     end = min(gain, PEAK_LIMIT / peak) if peak > 0 else gain
+     if end < gain:
+         seconds = np.arange(raw.shape[1]) / sample_rate
+-        gains = np.exp(np.interp(seconds, [cut_seconds, cut_seconds + GAIN_RAMP_SECONDS], np.log([gain, end])))
++        loud = float(np.argmax(level * gain > PEAK_LIMIT)) / sample_rate
++        ramp = min(GAIN_RAMP_SECONDS, max(GAIN_RAMP_MIN_SECONDS, loud))
++        gains = np.exp(np.interp(seconds, [cut_seconds, cut_seconds + ramp], np.log([gain, end])))
+     else:
+         gains = gain
+     return np.clip(raw * np.asarray(gains, np.float32), -1.0, 1.0).astype(np.float32), float(end)
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index a188b0c..cdc5d36 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -186,6 +186,10 @@ def test_loud_sound_after_a_quiet_clip_does_not_clip():
+     out, end = carry_gain(raw, 3.0, 1.0, RATE)  # it fits: one gain, sample for sample
+     assert end == 3.0 and np.array_equal(out, np.clip(raw * np.float32(3.0), -1, 1))
+     assert carry_gain(np.zeros((2, 100), np.float32), 5.0, 0.0, RATE)[1] == 5.0
++    for loud_from in (1.0, 1.2):  # loud right at the join, or before a half-second ramp would end
++        raw = np.where(t < loud_from, 0.002, 0.2) * np.sin(2 * np.pi * 200 * t)
++        out, _ = carry_gain(np.stack([raw, raw]).astype(np.float32), 90.0, 1.0, RATE)
++        assert (np.abs(out) >= 1.0).sum() / RATE < 0.03, loud_from
+ 
+ 
+ def test_sound_that_ends_early_is_mirrored_not_silent():
+@@ -212,6 +216,30 @@ def test_the_mp4_keeps_every_frame_when_the_sound_is_shorter():
+             assert int(re.findall(r"frame=\s*(\d+)", out)[-1]) == frames, (frames, samples, out[-300:])
+ 
+ 
++def test_the_mp4_has_sound_up_to_its_last_frame():
++    from minimax_h3_mlx.media import save_mp4
++    from minimax_h3_mlx.media_tools import resolve_media_tool
++    from minimax_h3_mlx.packing import audio_latent_num_frames
++
++    tool = resolve_media_tool("ffmpeg", None, env_var="MINIMAX_H3_FFMPEG", cwd=Path.cwd())
++    if not tool.ok:
++        print("  no ffmpeg: skipped")
++        return
++    noise = np.random.default_rng(3).standard_normal(32000 * 16).astype(np.float32) * 0.2
++    with tempfile.TemporaryDirectory() as d:
++        for frames, short in ((56, 0), (73, 0), (124, 0), (175, 0), (192, 0), (124, 3200)):  # short: a tenth of a second is missing
++            samples = audio_latent_num_frames(frames) * 800 - short
++            path = Path(d) / f"{frames}.mp4"
++            save_mp4(path, np.zeros((frames, 32, 32, 3), np.uint8), 24, np.stack([noise[:samples]] * 2), RATE)
++            raw = subprocess.run([str(tool.command), "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", str(RATE),
++                                  "-"], capture_output=True, check=True).stdout
++            out = np.frombuffer(raw, np.float32)
++            end = round(frames / 24 * RATE)
++            level = [float(np.abs(out[end - ms * 32:end - ms * 32 + 32]).mean()) for ms in range(2, 60)]
++            quiet = sum(x < 0.05 for x in level)
++            assert (quiet > 50) if short else (quiet == 0), (frames, short, quiet, level[:12])
++
++
+ def test_a_worker_takes_clips_that_save_or_hold_a_tail():
+     from minimax_h3_mlx.worker import PER_CLIP
+ 

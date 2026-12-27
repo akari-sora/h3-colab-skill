@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:42:31 +0800
+Subject: [PATCH] Docs: exact brightness figures for the candle clips
+
+The falls in brightness are now the largest from one frame to the next, measured
+again on every clip, with the scale named; they last a few frames, not one.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/data/m6-clean-preset.json | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/docs/data/m6-clean-preset.json b/docs/data/m6-clean-preset.json
+index b1ed45c..56e049d 100644
+--- a/docs/data/m6-clean-preset.json
++++ b/docs/data/m6-clean-preset.json
+@@ -123,10 +123,10 @@
+     "clean-24gb": 1,
+     "note": "candle, seed 2: one tiny dot on the cheek, in the same place for most of the clip, like a mole"
+    },
+-   "light that drops for single frames": {
++   "light that drops for a few frames": {
+     "stock": 2,
+     "clean-24gb": 2,
+-    "note": "the candle scene only, where the flame is blown on; mean brightness, stock 32 to 26 and 31 to 26, clean-24gb 36 to 31 and 41 to 32"
++    "note": "the candle scene only, where the flame is blown on; largest fall from one frame to the next in the mean luma of the frame (black 16, white 235), seeds 1 and 2: stock 33 to 27 and 31 to 27, clean-24gb 39 to 34 and 42 to 32"
+    },
+    "made-up lettering on the window behind the person": {
+     "stock": 1,

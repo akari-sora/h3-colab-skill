@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 103/114] Add five exact switches for the DiT and the video
- decoder (default off)
+Subject: [PATCH] Add five exact switches for the DiT and the video decoder
+ (default off)
 
 They change how the work is scheduled, not the result: same output bits.
 

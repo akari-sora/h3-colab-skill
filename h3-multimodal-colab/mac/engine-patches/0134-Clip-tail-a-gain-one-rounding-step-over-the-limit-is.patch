@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:43:44 +0800
+Subject: [PATCH] Clip tail: a gain one rounding step over the limit is no
+ error
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py | 3 ++-
+ tests/test_clip_tail.py     | 2 ++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index d4e66ce..5f9bb11 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -146,7 +146,8 @@ def carry_gain(raw: np.ndarray, gain: float, cut_seconds: float, sample_rate: in
+     if end < gain:
+         seconds = np.arange(raw.shape[1]) / sample_rate
+         over = np.flatnonzero(level * gain > PEAK_LIMIT)  # each of them must have come down enough at its own time
+-        fits = np.min(over / sample_rate * np.log(gain / end) / np.log(level[over] * gain / PEAK_LIMIT))
++        fits = np.min(over / sample_rate * np.log(gain / end) / np.log(level[over] * gain / PEAK_LIMIT),
++                      initial=GAIN_RAMP_SECONDS)
+         ramp = min(GAIN_RAMP_SECONDS, max(GAIN_RAMP_MIN_SECONDS, float(fits)))
+         gains = np.exp(np.interp(seconds, [cut_seconds, cut_seconds + ramp], np.log([gain, end])))
+     else:
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index 1e07eff..733cda7 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -195,6 +195,8 @@ def test_loud_sound_after_a_quiet_clip_does_not_clip():
+     out, _ = carry_gain(np.stack([raw, raw]).astype(np.float32), 90.0, 1.0, RATE)
+     assert np.abs(out[:, int(1.045 * RATE):int(1.055 * RATE)]).max() > 0.002 * 90 / 2
+     assert (np.abs(out) >= 1.0).sum() == 0
++    peak = np.full((2, 100), 0.46626442670822144, np.float32)  # one rounding step over: no sample counts as too loud
++    assert np.isfinite(carry_gain(peak, 1.9114710174779683, 0.0, RATE)[1])
+ 
+ 
+ def test_sound_that_ends_early_is_mirrored_not_silent():

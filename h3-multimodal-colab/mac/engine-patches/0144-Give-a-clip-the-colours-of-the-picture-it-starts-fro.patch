@@ -1,0 +1,500 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:22:12 +0800
+Subject: [PATCH] Give a clip the colours of the picture it starts from
+ (--picture-match-tone)
+
+The two-step LoRA draws a clip from a first picture warmer and harder than the
+picture, by 4 to 8 levels in the darker channels, from the first frame to the
+last. One small linear change of colour, measured on the first decoded frame
+against the picture (8x8 block means, what moved counts for little, at most 20
+levels), is taken back on every frame before it becomes 8-bit. A saved clip end
+carries the change on to the clip that continues it.
+
+Off by default; without it every byte is as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py       |   9 +-
+ minimax_h3_mlx/generate_cli.py    |   9 ++
+ minimax_h3_mlx/picture_tone.py    |  51 +++++++++
+ minimax_h3_mlx/pipeline.py        |  36 +++++-
+ minimax_h3_mlx/video_vae.py       |  10 +-
+ tests/test_generate_cli_preset.py |   2 +-
+ tests/test_picture_tone.py        | 179 ++++++++++++++++++++++++++++++
+ 7 files changed, 285 insertions(+), 11 deletions(-)
+ create mode 100644 minimax_h3_mlx/picture_tone.py
+ create mode 100644 tests/test_picture_tone.py
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index 5a6d9a2..483f630 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -43,6 +43,7 @@ class ClipTail:
+     audio: np.ndarray  # (2, C, T) float32, normalised latent, one row per stereo channel
+     cut_seconds: float  # from the start of ``audio`` to the end of the earlier clip
+     gain: float = 1.0  # the gain at the end of the earlier clip's sound; the next clip starts with it
++    tone: np.ndarray | None = None  # (3, 4), the change of colour the earlier clip's frames got (picture_tone)
+ 
+     @property
+     def frames(self) -> int:
+@@ -76,7 +77,8 @@ def save_tail(path: str | Path, tail: ClipTail) -> None:
+     path.parent.mkdir(parents=True, exist_ok=True)
+     mx.save_safetensors(
+         str(path),
+-        {"video": mx.array(tail.video), "audio": mx.array(tail.audio)},
++        {"video": mx.array(tail.video), "audio": mx.array(tail.audio),
++         **({} if tail.tone is None else {"tone": mx.array(tail.tone)})},
+         {"format": FORMAT, "frames": str(TAIL_FRAMES), "cut_seconds": repr(float(tail.cut_seconds)),
+          "gain": repr(float(tail.gain))},
+     )
+@@ -87,11 +89,14 @@ def load_tail(path: str | Path) -> ClipTail:
+     if meta.get("format") != FORMAT or meta.get("frames") != str(TAIL_FRAMES):
+         raise ValueError(f"{path} is not a clip tail of this engine")
+     tail = ClipTail(np.array(arrays["video"], dtype=np.float32), np.array(arrays["audio"], dtype=np.float32),
+-                    float(meta["cut_seconds"]), float(meta["gain"]))
++                    float(meta["cut_seconds"]), float(meta["gain"]),
++                    np.array(arrays["tone"], dtype=np.float32) if "tone" in arrays else None)
+     if tail.video.ndim != 5 or tail.video.shape[:1] + tail.video.shape[2:3] != (1, video_latent_num_frames(TAIL_FRAMES)):
+         raise ValueError(f"{path}: unexpected picture shape {tail.video.shape}")
+     if tail.audio.ndim != 3 or tail.audio.shape[0] != AUDIO_CHANNELS or not tail.audio.shape[2]:
+         raise ValueError(f"{path}: unexpected sound shape {tail.audio.shape}")
++    if tail.tone is not None and (tail.tone.shape != (3, 4) or not np.abs(tail.tone).max() < 1):
++        raise ValueError(f"{path}: damaged values")
+     if not (np.isfinite(tail.video).all() and np.isfinite(tail.audio).all() and 0 < tail.gain < 1e4
+             and abs(tail.sound_shift) < 1 / AUDIO_LATENTS_PER_SECOND):
+         raise ValueError(f"{path}: damaged values")
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 2f9f384..d6cc553 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -297,6 +297,12 @@ def build_parser() -> argparse.ArgumentParser:
+         choices=["first", "last"],
+         help="anchor for each --image, in order",
+     )
++    parser.add_argument(
++        "--picture-match-tone",
++        action="store_true",
++        help="with --image as the first frame: give the whole clip the brightness and colours of that picture; the 2-step LoRA "
++             "draws it a little warmer and harder (off by default)",
++    )
+     parser.add_argument(
+         "--ref-image",
+         action="append",
+@@ -1122,6 +1128,8 @@ def _check_keyframes(parser: argparse.ArgumentParser, args: argparse.Namespace)
+         parser.error("--anchor needs --image")
+     if args.image and len(args.anchor or ()) != len(args.image):
+         parser.error(f"--anchor must be given once per --image ({len(args.image)} images, {len(args.anchor or ())} anchors)")
++    if args.picture_match_tone and (args.anchor or ())[:1] != ["first"]:
++        parser.error("--picture-match-tone needs --image with --anchor first before any other")
+ 
+ 
+ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Mapping[str, str]) -> None:
+@@ -1599,6 +1607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             seed=args.seed,
+             images=images,
+             keyframe_anchors=anchors,
++            **({"picture_match_tone": True} if args.picture_match_tone else {}),
+             height=args.height,
+             width=args.width,
+             drop_adaln=not args.keep_adaln,
+diff --git a/minimax_h3_mlx/picture_tone.py b/minimax_h3_mlx/picture_tone.py
+new file mode 100644
+index 0000000..4db0314
+--- /dev/null
++++ b/minimax_h3_mlx/picture_tone.py
+@@ -0,0 +1,51 @@
++"""Give a clip the colours of the picture it starts from (``--picture-match-tone``).
++
++A two-step adapter has a look of its own: with a first picture the clip comes out a little warmer and harder than the
++picture, by 4 to 8 levels of 255 in the darker channels, from the first frame to the last. That difference is one small
++linear change of colour. It is measured between the first decoded frame and the picture, and taken back on every frame
++of the clip, before the frames become 8-bit.
++
++- Compared are the mean colours of 8 x 8 blocks, so grain and sharpness say nothing.
++- Blocks that differ by more than a tone does (something moved, or appeared) count for little.
++- The change is held to small ones, and left out when the first frame is not the picture or the change would not help.
++"""
++
++from __future__ import annotations
++
++import numpy as np
++
++BLOCK = 8  # pixels
++MOVED = 0.12  # of the range [0, 1]: from here on, a difference is content rather than tone
++HOLD = 0.02  # how strongly the fit is held to "no change", in units of one block's weight
++LIMIT = 0.08  # the most any colour may change, 20 levels of 255
++SAME = 0.8  # correlation of the two pictures' brightness; the first frame of a clip gives its picture back at 0.97 and up
++
++
++def _blocks(frame: np.ndarray) -> np.ndarray:
++    height, width = (n // BLOCK * BLOCK for n in frame.shape[:2])
++    x = frame[:height, :width].astype(np.float64) / 255.0
++    return x.reshape(height // BLOCK, BLOCK, width // BLOCK, BLOCK, 3).mean((1, 3)).reshape(-1, 3)
++
++
++def tone_change(frame: np.ndarray, picture: np.ndarray) -> np.ndarray | None:
++    """What to add to a colour ``c`` in [0, 1] of the clip that starts with ``frame`` to give it the tone of ``picture``:
++    ``m`` of shape ``(3, 4)``, used as ``m[:, :3] @ c + m[:, 3]``. Both are uint8 ``(H, W, 3)`` of one size.
++    ``None``: leave the clip as it is."""
++    frame, picture = np.asarray(frame), np.asarray(picture)
++    if frame.shape != picture.shape:
++        raise ValueError(f"the picture is {picture.shape}, the frame {frame.shape}")
++    ours, goal = _blocks(frame), _blocks(picture)
++    a, b = (v.mean(1) - v.mean() for v in (ours, goal))
++    if float(a @ b) <= SAME * float(np.sqrt((a @ a) * (b @ b))):
++        return None
++    change = goal - ours
++    weight = np.exp(-((np.abs(change).max(1) / MOVED) ** 2))[:, None]
++    basis = np.concatenate([ours, np.ones((len(ours), 1))], 1)
++    hold = np.diag([HOLD] * 3 + [HOLD / 10]) * float(weight.sum())
++    found = np.linalg.solve((basis * weight).T @ basis + hold, (basis * weight).T @ change)
++    corners = np.array([[r, g, b, 1.0] for r in (0, 1) for g in (0, 1) for b in (0, 1)])
++    most = float(np.abs(corners @ found).max())
++    if most > LIMIT:
++        found *= LIMIT / most
++    before, after = ((weight * v**2).sum() for v in (change, change - basis @ found))
++    return found.T.astype(np.float32) if after < before else None
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 0ddbdae..a248d63 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -1231,6 +1231,7 @@ class MiniMaxH3Pipeline:
+         refine_audio: str = "renoise",
+         audio_extra_steps: int = 0,
+         audio_extra_context: str = "draft",
++        picture_match_tone: bool = False,
+         decode_video: bool = True,
+         decode_audio: bool = True,
+         drive_audio: np.ndarray | None = None,
+@@ -1287,6 +1288,9 @@ class MiniMaxH3Pipeline:
+             audio_extra_context: what video those extra forwards see: ``"draft"`` (default) the draft
+                 canvas's trajectory state at the refine timestep, ``"none"`` no video rows at all
+                 (text + audio only, a far shorter sequence).
++            picture_match_tone: give the whole clip the colours of the picture it starts from (off by default): one small
++                change of colour, measured on the first decoded frame. See :mod:`.picture_tone`. A saved tail carries
++                it on to the clip that continues this one.
+             decode_video: ``False`` skips the video VAE (load and decode): ``result.video`` is
+                 ``None``. For sound-only requests, e.g. a voice line on a 32x32 canvas.
+             decode_audio: ``False`` skips the audio VAE decode: ``result.audio`` is ``None``.
+@@ -1311,6 +1315,9 @@ class MiniMaxH3Pipeline:
+         run_started = time.perf_counter()
+         self._prewarm_thread = None
+         self._prewarm_pending = bool(self._low_memory and decode_video and self._checkpoint_root is not None)
++        self._tone_picture, self._tone = None, None if hold_tail is None else hold_tail.tone
++        if picture_match_tone and (not images or tuple(keyframe_anchors)[:1] != ("first",)):
++            raise ValueError("picture_match_tone needs a picture for the first frame")
+         if drive_audio is not None:
+             if draft_height is not None or draft_width is not None:
+                 raise ValueError("drive_audio cannot be combined with draft-then-refine")
+@@ -1396,6 +1403,8 @@ class MiniMaxH3Pipeline:
+                 height, width = resolve_canvas_size(*aspect)
+             images = [prepare_keyframe_image(image, height, width, stretch=index == 0)
+                       for index, image in enumerate(images)]
++            if picture_match_tone:
++                self._tone_picture = np.asarray(images[0], np.uint8)
+             if draft:
+                 # The draft canvas sees every keyframe *stretched* from the full canvas, the same map its clean
+                 # estimate takes back onto the full canvas (a cover-crop would shift a later keyframe's content).
+@@ -2060,6 +2069,7 @@ class MiniMaxH3Pipeline:
+             from .clip_tail import take_tail
+ 
+             tail = take_tail(*clip_end, num_frames, self._audio_gain, 0.0 if hold_tail is None else hold_tail.sound_shift)
++            tail.tone = self._tone
+         total = time.perf_counter() - run_started
+         return GenerationResult(
+             video=video,
+@@ -2073,6 +2083,20 @@ class MiniMaxH3Pipeline:
+ 
+     # -- decoding -----------------------------------------------------------------------------
+ 
++    _tone = None  # the change of colour every frame of this clip gets (picture_tone), or None
++    _tone_picture = None  # --picture-match-tone: the first picture, until the first frame has been compared with it
++
++    def _find_tone(self, first_frame) -> None:
++        """With the clip's first decoded frame (a function that gives it): the change that brings it to the picture's tone."""
++        if self._tone_picture is None:
++            return
++        from .picture_tone import tone_change
++
++        picture, self._tone_picture = self._tone_picture, None
++        self._tone = tone_change(np.array(first_frame())[0], picture)
++        print("  picture tone: left as it is" if self._tone is None else
++              f"  picture tone: matched, black {self._tone[:, 3] * 255} white {self._tone.sum(1) * 255} levels", flush=True)
++
+     def _decode_video(self, rows, num_latent_frames, latent_height, latent_width) -> np.ndarray:
+         decode_latents_fn, tile_options = self._prepare_video_decode(rows, num_latent_frames, latent_height, latent_width)
+         from .video_vae import decode_buffer_cache, decoder_rope_cache
+@@ -2081,11 +2105,12 @@ class MiniMaxH3Pipeline:
+         # by np.array below, after it has been emptied, so the final assembly peaks as before.
+         with decode_buffer_cache(self._video_vae_cache_mb), decoder_rope_cache(self._video_vae_rope_cache):
+             decoded = self.video_vae.decode(decode_latents_fn(), **tile_options)
+-        from .video_vae import frames_to_uint8_host, gpu_post_enabled
++        from .video_vae import frames_to_uint8, frames_to_uint8_host, gpu_post_enabled
+ 
+-        if gpu_post_enabled():
++        self._find_tone(lambda: frames_to_uint8(decoded[:, :, :1], PIXEL_MEAN, PIXEL_STD))
++        if gpu_post_enabled() or self._tone is not None:
+             # --video-vae-gpu-post: the same float32 post-processing on the GPU; only uint8 frames come back
+-            return frames_to_uint8_host(decoded, PIXEL_MEAN, PIXEL_STD)
++            return frames_to_uint8_host(decoded, PIXEL_MEAN, PIXEL_STD, tone=self._tone)
+         frames = np.array(decoded.astype(mx.float32))
+         del decoded
+         # The VAE decodes into ImageNet-normalized RGB over a [0, 1] base range.
+@@ -2110,9 +2135,10 @@ class MiniMaxH3Pipeline:
+         gpu_post = gpu_post_enabled()
+         with decode_buffer_cache(self._video_vae_cache_mb), decoder_rope_cache(self._video_vae_rope_cache):
+             for chunk in self.video_vae.decode_chunks(decode_latents_fn(), **tile_options):
+-                if gpu_post:
++                self._find_tone(lambda: frames_to_uint8(chunk[:, :1], PIXEL_MEAN, PIXEL_STD, channels_last=True))
++                if gpu_post or self._tone is not None:
+                     # --video-vae-gpu-post: the chunk leaves the GPU as uint8 frames; the sink only writes them
+-                    sink.push(np.array(frames_to_uint8(chunk, PIXEL_MEAN, PIXEL_STD, channels_last=True)))
++                    sink.push(np.array(frames_to_uint8(chunk, PIXEL_MEAN, PIXEL_STD, channels_last=True, tone=self._tone)))
+                 else:
+                     sink.push(np.array(chunk.astype(mx.float32)))
+                 del chunk
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 9047b93..7fbdbe4 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -574,13 +574,14 @@ def gpu_post_enabled() -> bool:
+     return _GPU_POST
+ 
+ 
+-def frames_to_uint8(decoded: mx.array, pixel_mean, pixel_std, *, channels_last: bool = False) -> mx.array:
++def frames_to_uint8(decoded: mx.array, pixel_mean, pixel_std, *, channels_last: bool = False, tone=None) -> mx.array:
+     """The pipeline's pixel post-processing on the GPU (``--video-vae-gpu-post``): ``(1, 3, F, H, W)`` decoder
+     output (ImageNet-normalized RGB), or ``(1, F, H, W, 3)`` with ``channels_last``, -> ``(F, H, W, 3)`` uint8.
+ 
+     The same float32 operations in the same order as the numpy version in ``MiniMaxH3Pipeline._decode_video``:
+     a separate multiply and add (each rounded once, no fused multiply-add), the clip, ``* 255`` then ``+ 0.5``, and
+     the truncating cast, so the bytes match; only the uint8 frames (a quarter of the float32 bytes) are copied back.
++    ``tone`` (:func:`~.picture_tone.tone_change`) is a small change of colour made in between, on the clipped values.
+     """
+     shape = (1, 1, 1, 1, 3) if channels_last else (1, 3, 1, 1, 1)
+     mean = mx.array(pixel_mean, dtype=mx.float32).reshape(shape)
+@@ -590,12 +591,15 @@ def frames_to_uint8(decoded: mx.array, pixel_mean, pixel_std, *, channels_last:
+     x = mx.clip(x, 0.0, 1.0)[0]
+     if not channels_last:
+         x = x.transpose(1, 2, 3, 0)
++    if tone is not None:
++        tone = mx.array(tone, dtype=mx.float32)
++        x = mx.clip(x + (x @ tone[:, :3].T + tone[:, 3]), 0.0, 1.0)
+     x = x * 255.0
+     x = x + 0.5
+     return x.astype(mx.uint8)
+ 
+ 
+-def frames_to_uint8_host(decoded: mx.array, pixel_mean, pixel_std, *, frames_per_step: int = 16):
++def frames_to_uint8_host(decoded: mx.array, pixel_mean, pixel_std, *, frames_per_step: int = 16, tone=None):
+     """:func:`frames_to_uint8` of a ``(1, 3, F, H, W)`` decode, ``frames_per_step`` frames at a time, into one
+     numpy ``(F, H, W, 3)`` uint8 array. Per element the same operations, so the same bytes; the float32 temporaries
+     stay a few frames long instead of the whole clip."""
+@@ -606,7 +610,7 @@ def frames_to_uint8_host(decoded: mx.array, pixel_mean, pixel_std, *, frames_per
+     out = np.empty((frames, decoded.shape[3], decoded.shape[4], 3), np.uint8)
+     for start in range(0, frames, frames_per_step):
+         stop = min(start + frames_per_step, frames)
+-        out[start:stop] = np.array(frames_to_uint8(decoded[:, :, start:stop], pixel_mean, pixel_std))
++        out[start:stop] = np.array(frames_to_uint8(decoded[:, :, start:stop], pixel_mean, pixel_std, tone=tone))
+     return out
+ 
+ 
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 340671e..cff59a1 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -48,7 +48,7 @@ PLAIN_CHIP = "Apple M4 Pro"  # a chip without flags of its own
+ P = "A fox runs through a forest."
+ PROJECT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv_json": False,
+-            "hold_tail": None, "save_tail": None, "context_match_tone": False,
++            "hold_tail": None, "save_tail": None, "context_match_tone": False, "picture_match_tone": False,
+             # the exact fast-path switches (default off)
+             "sdpa_serial_heads_min_rows": 0, "video_vae_no_block_eval": False, "w8a8_fused_residual": False,
+             "w8a8_fused_swiglu_quant": False, "w8a8_fused_adaln_quant": False,
+diff --git a/tests/test_picture_tone.py b/tests/test_picture_tone.py
+new file mode 100644
+index 0000000..bf507c5
+--- /dev/null
++++ b/tests/test_picture_tone.py
+@@ -0,0 +1,179 @@
++"""The colours of a clip that starts from a picture (``--picture-match-tone``). No weights: numpy, and tiny random models.
++
++``python -I tests/test_picture_tone.py`` or pytest.
++"""
++
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++sys.path.insert(0, str(ROOT / "tests"))
++
++import numpy as np
++from test_join_tone import bytes_of, shot
++
++from minimax_h3_mlx.picture_tone import LIMIT, tone_change
++
++MLX_DEFAULT_DEVICE = "cpu"
++
++LOOK = np.array([[0.01, 0.01, 0.0, 0.015], [0.0, 0.0, 0.01, -0.02], [-0.01, 0.0, 0.02, -0.03]])  # a few levels
++
++
++def toned(frames: np.ndarray, change: np.ndarray) -> np.ndarray:
++    c = frames.astype(np.float64) / 255
++    return bytes_of(255 * np.clip(c + c @ change[:, :3].T + change[:, 3], 0, 1))
++
++
++def far(a: np.ndarray, b: np.ndarray) -> float:
++    return float(np.abs(a.astype(np.float64) - b).mean())
++
++
++def test_one_change_brings_every_frame_back():
++    clean = bytes_of(shot(30))
++    clip = toned(clean, LOOK)
++    change = tone_change(clip[0], clean[0])
++    assert change.shape == (3, 4) and change.dtype == np.float32
++    for k in (0, 15, 29):
++        assert far(clip[k], clean[k]) > 3 and far(toned(clip[k], change), clean[k]) < 1, k
++
++
++def test_what_moved_or_appeared_is_not_tone():
++    clean = bytes_of(shot(1))[0]
++    clip = toned(clean, LOOK)
++    clip[48:64, 120:136] = 250  # a lamp that is not in the picture
++    change = tone_change(clip, clean)
++    rest = np.ones(clean.shape[:2], bool)
++    rest[48:64, 120:136] = False
++    assert far(toned(clip, change)[rest], clean[rest]) < 1.2
++
++
++def test_grain_and_sharpness_say_nothing():
++    clean = bytes_of(shot(1))[0]
++    grain = np.random.default_rng(1).normal(0, 12, (*clean.shape[:2], 1))
++    change = tone_change(bytes_of(clean + grain), clean)
++    assert change is None or np.abs(change @ np.ones(4)).max() < 0.006
++
++
++def test_another_picture_changes_nothing():
++    a, b = bytes_of(shot(1, seed=1))[0], bytes_of(shot(1, seed=2))[0]
++    assert tone_change(a, b) is None
++    assert tone_change(np.zeros_like(a), a) is None and tone_change(a, np.zeros_like(a)) is None
++
++
++def test_the_change_is_a_small_one():
++    clean = bytes_of(40 + 0.6 * shot(1))[0]
++    change = tone_change(bytes_of(clean.astype(np.float64) - 28), clean)
++    corners = np.array([[r, g, b, 1] for r in (0, 1) for g in (0, 1) for b in (0, 1)])
++    assert 0.5 * LIMIT < np.abs(corners @ change.T).max() <= LIMIT + 1e-6
++
++
++def test_sizes_must_agree():
++    try:
++        tone_change(np.zeros((64, 64, 3), np.uint8), np.zeros((64, 96, 3), np.uint8))
++    except ValueError:
++        return
++    raise AssertionError("two sizes compared")
++
++
++def test_the_same_change_on_every_route_out_of_the_decoder():
++    import mlx.core as mx
++    from test_stream_mux import _pipeline_with_tiny_vae
++
++    from minimax_h3_mlx import picture_tone
++
++    class Sink:
++        def __init__(self):
++            self.chunks = []
++
++        def push(self, chunk):
++            self.chunks.append(chunk)
++
++        def wait_video(self):
++            return np.concatenate(self.chunks)
++
++    pipe, size = _pipeline_with_tiny_vae(), (11, 7, 9)
++    rows = mx.random.normal((1, 11 * 7 * 9, 4), key=mx.random.key(7))
++    plain, seen, original = pipe._decode_video(rows, *size), [], picture_tone.tone_change
++    picture = np.full(plain.shape[1:], 128, np.uint8)
++
++    def change(frame, given):
++        seen.append(np.array_equal(frame, plain[0]) and given is picture)
++        return LOOK.astype(np.float32)
++
++    picture_tone.tone_change = change
++    try:
++        for decode in (lambda: pipe._decode_video(rows, *size), lambda: pipe._decode_video_streamed(rows, *size, Sink())):
++            pipe._tone_picture, pipe._tone = picture, None
++            out = decode()
++            assert out.dtype == np.uint8 and np.abs(out.astype(int) - toned(plain, LOOK)).max() <= 1  # one rounding less
++            assert pipe._tone_picture is None and pipe._tone is not None
++    finally:
++        picture_tone.tone_change = original
++    assert seen == [True, True]
++    pipe._tone = None
++    assert np.array_equal(pipe._decode_video(rows, *size), plain)
++
++
++def test_a_tail_carries_the_change_to_the_next_clip():
++    import tempfile
++
++    from test_clip_tail import CLIP, pipeline
++
++    from minimax_h3_mlx.clip_tail import load_tail, save_tail
++
++    pipe, _ = pipeline()
++    first = pipe("p", duration_seconds=2, seed=3, save_tail=True, **CLIP)
++    assert first.tail.tone is None
++    with tempfile.TemporaryDirectory() as folder:
++        path = Path(folder) / "t.safetensors"
++        save_tail(path, first.tail)
++        assert load_tail(path).tone is None
++        first.tail.tone = LOOK.astype(np.float32)
++        save_tail(path, first.tail)
++        tail = load_tail(path)
++        assert np.array_equal(tail.tone, first.tail.tone)
++        first.tail.tone = np.full((3, 4), np.nan, np.float32)
++        save_tail(path, first.tail)
++        try:
++            load_tail(path)
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("a damaged change was read")
++    pipe, _ = pipeline()
++    second = pipe("p", duration_seconds=2, seed=4, hold_tail=tail, save_tail=True, drop_adaln=False, **CLIP)
++    assert np.array_equal(pipe._tone, tail.tone) and np.array_equal(second.tail.tone, tail.tone)
++    third = pipe("p", duration_seconds=2, seed=3, save_tail=True, **CLIP)  # the same worker, a new clip
++    assert pipe._tone is None and third.tail.tone is None
++
++
++def test_the_command_line_wants_a_first_picture():
++    import contextlib
++    import io
++
++    from minimax_h3_mlx.generate_cli import parse_args
++
++    base = ["prompt", "--checkpoint", "unused"]
++    first = ["--image", "a.png", "--anchor", "first"]
++    assert parse_args(base + first, env={}).picture_match_tone is False
++    assert parse_args(base + first + ["--picture-match-tone"], env={}).picture_match_tone is True
++    for given in ([], ["--image", "a.png", "--anchor", "last"]):
++        err = io.StringIO()
++        with contextlib.redirect_stderr(err):
++            try:
++                parse_args(base + given + ["--picture-match-tone"], env={})
++            except SystemExit:
++                pass
++            else:
++                raise AssertionError(f"accepted with {given}")
++        assert "--picture-match-tone needs --image" in err.getvalue()
++
++
++if __name__ == "__main__":
++    for name, test in list(globals().items()):
++        if name.startswith("test_"):
++            test()
++            print("ok", name)

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:30:44 +0800
+Subject: [PATCH] Docs: a busy processor makes clips slower, also at the lowest
+ priority
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/troubleshooting.md       | 3 +++
+ docs/troubleshooting.zh-CN.md | 2 ++
+ docs/troubleshooting.zh-TW.md | 2 ++
+ 3 files changed, 7 insertions(+)
+
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 2b3ee5e..12a8414 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -57,6 +57,9 @@ change, checks the diff and its claims. Single-run figures, such as the per-swit
+ - **ffmpeg is not found:** install it with `brew install ffmpeg`, or point the engine at one with
+   `--ffmpeg /path/to/ffmpeg` or `MINIMAX_H3_FFMPEG`.
+ - **The first run is slower:** the first run with a preset builds the AdaLN and VAE caches in `cache/`, about 5 s more.
++- **Slower than the times here:** close programs that keep the processor busy. The CPU and the GPU share the chip's power
++  and memory, so a low priority (`nice`) does not help. One clip from a picture on the 24 GB M6 took 168 s on a quiet Mac, and 188 and
++  207 s while another program kept eight of the twelve cores busy (one run, then two).
+ - **Memory is tight:** the fast path peaks at about 10 GB on the 24 GB M6; without `--dit-cache-mb 6144` it is
+   6.1 GB and about 4 s slower in one run ([First video](first-video.md)).
+ - **The fast clip differs from the stock clip:** expected. The two-step sampler makes a different clip from the same
+diff --git a/docs/troubleshooting.zh-CN.md b/docs/troubleshooting.zh-CN.md
+index 8f8566c..d07ed8a 100644
+--- a/docs/troubleshooting.zh-CN.md
++++ b/docs/troubleshooting.zh-CN.md
+@@ -46,6 +46,8 @@ macOS 虚拟机报告的芯片名称可能和宿主机不同，这时也只加
+   [安装](install.zh-CN.md)里的 `convert_int8_w8a8.py` 那条命令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安装，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+ - **第一次运行比较慢**：用某个预设的第一次运行会在 `cache/` 建立 AdaLN 和 VAE 缓存，多花约 5 秒。
++- **比这里写的时间慢**：先关掉一直占用处理器的程序。CPU 和 GPU 共用芯片的电力和内存，把那个程序的优先级调低（`nice`）也没用。
++  在 24GB 的 M6 上，同一个从图片开始的视频，机器空闲时 168 秒；另一个程序占用十二个核心里的八个时，是 188 秒和 207 秒（前者运行一次，后者两次）。
+ - **内存紧张**：快速路径在 24GB 的 M6 上峰值约 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，约慢 4 秒
+   （一次运行；[第一个视频](first-video.zh-CN.md)）。
+ - **快速路径的视频和原版不一样**：这是正常的。两步采样器在同一个种子下会生成另一段视频（[优化](optimizations.zh-CN.md)）。
+diff --git a/docs/troubleshooting.zh-TW.md b/docs/troubleshooting.zh-TW.md
+index d976531..58a49df 100644
+--- a/docs/troubleshooting.zh-TW.md
++++ b/docs/troubleshooting.zh-TW.md
+@@ -46,6 +46,8 @@ macOS 虛擬機回報的晶片名稱可能和主機不同，這時也只加共
+   [安裝](install.zh-TW.md)裡的 `convert_int8_w8a8.py` 那條指令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安裝，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+ - **第一次執行比較慢**：用某個預設組合的第一次執行會在 `cache/` 建立 AdaLN 與 VAE 快取，多花約 5 秒。
++- **比這裡寫的時間慢**：先關掉一直佔用處理器的程式。CPU 和 GPU 共用晶片的電力和記憶體，把那個程式的優先順序調低（`nice`）也沒用。
++  在 24GB 的 M6 上，同一支從圖片開始的影片，機器安靜時 168 秒；另一個程式佔用十二個核心裡的八個時，是 188 秒和 207 秒（前者跑一次，後者兩次）。
+ - **記憶體吃緊**：快速路徑在 24GB 的 M6 上峰值約 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，約慢 4 秒
+   （一次執行；[第一支影片](first-video.zh-TW.md)）。
+ - **快速路徑的影片和原始設定不一樣**：這是正常的。兩步取樣器在同一個 seed 下會產生另一段影片（[最佳化](optimizations.zh-TW.md)）。

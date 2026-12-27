@@ -1,0 +1,858 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:22:17 +0800
+Subject: [PATCH] A video encoder five times as fast, and a draft whose noise
+ goes on to the full canvas
+
+--video-vae-encode-matmul: the video encoder's convolutions as float16 matrix products, Winograd F(4x4, 3x3)
+where the stride is 1. 22 frames at 480x864 on an M6 24 GB: 54.6 -> 10.5 s, peak 7.8 -> 5.9 GB. Not the same bits:
+51 to 54 dB against the exact encoder's frames, whose own posterior noise puts two seeds at 40 to 45 dB.
+
+--draft-carry-noise with --draft-upsample dct: after a draft, the full canvas keeps the draft's noise in its low
+frequencies instead of starting from new noise. Without it, faces in dark, flickering light could come out with dark
+strokes and specks.
+
+All three are off by default; output without them does not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/fast_encoder.py    | 281 ++++++++++++++++++++++++++++++
+ minimax_h3_mlx/generate_cli.py    |  24 ++-
+ minimax_h3_mlx/latent_resize.py   |  43 +++++
+ minimax_h3_mlx/pipeline.py        |  21 ++-
+ minimax_h3_mlx/video_vae.py       |   8 +-
+ tests/test_draft_refine.py        |  60 ++++++-
+ tests/test_fast_encoder.py        | 157 +++++++++++++++++
+ tests/test_generate_cli_preset.py |   6 +-
+ 8 files changed, 588 insertions(+), 12 deletions(-)
+ create mode 100644 minimax_h3_mlx/fast_encoder.py
+ create mode 100644 tests/test_fast_encoder.py
+
+diff --git a/minimax_h3_mlx/fast_encoder.py b/minimax_h3_mlx/fast_encoder.py
+new file mode 100644
+index 0000000..a3947e1
+--- /dev/null
++++ b/minimax_h3_mlx/fast_encoder.py
+@@ -0,0 +1,281 @@
++"""The video encoder's convolutions as matrix products, which newer GPUs run on their matrix units (``--video-vae-encode-matmul``).
++
++The 3x3x3 convolutions with stride 1 are F(4x4, 3x3) Winograd: a 4x4 block of output pixels takes 36 multiplications per channel
++pair and temporal tap instead of 144. The others (the first one, the downsampling ones) multiply the unfolded neighbourhoods.
++Both write the frames of a pixel next to each other, so that a frame and the two before it are one row of the matrix product and
++the next row starts one frame later in the same memory. The group norm and activation before a convolution, its padding and the
++addition of the residual happen while its kernels read and write.
++
++The transforms run in float32, the products in float16. Both Winograd transforms are scaled so that neither the pixels nor the
++weights leave the range float16 is good at (the textbook form multiplies the pixels by up to 100 and the weights by down to
++1/576). Not bit-identical to ``mx.conv3d``: about 1e-3 of the output per convolution. The latent it leads to is drawn from a
++posterior whose own noise is more than ten times larger (docs/optimizations.md has the measurement).
++"""
++from __future__ import annotations
++
++from functools import lru_cache
++
++import mlx.core as mx
++
++BLOCK = 4  # output pixels per side of one Winograd block
++PLANES = (BLOCK + 2) ** 2
++MIN_CHANNELS = 64  # below it the transforms cost more than the products save
++STRIP_BYTES = 768 << 20  # the most one strip of pixel rows may take as the input of the products
++
++_ENABLED = False
++
++
++def set_fast_encoder(enabled: bool) -> None:
++    global _ENABLED
++    _ENABLED = bool(enabled)
++
++
++# Mean and variance of every group of channels in every row of pixels, about the row's first value: a large mean costs no digits.
++_ROWS = """
++  const uint g = thread_position_in_grid.x, y = thread_position_in_grid.y, f = thread_position_in_grid.z;
++  const device float4* src = (const device float4*)x + ((size_t)f * H + y) * W * C4 + g * N;
++  const float origin = src[0].x;
++  float sum = 0, squares = 0;
++  for (int i = 0; i < W; i++, src += C4)
++    for (int k = 0; k < N; k++) { const float4 d = src[k] - origin; sum += dot(d, 1); squares += dot(d, d); }
++  const float mean = sum / (W * N * 4);
++  device float* dst = out + (((size_t)f * H + y) * G + g) * 2;
++  dst[0] = origin + mean; dst[1] = squares / (W * N * 4) - mean * mean;
++"""
++# Shared by the two kernels that read x (F, H, W, C). A thread takes 4 channels of one block or pixel (tx, ty) and frame f of the
++# P padded ones, the first two of which are empty.
++_PLACE = """
++  const uint c4 = thread_position_in_grid.x, tx = thread_position_in_grid.y;
++  const uint ty = thread_position_in_grid.z / P, f = thread_position_in_grid.z % P;
++  const bool empty = f < 2 || f >= F + 2;
++  const device float4* src = (const device float4*)x + (empty ? 0 : (size_t)(f - 2) * H * W * C4) + c4;
++"""
++# B d / (4, 6, 6, 6, 6, 1) for six pixels d of a line
++_LINE = """
++inline int h3_reflect(int i, int n) { i = abs(i); return i < n ? i : 2 * n - 2 - i; }
++inline void h3_wino_line(thread const float4* d, thread float4* t) {
++  float4 p = d[4] - 4 * d[2], q = d[3] - 4 * d[1], u = d[4] - d[2], v = 2 * (d[3] - d[1]);
++  const float s = 1.0f / 6;
++  t[0] = d[0] - 1.25f * d[2] + 0.25f * d[4];
++  t[1] = (p + q) * s; t[2] = (p - q) * s; t[3] = (u + v) * s; t[4] = (u - v) * s;
++  t[5] = 4 * d[1] - 5 * d[3] + d[5];
++}
++"""
++# With NORM the group norm (a factor and an offset per frame and channel) and SiLU are applied on the way in.
++_FORWARD = _PLACE + """
++  float4 t[6][6], line[6], got[6];
++  if (!empty) {
++    float4 a = 1, b = 0;
++    if (NORM) { a = ((const device float4*)factor)[(f - 2) * C4 + c4]; b = ((const device float4*)offset)[(f - 2) * C4 + c4]; }
++    for (int j = 0; j < 6; j++) {
++      const int xx = h3_reflect(int(tx) * 4 + j - 1, W);
++      for (int i = 0; i < 6; i++) {
++        float4 v = src[((size_t)h3_reflect(int(ty + first) * 4 + i - 1, H) * W + xx) * C4];
++        if (NORM) { v = v * a + b; v = v / (1 + exp(-v)); }
++        line[i] = v;
++      }
++      h3_wino_line(line, got);
++      for (int i = 0; i < 6; i++) t[i][j] = got[i];
++    }
++  } else {
++    for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) t[i][j] = 0;
++  }
++  device half4* dst = (device half4*)out + (((size_t)ty * NX + tx) * P + f) * C4 + c4;
++  const size_t plane = (size_t)NY * NX * P * C4;
++  for (int i = 0; i < 6; i++) {
++    h3_wino_line(t[i], got);
++    for (int j = 0; j < 6; j++) dst[(i * 6 + j) * plane] = half4(got[j]);
++  }
++"""
++_INVERSE = """
++  const uint c4 = thread_position_in_grid.x, tx = thread_position_in_grid.y;
++  const uint ty = thread_position_in_grid.z / F, f = thread_position_in_grid.z % F;
++  const device half4* src = (const device half4*)x + (((size_t)ty * NX + tx) * P + f) * C4 + c4;
++  const size_t plane = (size_t)ROWS * C4, line = (size_t)NX * 4 * C4;
++  float4 t[4][6];
++  for (int j = 0; j < 6; j++) {
++    float4 m[6];
++    for (int i = 0; i < 6; i++) m[i] = float4(src[(i * 6 + j) * plane]);
++    float4 a = m[1] + m[2], b = m[1] - m[2], c = m[3] + m[4], d = m[3] - m[4];
++    t[0][j] = m[0] + a + c; t[1][j] = b + 2 * d; t[2][j] = a + 4 * c; t[3][j] = b + 8 * d + m[5];
++  }
++  device float4* dst = (device float4*)out + ((size_t)f * NY + ty) * 4 * line + tx * 4 * C4 + c4;
++  const device float4* skip = (const device float4*)residual;
++  if (SKIP) skip += ((size_t)f * H + (ty + first) * 4) * line + tx * 4 * C4 + c4;
++  const float4 bias4 = ((const device float4*)bias)[c4];
++  for (int i = 0; i < 4; i++) {
++    thread float4* m = t[i];
++    const float4 a = m[1] + m[2], b = m[1] - m[2], c = m[3] + m[4], d = m[3] - m[4];
++    const float4 y[4] = {m[0] + a + c, b + 2 * d, a + 4 * c, b + 8 * d + m[5]};
++    for (int k = 0; k < 4; k++) dst[i * line + k * C4] = y[k] + bias4 + (SKIP ? skip[i * line + k * C4] : 0);
++  }
++"""
++# The 3x3 pixels around (or, with BEFORE = 0, right of and below) every S-th one, side by side.
++_UNFOLD = _PLACE + """
++  device half4* dst = (device half4*)out + ((((size_t)ty * NX + tx) * P + f) * 9) * C4 + c4;
++  for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
++    const int yy = h3_reflect(int(ty + first) * S + i - BEFORE, H), xx = h3_reflect(int(tx) * S + j - BEFORE, W);
++    dst[(i * 3 + j) * C4] = empty ? half4(0) : half4(src[((size_t)yy * W + xx) * C4]);
++  }
++"""
++# The products, pixel by pixel, back to frame by frame.
++_FOLD = """
++  const uint c4 = thread_position_in_grid.x, tx = thread_position_in_grid.y;
++  const uint ty = thread_position_in_grid.z / F, f = thread_position_in_grid.z % F;
++  const device half4* src = (const device half4*)x + (((size_t)ty * NX + tx) * P + f) * C4 + c4;
++  ((device float4*)out)[(((size_t)f * NY + ty) * NX + tx) * C4 + c4] = float4(*src) + ((const device float4*)bias)[c4];
++"""
++
++
++@lru_cache(maxsize=1)
++def _kernels():
++    def kernel(name, inputs, source, header=""):
++        return mx.fast.metal_kernel(name=name, input_names=inputs, output_names=["out"], header=header, source=source)
++
++    return (kernel("h3_group_rows", ["x"], _ROWS), kernel("h3_wino_forward", ["x", "first", "factor", "offset"], _FORWARD, _LINE),
++            kernel("h3_wino_inverse", ["x", "bias", "first", "residual"], _INVERSE),
++            kernel("h3_unfold", ["x", "first"], _UNFOLD, _LINE), kernel("h3_fold", ["x", "bias"], _FOLD))
++
++
++def _taps(w: mx.array, axis: int) -> list[mx.array]:
++    """The three taps of one spatial axis as the six of its transform: (4, 6, 6, 6, 6, 1) G w."""
++    a, b, c = (mx.take(w, i, axis=axis) for i in range(3))
++    return [a, -(a + b + c), b - a - c, a / 4 + b / 2 + c, a / 4 - b / 2 + c, c]
++
++
++def winograd_weights(weight: mx.array) -> mx.array:
++    """``(O, 3, 3, 3, C)`` -> the ``(36, 3 C, O)`` float16 weights of the products, the temporal taps behind each other."""
++    planes = mx.stack([p for row in _taps(weight.astype(mx.float32), 2) for p in _taps(row, 2)])  # (36, O, 3, C)
++    return planes.flatten(2).swapaxes(1, 2).astype(mx.float16)
++
++
++def unfolded_weights(weight: mx.array) -> mx.array:
++    """``(O, 3, 3, 3, C)`` -> ``(27 C, O)`` in float16, with C rounded up to whole vectors of 4."""
++    return mx.pad(weight, [(0, 0)] * 4 + [(0, -weight.shape[-1] % 4)]).flatten(1).T.astype(mx.float16)
++
++
++def _kept(module, make) -> mx.array:
++    """The weights a convolution multiplies with, kept beside its parameters and gone with the module."""
++    weights = getattr(module, "_fast_encoder", None)
++    if weights is None:
++        weights = make(module.weight)
++        mx.eval(weights)
++        object.__setattr__(module, "_fast_encoder", weights)
++    return weights
++
++
++def _ready(module, x: mx.array) -> bool:
++    return (_ENABLED and x.dtype == mx.float32 and x.shape[0] == 1 and mx.default_device() == mx.gpu and "bias" in module
++            and tuple(module.weight.shape[1:4]) == (3, 3, 3) and module.temporal_padding == 2 and module.weight.shape[0] % 4 == 0)
++
++
++def _winograd_fits(module, x: mx.array, channels: int) -> bool:
++    out_channels = module.weight.shape[0]
++    return (_ready(module, x) and tuple(module.stride) == (1, 1, 1) and module.spatial_padding == 1
++            and min(channels, out_channels) >= MIN_CHANNELS and not (channels % 4 or x.shape[2] % BLOCK or x.shape[3] % BLOCK))
++
++
++def block_fits(block, x: mx.array) -> bool:
++    """Whether a residual block of the encoder runs through :func:`residual_block`: enabled, a single float32 clip on the GPU, a
++    size in whole Winograd blocks and groups of whole vectors of 4 channels."""
++    width, out_channels = x.shape[-1], block.conv1.weight.shape[0]
++    return (_winograd_fits(block.conv1, x, width) and _winograd_fits(block.conv2, x, out_channels)
++            and not (width % (4 * block.norm1.num_groups) or out_channels % (4 * block.norm2.num_groups)))
++
++
++def unfold_fits(module, x: mx.array) -> bool:
++    """Whether this convolution of the encoder runs through :func:`unfolded`."""
++    return _ready(module, x) and min(x.shape[2:4]) >= 4
++
++
++def _threads(c4: int) -> tuple[int, int, int]:
++    """A thread group of 128 for a kernel that takes 4 of ``4 * c4`` channels per thread: neighbours in memory together."""
++    return min(c4, 16), 128 // min(c4, 16), 1
++
++
++def _affine(norm, x: mx.array) -> tuple[mx.array, mx.array]:
++    """A group norm that keeps the frames apart, as ``x * factor + offset`` with one row of channels per frame."""
++    _, frames, height, width, channels = x.shape
++    groups, size = norm.num_groups, channels // norm.num_groups
++    rows = _kernels()[0](inputs=[x], grid=(groups, height, frames), threadgroup=(groups, 8, 1),
++                         template=[("C4", channels // 4), ("N", size // 4), ("G", groups), ("H", height), ("W", width)],
++                         output_shapes=[(frames, height, groups, 2)], output_dtypes=[mx.float32])[0]
++    means, spreads = rows[..., 0], rows[..., 1]
++    mean = means.mean(axis=1, keepdims=True)
++    variance = spreads.mean(axis=1) + mx.square(means - mean).mean(axis=1)
++    factor = mx.repeat(mx.rsqrt(variance + norm.eps), size, axis=1) * norm.weight
++    return factor, norm.bias - mx.repeat(mean[:, 0], size, axis=1) * factor
++
++
++def _strips(rows: int, row_bytes: int, strip) -> mx.array:
++    """``strip(first, n)`` over all pixel or block rows, at most ``STRIP_BYTES`` at a time."""
++    step = max(1, STRIP_BYTES // row_bytes)
++    parts = []
++    for first in range(0, rows, step):
++        parts.append(strip(mx.array(first, mx.uint32), min(step, rows - first)))
++        mx.eval(parts[-1])  # or the buffers of many convolutions would be alive at once
++    return parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=2)
++
++
++def winograd(module, x: mx.array, norm=None, residual: mx.array | None = None) -> mx.array:
++    """The padded convolution of a :class:`~minimax_h3_mlx.video_vae.CausalConv3d` with stride 1: of ``x``, or of
++    ``silu(norm(x))``, plus ``residual`` if there is one."""
++    weights = _kept(module, winograd_weights)
++    _, forward, inverse, *_ = _kernels()
++    none = mx.zeros((16,), mx.float32)  # fewer than 8 numbers would arrive in another address space
++    factor, offset = (none, none) if norm is None else _affine(norm, x)
++    _, frames, height, width, channels = x.shape
++    out_channels, columns, padded = weights.shape[2], width // BLOCK, frames + 2
++
++    def strip(first, n):
++        lines = n * columns * padded
++        planes = forward(inputs=[x, first, factor, offset], grid=(channels // 4, columns, n * padded),
++                         threadgroup=_threads(channels // 4),
++                         template=[("NORM", norm is not None), ("C4", channels // 4), ("NY", n), ("NX", columns), ("H", height),
++                                   ("W", width), ("F", frames), ("P", padded)],
++                         output_shapes=[(PLANES, lines, channels)], output_dtypes=[mx.float16])[0]
++        # a row is a frame and the two behind it; the two rows of a block that run into the next one are never read
++        product = mx.as_strided(planes, (PLANES, lines - 2, 3 * channels), (lines * channels, channels, 1)) @ weights
++        return inverse(inputs=[product, module.bias.astype(mx.float32), first, none if residual is None else residual],
++                       template=[("SKIP", residual is not None), ("C4", out_channels // 4), ("NY", n), ("NX", columns),
++                                 ("H", height), ("F", frames), ("P", padded), ("ROWS", lines - 2)],
++                       grid=(out_channels // 4, columns, n * frames), threadgroup=_threads(out_channels // 4),
++                       output_shapes=[(1, frames, n * BLOCK, width, out_channels)], output_dtypes=[mx.float32])[0]
++
++    return _strips(height // BLOCK, PLANES * columns * padded * max(channels, out_channels) * 2, strip)
++
++
++def unfolded(module, x: mx.array, before: int = 1) -> mx.array:
++    """A causal 3x3x3 convolution of ``x``, reflected in space by ``before`` pixels at the top and left and by one at the bottom
++    and right."""
++    weights = _kept(module, unfolded_weights)
++    if x.shape[-1] % 4:
++        x = mx.pad(x, [(0, 0)] * 4 + [(0, -x.shape[-1] % 4)])
++    _, frames, height, width, channels = x.shape
++    time, stride, _ = module.stride
++    out_channels = weights.shape[1]
++    lines, columns = (height + before - 2) // stride + 1, (width + before - 2) // stride + 1
++    padded = frames + 2 + -(frames + 2) % time  # whole steps, so that the rows of all pixels are equally far apart
++    steps, out_frames = padded // time, (frames - 1) // time + 1
++
++    def strip(first, n):
++        around = _kernels()[3](inputs=[x, first], grid=(channels // 4, columns, n * padded), threadgroup=_threads(channels // 4),
++                               template=[("C4", channels // 4), ("NX", columns), ("H", height), ("W", width), ("F", frames),
++                                         ("P", padded), ("S", stride), ("BEFORE", before)],
++                               output_shapes=[(n * columns * padded, 9 * channels)], output_dtypes=[mx.float16])[0]
++        product = mx.as_strided(around, ((n * columns * padded - 3) // time + 1, 27 * channels), (time * 9 * channels, 1)) @ weights
++        return _kernels()[4](inputs=[product, module.bias.astype(mx.float32)], threadgroup=_threads(out_channels // 4),
++                             grid=(out_channels // 4, columns, n * out_frames),
++                             template=[("C4", out_channels // 4), ("NY", n), ("NX", columns), ("F", out_frames), ("P", steps)],
++                             output_shapes=[(1, out_frames, n, columns, out_channels)], output_dtypes=[mx.float32])[0]
++
++    return _strips(lines, columns * padded * 9 * channels * 2, strip)
++
++
++def residual_block(block, x: mx.array) -> mx.array:
++    """A :class:`~minimax_h3_mlx.video_vae.ResnetBlock3d` that :func:`block_fits`."""
++    h = winograd(block.conv1, x, block.norm1)
++    if "nin_shortcut" in block:  # a 1x1x1 convolution
++        shortcut = block.nin_shortcut
++        x = mx.addmm(shortcut.bias, x, shortcut.weight.reshape(shortcut.weight.shape[0], -1).T)
++    return winograd(block.conv2, h, block.norm2, x)
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 6400457..2f9f384 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -254,9 +254,16 @@ def build_parser() -> argparse.ArgumentParser:
+     )
+     parser.add_argument(
+         "--draft-upsample",
+-        choices=("bilinear", "bicubic", "lanczos3"),
++        choices=("bilinear", "bicubic", "lanczos3", "dct"),
+         default="bilinear",
+-        help="latent resampling kernel from the draft canvas to the full canvas",
++        help="latent resampling from the draft canvas to the full canvas; dct keeps every detail of the draft at its full strength",
++    )
++    parser.add_argument(
++        "--draft-carry-noise",
++        action=argparse.BooleanOptionalAction,
++        default=False,
++        help="with --draft-resolution: the full canvas goes on with the draft's noise in its low frequencies instead of new noise "
++        "only. Without it, dark scenes with flickering light can come out with dark strokes and specks on faces",
+     )
+     parser.add_argument(
+         "--refine-audio",
+@@ -479,6 +486,14 @@ def build_parser() -> argparse.ArgumentParser:
+         "(same output; emptied when they are done, before the DiT loads; 0 = off; like --video-vae-cache-mb it only "
+         "acts where the cache limit is lower, as --low-memory sets it)",
+     )
++    parser.add_argument(
++        "--video-vae-encode-matmul",
++        action=argparse.BooleanOptionalAction,
++        default=False,
++        help="the same encodes with their convolutions as float16 matrix products (Winograd where the stride is 1), about five "
++        "times as fast on an M6. Not bit-identical: the latent moves by a few 1e-3 of its spread, less than a sixth of the noise "
++        "that its own posterior adds",
++    )
+     parser.add_argument(
+         "--video-vae-decoder",
+         default=None,
+@@ -1215,6 +1230,8 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Ma
+             parser.error("--draft-steps / --refine-sigma / --refine-steps need --draft-resolution")
+         if args.audio_extra_steps:
+             parser.error("--audio-extra-steps needs --draft-resolution")
++        if args.draft_carry_noise:
++            parser.error("--draft-carry-noise needs --draft-resolution")
+     else:
+         if args.ref_image or args.ref_video or args.ref_audio or args.context_video:
+             parser.error("--draft-resolution supports text and --image keyframe runs (no --ref-* / --context-video)")
+@@ -1370,9 +1387,11 @@ def main(argv: Sequence[str] | None = None) -> int:
+     # set every run (also to off), so one process running main() twice does not keep the last run's choice
+     from minimax_h3_mlx.vae_w8a8 import set_decode_gemm_tile, set_one_pass_kernels
+     from minimax_h3_mlx.video_vae import set_decoder_block_eval, set_gpu_post
++    from minimax_h3_mlx.fast_encoder import set_fast_encoder
+ 
+     set_decoder_block_eval(not args.video_vae_no_block_eval)
+     set_gpu_post(args.video_vae_gpu_post)
++    set_fast_encoder(args.video_vae_encode_matmul)
+     set_decode_gemm_tile(args.video_vae_gemm_tile)
+     set_one_pass_kernels(args.video_vae_one_pass_kernels)
+     set_sdpa_serial_heads(args.sdpa_serial_heads)
+@@ -1603,6 +1622,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             refine_sigma=args.refine_sigma,
+             refine_steps=args.refine_steps,
+             draft_upsample=args.draft_upsample,
++            **({"draft_carry_noise": True} if args.draft_carry_noise else {}),
+             refine_audio=args.refine_audio,
+             **(
+                 {"audio_extra_steps": args.audio_extra_steps, "audio_extra_context": args.audio_extra_context}
+diff --git a/minimax_h3_mlx/latent_resize.py b/minimax_h3_mlx/latent_resize.py
+index 365a2de..fa44aa5 100644
+--- a/minimax_h3_mlx/latent_resize.py
++++ b/minimax_h3_mlx/latent_resize.py
+@@ -7,6 +7,10 @@ Here every axis gets an ``(out, in)`` weight matrix built on the host for an exa
+ the PIL convention: pixel centres at ``i + 0.5``, taps outside the input dropped and each row
+ renormalised, the kernel widened by the scale factor when shrinking (antialiasing). The frame axis
+ is never touched.
++
++``dct`` is no kernel but the exact change of size for a picture made of cosines: the result has the
++cosines (DCT-II, one half-wave per side of the picture upwards) that the input has, each at its value,
++and none above. :func:`carry_noise` moves noise between the canvases in the same basis.
+ """
+ 
+ from __future__ import annotations
+@@ -39,9 +43,18 @@ KERNELS = {
+     "bilinear": (_triangle, 1.0),
+     "bicubic": (_keys_cubic, 2.0),
+     "lanczos3": (_lanczos3, 3.0),
++    "dct": None,
+ }
+ 
+ 
++def cosines(n: int, count: int | None = None) -> np.ndarray:
++    """``(count, n)`` the first rows of the orthonormal DCT-II of ``n`` samples (default: all of them)."""
++    k = np.arange(n if count is None else count)[:, None]
++    basis = math.sqrt(2.0 / n) * np.cos(math.pi * k * (np.arange(n)[None] + 0.5) / n)
++    basis[0] = math.sqrt(1.0 / n)
++    return basis
++
++
+ def resize_weights(in_size: int, out_size: int, kernel: str = "bilinear") -> np.ndarray:
+     """``(out_size, in_size)`` float32 resampling matrix; rows sum to one."""
+     if kernel not in KERNELS:
+@@ -50,6 +63,10 @@ def resize_weights(in_size: int, out_size: int, kernel: str = "bilinear") -> np.
+         raise ValueError(f"sizes must be positive, got {in_size} -> {out_size}")
+     if in_size == out_size:
+         return np.eye(out_size, dtype=np.float32)
++    if kernel == "dct":
++        shared = min(in_size, out_size)
++        both = cosines(out_size, shared).T @ cosines(in_size, shared)
++        return (math.sqrt(out_size / in_size) * both).astype(np.float32)
+     fn, support = KERNELS[kernel]
+     scale = in_size / out_size
+     stretch = max(scale, 1.0)
+@@ -88,3 +105,29 @@ def resize_video_rows(
+     latents = unpatchify_video_tokens(rows, num_latent_frames, in_height, in_width, channels, patch_size)
+     resized = resize_video_latents(latents, out_height, out_width, kernel)
+     return patchify_video_latents(resized, patch_size)
++
++
++def carry_noise(
++    full: mx.array,
++    draft: mx.array,
++    num_latent_frames: int,
++    full_size: tuple[int, int],
++    draft_size: tuple[int, int],
++    channels: int,
++    patch_size: tuple[int, int, int],
++) -> mx.array:
++    """The full canvas's noise rows with the draft canvas's noise in the cosines that both canvases have.
++
++    A normal run denoises one noise from the first forward to the last: what a forward got wrong because of the
++    noise is still there, with the same noise, for the next one to put right. With new noise after the draft the full
++    canvas finds structure that belongs to nothing in the picture, and draws it: dark strokes and specks, mostly
++    on faces in dark, flickering scenes. The basis is orthonormal, so exchanging coefficients of white
++    noise for others leaves white noise of the same variance.
++    """
++    noise = unpatchify_video_tokens(full, num_latent_frames, *full_size, channels, patch_size).astype(mx.float32)
++    drafted = unpatchify_video_tokens(draft, num_latent_frames, *draft_size, channels, patch_size).astype(mx.float32)
++    shared = [min(a, b) for a, b in zip(full_size, draft_size)]
++    high, wide = (mx.array(cosines(n, k).astype(np.float32)) for n, k in zip(full_size, shared))
++    low, narrow = (mx.array(cosines(n, k).astype(np.float32)) for n, k in zip(draft_size, shared))
++    change = low @ (drafted @ narrow.T) - high @ (noise @ wide.T)
++    return patchify_video_latents(noise + high.T @ (change @ wide), patch_size).astype(full.dtype)
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index ef6112e..0ddbdae 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -796,13 +796,15 @@ class MiniMaxH3Pipeline:
+         extra_layout=None,
+         condition_rows=None,
+         draft_condition_rows=None,
++        carry_noise=False,
+     ):
+         """Denoise on the draft canvas, move the clean estimate to the full canvas, finish there.
+ 
+         The video ``x0`` prediction of the last draft forward (``x_t + sigma*v``, the scheduler's
+         convention) is resampled over the spatial latent axes only and re-noised to the first refine
+         sigma with ``full_noise`` — the full-canvas noise a normal run draws from the same seed —
+-        because interpolating the noisy state itself would break the noise statistics. Audio does
++        because interpolating the noisy state itself would break the noise statistics. With ``carry_noise``
++        that noise has the draft's own in its low frequencies (:func:`~.latent_resize.carry_noise`). Audio does
+         not depend on the canvas: when the refine continues the schedule it keeps stepping its own
+         trajectory untouched; after a finished draft its result is final, and the refine forwards
+         see it re-noised to the matching audio sigma (``audio_renoise``) or clean at t = 1.
+@@ -823,7 +825,7 @@ class MiniMaxH3Pipeline:
+         and re-noised. The result carries ``condition_rows`` in front again, as a normal run's does. The
+         no-video audio-extra layout has neither.
+         """
+-        from .latent_resize import resize_video_rows
++        from .latent_resize import carry_noise as carried, resize_video_rows
+ 
+         video_sched, audio_sched, refine_sched, draft_ts, refine_ts = schedule[:5]
+         extra_ts = schedule[5] if len(schedule) > 5 else []
+@@ -911,13 +913,15 @@ class MiniMaxH3Pipeline:
+         upsampled = resize_video_rows(
+             x0, num_latent_frames, draft_h, draft_w, full_h, full_w, channels, patch_size, upsample
+         )
++        if carry_noise:
++            full_noise = carried(full_noise, draft_noise, num_latent_frames, latent_size, draft_latent_size, channels, patch_size)
+         first_t = refine_ts[0][0]
+         video_rows = video_sched.scale_noise(upsampled, first_t, full_noise)
+         mx.eval(video_rows)
+         x0 = upsampled = draft_noise = full_noise = draft_condition_rows = None
+         if verbose:
+             print(f"  draft -> full canvas: x0 {draft_w}x{draft_h} -> {full_w}x{full_h} latents ({upsample}), "
+-                  f"re-noised to sigma {1.0 - first_t:.4f}")
++                  f"re-noised to sigma {1.0 - first_t:.4f}" + (" with the draft's noise" if carry_noise else ""))
+ 
+         final_audio = audio_rows if refine_sched is not None else None
+         for j, (t, at) in enumerate(refine_ts):
+@@ -1223,6 +1227,7 @@ class MiniMaxH3Pipeline:
+         refine_sigma: float | None = None,
+         refine_steps: int | None = None,
+         draft_upsample: str = "bilinear",
++        draft_carry_noise: bool = False,
+         refine_audio: str = "renoise",
+         audio_extra_steps: int = 0,
+         audio_extra_context: str = "draft",
+@@ -1269,7 +1274,10 @@ class MiniMaxH3Pipeline:
+                 ``draft_steps``, ``refine_sigma`` and ``refine_steps``, and :meth:`_denoise_draft_refine`
+                 for audio.
+             draft_upsample: latent resampling kernel, ``"bilinear"`` (default: the smallest error
+-                against a full-canvas encode of the same clip), ``"bicubic"`` or ``"lanczos3"``.
++                against a full-canvas encode of the same clip), ``"bicubic"``, ``"lanczos3"`` or
++                ``"dct"`` (every detail of the draft at its full strength).
++            draft_carry_noise: the full canvas goes on with the draft's noise in its low frequencies
++                instead of new noise only (off by default). See :func:`~.latent_resize.carry_noise`.
+             refine_audio: after a finished draft (``refine_sigma``), the refine forwards see the final
+                 audio re-noised to the matching audio sigma (``"renoise"``) or clean at t = 1
+                 (``"hold"``); the draft's audio is the output either way.
+@@ -1344,9 +1352,9 @@ class MiniMaxH3Pipeline:
+             draft_schedule = self._draft_refine_schedule(
+                 num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio, audio_extra_steps
+             )
+-        elif draft_steps is not None or refine_sigma is not None or refine_steps is not None or audio_extra_steps:
++        elif draft_steps is not None or refine_sigma is not None or refine_steps is not None or audio_extra_steps or draft_carry_noise:
+             raise ValueError(
+-                "draft_steps, refine_sigma, refine_steps and audio_extra_steps need a draft canvas "
++                "draft_steps, refine_sigma, refine_steps, audio_extra_steps and draft_carry_noise need a draft canvas "
+                 "(draft_height, draft_width)"
+             )
+         if conditioned and images:
+@@ -1759,6 +1767,7 @@ class MiniMaxH3Pipeline:
+                 draft_latent_size=(draft_latent_height, draft_latent_width),
+                 latent_size=(latent_height, latent_width),
+                 upsample=draft_upsample,
++                carry_noise=draft_carry_noise,
+                 embeds_for_dit=embeds_for_dit,
+                 refined_text=refined_text,
+                 step_times=step_times,
+diff --git a/minimax_h3_mlx/video_vae.py b/minimax_h3_mlx/video_vae.py
+index 39dbe9e..9047b93 100644
+--- a/minimax_h3_mlx/video_vae.py
++++ b/minimax_h3_mlx/video_vae.py
+@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
+ import mlx.core as mx
+ import mlx.nn as nn
+ 
++from . import fast_encoder
++
+ 
+ @dataclass
+ class VideoVAEConfig:
+@@ -192,6 +194,8 @@ class ResnetBlock3d(nn.Module):
+             self.nin_shortcut = CausalConv3d(in_channels, out_channels, 1)
+ 
+     def __call__(self, x: mx.array) -> mx.array:
++        if fast_encoder.block_fits(self, x):  # --video-vae-encode-matmul
++            return fast_encoder.residual_block(self, x)
+         residual = x
+         h = self.conv1(nn.silu(self.norm1(x)))
+         h = self.conv2(nn.silu(self.norm2(h)))
+@@ -218,6 +222,8 @@ class Downsample3d(nn.Module):
+         )
+ 
+     def __call__(self, x: mx.array) -> mx.array:
++        if self.spatial_stride == 2 and fast_encoder.unfold_fits(self.conv, x):
++            return fast_encoder.unfolded(self.conv, x, before=0)
+         if self.spatial_stride == 2:
+             x = reflect_pad(x, 2, 0, 1)
+             x = reflect_pad(x, 3, 0, 1)
+@@ -277,7 +283,7 @@ class Encoder3d(nn.Module):
+         )
+ 
+     def __call__(self, x: mx.array) -> mx.array:
+-        x = self.conv_in(x)
++        x = fast_encoder.unfolded(self.conv_in, x) if fast_encoder.unfold_fits(self.conv_in, x) else self.conv_in(x)
+         for block in self.down:
+             x = block(x)
+         return self.conv_out(nn.silu(self.norm_out(x)))
+diff --git a/tests/test_draft_refine.py b/tests/test_draft_refine.py
+index dcff3ec..773861c 100644
+--- a/tests/test_draft_refine.py
++++ b/tests/test_draft_refine.py
+@@ -172,6 +172,52 @@ def test_renoise_is_flow_interpolation_of_the_upsampled_draft_x0_with_a_normal_r
+     assert np.array_equal(spy.calls[0]["audio"], spy2.calls[0]["audio"])
+ 
+ 
++def test_carried_noise_is_white_and_has_the_drafts_low_cosines():
++    from minimax_h3_mlx.latent_resize import carry_noise, cosines
++    from minimax_h3_mlx.packing import patchify_video_latents, unpatchify_video_tokens
++
++    patch, size, small = (1, 2, 2), (30, 54), (20, 36)
++    mx.random.seed(3)
++    full, draft = (mx.random.normal((1, 8, 7, *s)) for s in (size, small))
++    rows = carry_noise(*(patchify_video_latents(x, patch) for x in (full, draft)), 7, size, small, 8, patch)
++    assert rows.dtype == full.dtype and rows.shape == patchify_video_latents(full, patch).shape
++    got, full, draft = (np.array(x) for x in (unpatchify_video_tokens(rows, 7, *size, 8, patch), full, draft))
++
++    def spectrum(x):
++        h, w = x.shape[-2:]
++        return cosines(h) @ x @ cosines(w).T
++    a, b, c = spectrum(got), spectrum(full), spectrum(draft)
++    assert np.abs(a[..., :20, :36] - c).max() < 1e-4                                    # the draft's
++    b[..., :20, :36] = a[..., :20, :36]
++    assert np.abs(a - b).max() < 1e-4                                                   # and nothing else changed
++    assert abs(got.std() - 1) < 0.01 and abs(got.mean()) < 0.01
++    assert all(abs(np.corrcoef(got.ravel(), np.roll(got, 1, axis).ravel())[0, 1]) < 0.01 for axis in (-1, -2))
++
++
++def test_a_run_that_carries_the_noise_only_changes_the_refine():
++    runs = []
++    for more in ({}, dict(draft_carry_noise=False), dict(draft_carry_noise=True)):
++        pipe, spy = build(zero_velocity=True)
++        pipe("p", **TURBO, **DRAFT, draft_steps=3, **more)
++        runs.append(spy.calls)
++    plain, off, on = runs
++    for i in range(3):
++        assert np.array_equal(plain[i]["video"], on[i]["video"]) and np.array_equal(plain[i]["audio"], on[i]["audio"])
++    assert np.array_equal(plain[3]["video"], off[3]["video"])
++    assert not np.array_equal(plain[3]["video"], on[3]["video"]) and np.array_equal(plain[3]["audio"], on[3]["audio"])
++    # zero velocity: the draft's x0 is its noise n, so with exact resampling the refine starts from (1 - sigma) up(n) + sigma n':
++    # n' has n's low cosines, which leaves only one scale of n in them
++    from minimax_h3_mlx.latent_resize import cosines
++    from minimax_h3_mlx.packing import unpatchify_video_tokens
++
++    pipe, spy = build(zero_velocity=True)
++    pipe("p", **TURBO, **DRAFT, draft_steps=3, draft_carry_noise=True, draft_upsample="dct")
++    low = lambda rows, h, w: (cosines(h, 2) @ np.array(unpatchify_video_tokens(mx.array(rows), 7, h, w, 4, (1, 2, 2))) @ cosines(w, 4).T)  # noqa: E731
++    sigma, gain = 0.6666667, (4 * 6 / (2 * 4)) ** 0.5
++    want = ((1 - sigma) * gain + sigma) * low(spy.calls[0]["video"], 2, 4)
++    assert np.abs(low(spy.calls[3]["video"], 4, 6) - want).max() < 0.05  # bf16 inputs
++
++
+ def test_switches_off_matches_an_explicit_normal_run_and_validation():
+     pipe, _ = build()
+     a = pipe("p", **TURBO)
+@@ -182,6 +228,7 @@ def test_switches_off_matches_an_explicit_normal_run_and_validation():
+     bad = [
+         dict(draft_steps=2),  # no draft canvas
+         dict(refine_sigma=0.5),
++        dict(draft_carry_noise=True),
+         dict(**DRAFT, draft_steps=4),  # leaves nothing for the full canvas
+         dict(**DRAFT, draft_steps=0),
+         dict(**DRAFT, refine_sigma=0.5, draft_steps=3),
+@@ -530,7 +577,13 @@ def test_resize_matches_pil_and_keeps_invariants():
+     latents = mx.array(rng.standard_normal((1, 3, 2, 22, 38)).astype(np.float32))
+     assert resize_video_latents(latents, 30, 54).shape == (1, 3, 2, 30, 54)
+     assert mx.array_equal(resize_video_latents(latents, 22, 38), latents)
+-    assert float(mx.abs(resize_video_latents(mx.full((1, 2, 2, 22, 38), 2.5), 30, 54) - 2.5).max()) < 1e-5
++    for kernel in ("bilinear", "dct"):
++        assert float(mx.abs(resize_video_latents(mx.full((1, 2, 2, 22, 38), 2.5), 30, 54, kernel) - 2.5).max()) < 1e-5
++    # dct: a cosine keeps its height at every size, and going up and back changes nothing
++    wave = lambda n: np.cos(np.pi * 3 * (np.arange(n) + 0.5) / n)  # noqa: E731
++    assert np.abs(resize_weights(22, 30, "dct") @ wave(22) - wave(30)).max() < 1e-6
++    assert np.abs(resize_weights(30, 22, "dct") @ wave(30) - wave(22)).max() < 1e-6
++    assert np.abs(resize_weights(30, 22, "dct") @ resize_weights(22, 30, "dct") - np.eye(22)).max() < 1e-6
+ 
+ 
+ def test_cli_flags_default_off_and_reach_the_pipeline_arguments():
+@@ -543,7 +596,10 @@ def test_cli_flags_default_off_and_reach_the_pipeline_arguments():
+     assert on.draft_resolution == (608, 352) and on.draft_steps == 3 and on.draft_upsample == "bilinear"
+     keyframes = parse_args(base + ["--draft-resolution", "608x352", "--image", "x.png", "--anchor", "first"], env={})
+     assert keyframes.draft_resolution == (608, 352) and keyframes.image == ["x.png"]
+-    for extra in (["--draft-steps", "3"], ["--draft-resolution", "600x352"],
++    assert off.draft_carry_noise is False
++    carried = parse_args(base + ["--draft-resolution", "608x352", "--draft-upsample", "dct", "--draft-carry-noise"], env={})
++    assert carried.draft_carry_noise is True and carried.draft_upsample == "dct"
++    for extra in (["--draft-steps", "3"], ["--draft-carry-noise"], ["--draft-resolution", "600x352"],
+                   ["--draft-resolution", "608x352", "--block-cache"],
+                   ["--draft-resolution", "608x352", "--ref-image", "x.png"],
+                   ["--draft-resolution", "608x352", "--context-video", "x.mp4"],
+diff --git a/tests/test_fast_encoder.py b/tests/test_fast_encoder.py
+new file mode 100644
+index 0000000..fdf4072
+--- /dev/null
++++ b/tests/test_fast_encoder.py
+@@ -0,0 +1,157 @@
++"""``--video-vae-encode-matmul`` against the plain convolutions: same shapes and, up to the rounding of float16 products, the same
++numbers, for every convolution it takes over and for the whole tiled encode; everything it cannot take runs the plain way.
++
++Small random modules, no weights needed. ``python -I -m pytest tests/test_fast_encoder.py``
++"""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import mlx.core as mx
++import numpy as np
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
++MLX_DEFAULT_DEVICE = "gpu"
++
++from minimax_h3_mlx import fast_encoder as fast  # noqa: E402
++from minimax_h3_mlx.video_vae import CausalConv3d, Downsample3d, ResnetBlock3d  # noqa: E402
++from test_video_vae_encode import tiny  # noqa: E402
++
++needs_gpu = pytest.mark.skipif(not mx.metal.is_available(), reason="Metal kernels need the GPU")
++
++
++@pytest.fixture(autouse=True)
++def _off_again():
++    fast.set_fast_encoder(False)
++    yield
++    fast.set_fast_encoder(False)
++
++
++def clip(frames, height, width, channels, seed=0):
++    """Smooth content with a mean far from zero and one loud corner, as the activations of the real encoder have."""
++    mx.random.seed(seed)
++    x = mx.random.normal((1, frames, height, width, channels)) + 3 * mx.sin(mx.arange(width) / 5)[:, None] + 8
++    x[:, 0, :2, :2] = 40
++    return x
++
++
++def error(got, want):
++    assert got.shape == want.shape and got.dtype == want.dtype == mx.float32
++    got, want = np.array(got), np.array(want)
++    return float(np.sqrt(((got - want) ** 2).mean()) / want.std()), float(np.abs(got - want).max() / want.std())
++
++
++def refuse(*_, **__):
++    raise AssertionError("not the way this input should take")
++
++
++@needs_gpu
++@pytest.mark.parametrize("frames,height,width,channels,out_channels", [
++    (17, 32, 32, 128, 128), (5, 16, 24, 64, 128), (1, 8, 8, 128, 64), (2, 4, 12, 256, 256), (3, 20, 4, 64, 64)])
++def test_residual_block(monkeypatch, frames, height, width, channels, out_channels):
++    """Norm, activation, both convolutions, the 1x1x1 shortcut and the addition."""
++    block, x = ResnetBlock3d(channels, out_channels, num_groups=16), clip(frames, height, width, channels)
++    block.norm1.weight, block.norm1.bias = mx.random.uniform(0.5, 2, (channels,)), mx.random.normal((channels,))
++    block.conv2.bias = mx.random.normal((out_channels,))
++    plain = block(x)
++    fast.set_fast_encoder(True)
++    monkeypatch.setattr(CausalConv3d, "__call__", refuse)
++    rms, worst = error(block(x), plain)
++    assert rms < 3e-3 and worst < 5e-2
++
++
++@needs_gpu
++@pytest.mark.parametrize("stride", [1, 2])
++@pytest.mark.parametrize("frames,height,width", [(17, 16, 24), (5, 8, 8), (4, 12, 8), (2, 6, 10), (1, 4, 4), (9, 7, 9)])
++def test_downsampling(monkeypatch, stride, frames, height, width):
++    down, x = Downsample3d(32, 48, stride, 2), clip(frames, height, width, 32)
++    down.conv.bias = mx.random.normal((48,))
++    plain = down(x)
++    fast.set_fast_encoder(True)
++    monkeypatch.setattr(CausalConv3d, "__call__", refuse)
++    rms, worst = error(down(x), plain)
++    assert rms < 3e-3 and worst < 5e-2
++
++
++@needs_gpu
++@pytest.mark.parametrize("channels", [3, 4, 6])
++def test_first_convolution(channels):
++    conv, x = CausalConv3d(channels, 32, 3, spatial_padding=1, temporal_padding=2), clip(6, 9, 14, channels)
++    plain = conv(x)
++    fast.set_fast_encoder(True)
++    assert fast.unfold_fits(conv, x)
++    rms, worst = error(fast.unfolded(conv, x), plain)
++    assert rms < 3e-3 and worst < 5e-2
++
++
++@needs_gpu
++def test_strips(monkeypatch):
++    """A clip too large for one strip is convolved in several rows of blocks. The numbers are the same up to the last bits of the
++    matrix product, which MLX computes with another kernel when it has few rows."""
++    block, down, x = ResnetBlock3d(64, 64, num_groups=16), Downsample3d(64, 64, 2, 2), clip(5, 40, 24, 64)
++    fast.set_fast_encoder(True)
++    whole = [block(x), down(x)]
++    calls = []
++    first = mx.concatenate
++    monkeypatch.setattr(mx, "concatenate", lambda parts, **kw: calls.append(len(parts)) or first(parts, **kw))
++    for size in (1, 3 << 20, 5 << 20):
++        monkeypatch.setattr(fast, "STRIP_BYTES", size)
++        for want, module in zip(whole, (block, down)):
++            assert error(module(x), want)[1] < 5e-3
++    assert calls[:3] == [10, 10, 20]  # one row of blocks at a time: twice in the block, once in the downsampling
++
++
++@needs_gpu
++def test_whole_encode():
++    """The tiled encode of a clip with two chunks: the released chunking, a small random encoder."""
++    vae = tiny(block_out_channels=(64, 128), norm_num_groups=16)
++    mx.random.seed(1)
++    x = mx.random.uniform(-2, 2, (1, 3, 22, 24, 32))
++    plain = vae.encode(x)
++    fast.set_fast_encoder(True)
++    rms, worst = error(vae.encode(x), plain)
++    assert 0 < rms < 5e-3 and worst < 5e-2
++
++
++@needs_gpu
++def test_sizes_and_types_it_leaves_alone(monkeypatch):
++    """Half-precision, batched, narrow and odd-sized inputs run the plain convolution, bit for bit."""
++    fast.set_fast_encoder(True)
++    block, good = ResnetBlock3d(64, 64, num_groups=16), clip(2, 8, 8, 64)
++    assert fast.block_fits(block, good)
++    monkeypatch.setattr(fast, "winograd", refuse)
++    cases = [(block, x) for x in (good.astype(mx.bfloat16), mx.concatenate([good] * 2), good[:, :, :6], good[:, :, :, :7])]
++    cases += [(ResnetBlock3d(64, 64, num_groups=32), good), (ResnetBlock3d(32, 32, num_groups=8), good[..., :32])]
++    for module, x in cases:
++        got = module(x)
++        fast.set_fast_encoder(False)
++        assert mx.array_equal(got, module(x))
++        fast.set_fast_encoder(True)
++
++
++def test_off_by_default_and_never_on_the_cpu(monkeypatch):
++    monkeypatch.setattr(fast, "_kernels", refuse)
++    vae = tiny(block_out_channels=(64, 64), norm_num_groups=16)
++    x = mx.random.uniform(-2, 2, (1, 3, 5, 16, 16))
++    previous = mx.default_device()
++    mx.set_default_device(mx.cpu)
++    try:
++        plain = vae.encode(x)
++        fast.set_fast_encoder(True)
++        assert mx.array_equal(vae.encode(x), plain)
++    finally:
++        mx.set_default_device(previous)
++
++
++def test_every_run_of_the_command_sets_it():
++    """One process that runs the command line twice does not keep the last run's choice."""
++    source = (ROOT / "minimax_h3_mlx" / "generate_cli.py").read_text()
++    assert "set_fast_encoder(args.video_vae_encode_matmul)" in source
++    from minimax_h3_mlx.generate_cli import build_parser
++
++    parse = build_parser().parse_args
++    assert parse(["x", "--video-vae-encode-matmul"]).video_vae_encode_matmul is True
++    assert parse(["x"]).video_vae_encode_matmul is parse(["x", "--no-video-vae-encode-matmul"]).video_vae_encode_matmul is False
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index e6c0ac4..340671e 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -61,7 +61,11 @@ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv
+             # the limit on the loudness gain (default: none)
+             "audio_loudness_max_gain_db": None,
+             # the buffer cache of the keyframe and reference encodes (default off)
+-            "video_vae_encode_cache_mb": 0.0}
++            "video_vae_encode_cache_mb": 0.0,
++            # the video encoder as matrix products: not the same bits (default off)
++            "video_vae_encode_matmul": False,
++            # the draft's noise goes on on the full canvas (default off)
++            "draft_carry_noise": False}
+ 
+ 
+ @pytest.fixture(autouse=True)

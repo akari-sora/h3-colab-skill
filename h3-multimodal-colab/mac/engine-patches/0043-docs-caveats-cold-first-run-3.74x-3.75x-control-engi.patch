@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:52:01 +0800
-Subject: [PATCH 043/114] docs: caveats: cold first run 3.74x/3.75x, control
- engine, video quality
+Subject: [PATCH] docs: caveats: cold first run 3.74x/3.75x, control engine,
+ video quality
 
 Result tables gain the cold first run (caches built once, about +5.1 s, about
 118.3 s) next to the warm medians; the worst pairing (3.909x / 3.917x) joins the

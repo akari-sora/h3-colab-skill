@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 106/114] Add exact switches for the fused W8A8 video decoder,
- and a probe for them
+Subject: [PATCH] Add exact switches for the fused W8A8 video decoder, and a
+ probe for them
 
 Default off; same frame bytes.
 

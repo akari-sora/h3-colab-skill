@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:40:03 +0800
+Subject: [PATCH] Docs: what the subtitle counts, the encoder's times and the
+ busy-processor example stand for
+
+The 38 clips with --picture-prompt include the 14 made without it, so the table no longer says "same seeds" for both numbers. The
+encoder's second table names the cache of the M5 Ultra rows. The first run with a preset takes 5 to 8 s more. The clip that a busy
+processor slowed down is named (from a picture, somebody speaks, three steps), and the M6's 174 s for that recipe is the mean of two
+runs. LightX2V's LoRA for pictures is a download of 2.0 GB.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/optimizations.md         |  4 ++--
+ docs/optimizations.zh-CN.md   |  4 ++--
+ docs/optimizations.zh-TW.md   |  4 ++--
+ docs/quality.md               | 10 +++++-----
+ docs/quality.zh-CN.md         |  9 +++++----
+ docs/quality.zh-TW.md         |  9 +++++----
+ docs/troubleshooting.md       |  7 ++++---
+ docs/troubleshooting.zh-CN.md |  4 ++--
+ docs/troubleshooting.zh-TW.md |  4 ++--
+ 9 files changed, 29 insertions(+), 26 deletions(-)
+
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index 81178c3..17cecb8 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -206,8 +206,8 @@ included, it adds none of them. The frames stay the same, byte for byte. Timings
+ |---|---:|---:|
+ | 22 frames, M6 24 GB, cache 2,200 | 54.6 s (peak 7.8 GB) | 10.5 s (peak 5.9 GB) |
+ | 124 frames, M6 24 GB, cache 2,200 | not measured in this session | 53.1 s (peak 6.4 GB) |
+-| 22 frames, M5 Ultra 256 GB | 9.8 s (peak 7.8 GB) | 1.8 s (peak 5.9 GB) |
+-| 124 frames, M5 Ultra 256 GB | not measured in this session | 8.1 s (peak 6.4 GB) |
++| 22 frames, M5 Ultra 256 GB, cache 16,384 | 9.8 s (peak 7.8 GB) | 1.8 s (peak 5.9 GB) |
++| 124 frames, M5 Ultra 256 GB, cache 16,384 | not measured in this session | 8.1 s (peak 6.4 GB) |
+ 
+ **The int8 decoder without the tighter tiles.** `--video-vae-w8a8 fused` on its own, without `--video-vae-decode-overlap 32
+ --video-vae-tight-tiles`, keeps the tiles of the exact decode. It is slower than the preset's decode and closer to the exact one:
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index a0c76bc..3ff3034 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -193,8 +193,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ |---|---:|---:|
+ | 22 帧，M6 24 GB，缓存 2,200 | 54.6 s（峰值 7.8 GB） | 10.5 s（峰值 5.9 GB） |
+ | 124 帧，M6 24 GB，缓存 2,200 | 这一轮没有测 | 53.1 s（峰值 6.4 GB） |
+-| 22 帧，M5 Ultra 256 GB | 9.8 s（峰值 7.8 GB） | 1.8 s（峰值 5.9 GB） |
+-| 124 帧，M5 Ultra 256 GB | 这一轮没有测 | 8.1 s（峰值 6.4 GB） |
++| 22 帧，M5 Ultra 256 GB，缓存 16,384 | 9.8 s（峰值 7.8 GB） | 1.8 s（峰值 5.9 GB） |
++| 124 帧，M5 Ultra 256 GB，缓存 16,384 | 这一轮没有测 | 8.1 s（峰值 6.4 GB） |
+ 
+ **int8 解码器，不用较紧的分块。** 只开 `--video-vae-w8a8 fused`、不加 `--video-vae-decode-overlap 32 --video-vae-tight-tiles`，
+ 分块就和原本的解码相同：比 preset 的解码慢，但更接近原本的结果。
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index cea2bb3..06f9f7c 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -194,8 +194,8 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ |---|---:|---:|
+ | 22 格，M6 24 GB，快取 2,200 | 54.6 s（峰值 7.8 GB） | 10.5 s（峰值 5.9 GB） |
+ | 124 格，M6 24 GB，快取 2,200 | 這一輪沒有量 | 53.1 s（峰值 6.4 GB） |
+-| 22 格，M5 Ultra 256 GB | 9.8 s（峰值 7.8 GB） | 1.8 s（峰值 5.9 GB） |
+-| 124 格，M5 Ultra 256 GB | 這一輪沒有量 | 8.1 s（峰值 6.4 GB） |
++| 22 格，M5 Ultra 256 GB，快取 16,384 | 9.8 s（峰值 7.8 GB） | 1.8 s（峰值 5.9 GB） |
++| 124 格，M5 Ultra 256 GB，快取 16,384 | 這一輪沒有量 | 8.1 s（峰值 6.4 GB） |
+ 
+ **int8 解碼器，不用較緊的分塊。** 只開 `--video-vae-w8a8 fused`、不加 `--video-vae-decode-overlap 32 --video-vae-tight-tiles`，
+ 分塊就和原本的解碼相同：比 preset 的解碼慢，但更接近原本的結果。
+diff --git a/docs/quality.md b/docs/quality.md
+index e250833..e0f60ea 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -99,12 +99,12 @@ python scripts/generate.py \
+ With settings of your own in place of the preset, add `--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX`: the sound has to come first.
+ 
+ The main prompt then only makes the sound, with every word. The picture's steps see that finished sound, so the mouth moves with it, but
+-never read the words. Same seeds, 5 s clips in which somebody speaks:
++never read the words. In 5 s clips in which somebody speaks:
+ 
+ | Recipe | Subtitles before | with `--picture-prompt` |
+ |---|---:|---:|
+-| from text, two steps | 9 of 14 | 0 of 14 |
+-| from a picture, three steps | 5 of 14 | 0 of 38 |
++| from text, two steps | 9 of 14 | 0 of the same 14 |
++| from a picture, three steps | 5 of 14 | 0 of 38, the same 14 among them |
+ 
+ Every word was still there, and the lip sync hardly changed (SyncNet confidence 6.7 instead of 7.0 over twelve pairs). The time is the
+ same where the sound comes first anyway. From a picture, three steps with the sound first are still quicker than four without it
+@@ -195,7 +195,7 @@ a 3x3 mask on the brightness while the mp4 is written, which leaves the frames t
+ +10, +2, -7 and +2 % against four steps, without halos along hair or more noise in dark places. In the fastest moment of a wave the
+ fingers can merge for a frame or two, as with four steps.
+ 
+-To make the LoRA:
++To make the LoRA (a download of 2.0 GB):
+ 
+ ```bash
+ hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
+@@ -251,7 +251,7 @@ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the
+ 
+ The M5 Ultra's times come from different rounds. The 53, 129, 157 and 40 s are from an earlier round, in which four steps with the small
+ first one took 47 s (5 s) and 117 s (10 s) in place of 44 and 107 s. A clip in which somebody speaks was also made both ways in turn, while
+-that Mac had other work: 43.5 s in three steps with the sound first, 47.3 s in four.
++that Mac had other work: 43.5 s in three steps with the sound first, 47.3 s in four. The M6's 174 s is the mean of two runs, 168 and 179 s.
+ 
+ A latent is not a picture, so a kernel made for pictures does not fit it. `learned` reads a table
+ (`minimax_h3_mlx/latent_enlarge.npz.b64`) fitted on footage encoded at both sizes: each cell of the full canvas is a linear function
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 146cef4..41daaa7 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -87,12 +87,12 @@ python scripts/generate.py \
+ 
+ 不用预设、自己组设置时，要加 `--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX`：声音必须先做。
+ 
+-这样主提示词只用来做声音，一个字都不少。画面的每一步都看着做好的声音，嘴巴会跟着动，但读不到那些字。同样的种子，有人说话的 5 秒视频：
++这样主提示词只用来做声音，一个字都不少。画面的每一步都看着做好的声音，嘴巴会跟着动，但读不到那些字。有人说话的 5 秒视频：
+ 
+ | 做法 | 原本有字幕 | 加上 `--picture-prompt` |
+ |---|---:|---:|
+-| 纯文字，两步 | 14 段里 9 段 | 14 段里 0 段 |
+-| 从一张图开始，三步 | 14 段里 5 段 | 38 段里 0 段 |
++| 纯文字，两步 | 14 段里 9 段 | 同样的 14 段里 0 段 |
++| 从一张图开始，三步 | 14 段里 5 段 | 38 段里 0 段（含同样的 14 段） |
+ 
+ 台词一个字都没少，对嘴几乎没变（SyncNet 6.7，原本 7.0，十二对的平均）。本来就先做声音的做法，时间不变；从一张图开始时，
+ 三步加上先做声音，还是比不先做声音的四步快（[时间](#从一张图开始的视频)）。
+@@ -170,7 +170,7 @@ python scripts/generate.py \
+ 由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和四步相比是 +10、+2、-7、+2 %，
+ 头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
+ 
+-LoRA 这样做：
++LoRA 这样做（下载 2.0 GB）：
+ 
+ ```bash
+ hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
+@@ -224,6 +224,7 @@ H3 在第二步就画出[字幕](#台词变成字幕)，而字放大之后会坏
+ 
+ M5 Ultra 的时间是分几轮量的。53、129、157、40 s 是较早一轮；那一轮里，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
+ 有人说话的视频，另外在那台 Mac 忙着别的工作时轮流量过：三步加上先做声音 43.5 s，四步 47.3 s。
++M6 的 174 s 是两次的平均：168 和 179 s。
+ 
+ 潜在表示不是图片，为图片设计的缩放核不适用。`learned` 读的是一张表（`minimax_h3_mlx/latent_enlarge.npz.b64`），用同一批素材在两种尺寸下的
+ 编码拟合出来：全尺寸的每一格，是小画布上它周围 3x3 格的线性函数。草稿是长宽的 2/3（864x480 用 576x320）和 1/2（1280x704 用 640x352）
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 16eec80..cb3fe0b 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -87,12 +87,12 @@ python scripts/generate.py \
+ 
+ 不用預設、自己組設定時，要加 `--sound-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX`：聲音必須先做。
+ 
+-這樣主提示詞只用來做聲音，一個字都不少。畫面的每一步都看著做好的聲音，嘴巴會跟著動，但讀不到那些字。同樣的種子，有人說話的 5 秒片子：
++這樣主提示詞只用來做聲音，一個字都不少。畫面的每一步都看著做好的聲音，嘴巴會跟著動，但讀不到那些字。有人說話的 5 秒片子：
+ 
+ | 做法 | 原本有字幕 | 加上 `--picture-prompt` |
+ |---|---:|---:|
+-| 純文字，兩步 | 14 支裡 9 支 | 14 支裡 0 支 |
+-| 從一張圖開始，三步 | 14 支裡 5 支 | 38 支裡 0 支 |
++| 純文字，兩步 | 14 支裡 9 支 | 同樣的 14 支裡 0 支 |
++| 從一張圖開始，三步 | 14 支裡 5 支 | 38 支裡 0 支（含同樣的 14 支） |
+ 
+ 台詞一個字都沒少，對嘴幾乎沒變（SyncNet 6.7，原本 7.0，十二對的平均）。本來就先做聲音的做法，時間不變；從一張圖開始時，
+ 三步加上先做聲音，還是比不先做聲音的四步快（[時間](#從一張圖開始的片子)）。
+@@ -170,7 +170,7 @@ python scripts/generate.py \
+ 由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和四步相比是 +10、+2、-7、+2 %，
+ 頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
+ 
+-LoRA 這樣做：
++LoRA 這樣做（下載 2.0 GB）：
+ 
+ ```bash
+ hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
+@@ -224,6 +224,7 @@ H3 在第二步就畫出[字幕](#台詞變成字幕)，而字放大之後會壞
+ 
+ M5 Ultra 的時間是分幾輪量的。53、129、157、40 s 是較早一輪；那一輪裡，第一步小的四步是 47 s（5 秒）和 117 s（10 秒），不是 44 和 107 s。
+ 有人說話的片子，另外在那台 Mac 忙著別的工作時輪流量過：三步加上先做聲音 43.5 s，四步 47.3 s。
++M6 的 174 s 是兩次的平均：168 和 179 s。
+ 
+ 潛在表示不是圖片，為圖片設計的縮放核不適用。`learned` 讀的是一張表（`minimax_h3_mlx/latent_enlarge.npz.b64`），用同一批素材在兩種尺寸下的
+ 編碼擬合出來：全尺寸的每一格，是小畫布上它周圍 3x3 格的線性函數。草稿是長寬的 2/3（864x480 用 576x320）和 1/2（1280x704 用 640x352）
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 12a8414..aae951f 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -56,10 +56,11 @@ change, checks the diff and its claims. Single-run figures, such as the per-swit
+   Run the `convert_int8_w8a8.py` command on [Install](install.md).
+ - **ffmpeg is not found:** install it with `brew install ffmpeg`, or point the engine at one with
+   `--ffmpeg /path/to/ffmpeg` or `MINIMAX_H3_FFMPEG`.
+-- **The first run is slower:** the first run with a preset builds the AdaLN and VAE caches in `cache/`, about 5 s more.
++- **The first run is slower:** the first run with a preset builds the AdaLN and VAE caches in `cache/`, 5 to 8 s more.
+ - **Slower than the times here:** close programs that keep the processor busy. The CPU and the GPU share the chip's power
+-  and memory, so a low priority (`nice`) does not help. One clip from a picture on the 24 GB M6 took 168 s on a quiet Mac, and 188 and
+-  207 s while another program kept eight of the twelve cores busy (one run, then two).
++  and memory, so a low priority (`nice`) does not help. On the 24 GB M6 a clip from a picture in which somebody speaks
++  ([three steps](quality.md#clips-that-start-from-a-picture), 480x864, 5 s) took 168 s on a quiet Mac, and 188 and 207 s while another
++  program kept eight of the twelve cores busy (one run, then two).
+ - **Memory is tight:** the fast path peaks at about 10 GB on the 24 GB M6; without `--dit-cache-mb 6144` it is
+   6.1 GB and about 4 s slower in one run ([First video](first-video.md)).
+ - **The fast clip differs from the stock clip:** expected. The two-step sampler makes a different clip from the same
+diff --git a/docs/troubleshooting.zh-CN.md b/docs/troubleshooting.zh-CN.md
+index d07ed8a..716ed80 100644
+--- a/docs/troubleshooting.zh-CN.md
++++ b/docs/troubleshooting.zh-CN.md
+@@ -45,9 +45,9 @@ macOS 虚拟机报告的芯片名称可能和宿主机不同，这时也只加
+ - **`w8a8_manifest.json not found; run scripts/convert_int8_w8a8.py first`**：还没构建 W8A8 权重。运行
+   [安装](install.zh-CN.md)里的 `convert_int8_w8a8.py` 那条命令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安装，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+-- **第一次运行比较慢**：用某个预设的第一次运行会在 `cache/` 建立 AdaLN 和 VAE 缓存，多花约 5 秒。
++- **第一次运行比较慢**：用某个预设的第一次运行会在 `cache/` 建立 AdaLN 和 VAE 缓存，多花 5 到 8 秒。
+ - **比这里写的时间慢**：先关掉一直占用处理器的程序。CPU 和 GPU 共用芯片的电力和内存，把那个程序的优先级调低（`nice`）也没用。
+-  在 24GB 的 M6 上，同一个从图片开始的视频，机器空闲时 168 秒；另一个程序占用十二个核心里的八个时，是 188 秒和 207 秒（前者运行一次，后者两次）。
++  在 24GB 的 M6 上，同一个从图片开始、有人说话的视频（[三步](quality.zh-CN.md#从一张图开始的视频)、480x864、5 秒），机器空闲时 168 秒；另一个程序占用十二个核心里的八个时，是 188 秒和 207 秒（前者运行一次，后者两次）。
+ - **内存紧张**：快速路径在 24GB 的 M6 上峰值约 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，约慢 4 秒
+   （一次运行；[第一个视频](first-video.zh-CN.md)）。
+ - **快速路径的视频和原版不一样**：这是正常的。两步采样器在同一个种子下会生成另一段视频（[优化](optimizations.zh-CN.md)）。
+diff --git a/docs/troubleshooting.zh-TW.md b/docs/troubleshooting.zh-TW.md
+index 58a49df..28252d9 100644
+--- a/docs/troubleshooting.zh-TW.md
++++ b/docs/troubleshooting.zh-TW.md
+@@ -45,9 +45,9 @@ macOS 虛擬機回報的晶片名稱可能和主機不同，這時也只加共
+ - **`w8a8_manifest.json not found; run scripts/convert_int8_w8a8.py first`**：還沒建構 W8A8 權重檔。執行
+   [安裝](install.zh-TW.md)裡的 `convert_int8_w8a8.py` 那條指令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安裝，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+-- **第一次執行比較慢**：用某個預設組合的第一次執行會在 `cache/` 建立 AdaLN 與 VAE 快取，多花約 5 秒。
++- **第一次執行比較慢**：用某個預設組合的第一次執行會在 `cache/` 建立 AdaLN 與 VAE 快取，多花 5 到 8 秒。
+ - **比這裡寫的時間慢**：先關掉一直佔用處理器的程式。CPU 和 GPU 共用晶片的電力和記憶體，把那個程式的優先順序調低（`nice`）也沒用。
+-  在 24GB 的 M6 上，同一支從圖片開始的影片，機器安靜時 168 秒；另一個程式佔用十二個核心裡的八個時，是 188 秒和 207 秒（前者跑一次，後者兩次）。
++  在 24GB 的 M6 上，同一支從圖片開始、有人說話的影片（[三步](quality.zh-TW.md#從一張圖開始的片子)、480x864、5 秒），機器安靜時 168 秒；另一個程式佔用十二個核心裡的八個時，是 188 秒和 207 秒（前者跑一次，後者兩次）。
+ - **記憶體吃緊**：快速路徑在 24GB 的 M6 上峰值約 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，約慢 4 秒
+   （一次執行；[第一支影片](first-video.zh-TW.md)）。
+ - **快速路徑的影片和原始設定不一樣**：這是正常的。兩步取樣器在同一個 seed 下會產生另一段影片（[最佳化](optimizations.zh-TW.md)）。

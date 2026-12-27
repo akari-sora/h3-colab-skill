@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:11:49 +0800
+Subject: [PATCH] Docs: clips in a kept worker
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/clip-worker.md | 53 +++++++++++++++++++++++++++++++++++++++++++++
+ docs/voice.md       |  3 ++-
+ docs/voice.zh-CN.md |  3 ++-
+ docs/voice.zh-TW.md |  3 ++-
+ 4 files changed, 59 insertions(+), 3 deletions(-)
+ create mode 100644 docs/clip-worker.md
+
+diff --git a/docs/clip-worker.md b/docs/clip-worker.md
+new file mode 100644
+index 0000000..07d5a61
+--- /dev/null
++++ b/docs/clip-worker.md
+@@ -0,0 +1,53 @@
++# Clips in a kept worker
++
++`scripts/generate_worker.py` runs `scripts/generate.py`'s clips in one process, so what every clip loads again (the
++text encoder, the streamed DiT's statics and block provider, both VAEs, the Metal kernels and the Python imports) is
++loaded once. Each request is the argument list `generate.py` would get for that clip, parsed by the same parser and run
++by the same `generate_cli.main`: same graph, same weights, so every clip writes the files a single run writes. Off
++unless the worker is run; a plain `generate.py` run is unchanged.
++
++## Switches
++
++| switch | what it keeps between clips |
++|---|---|
++| (always) | the streamed DiT (statics, block provider, resident blocks with `--dit-resident-gb`), the audio VAE |
++| `--keep-video-vae` | the video VAE decoder of the final decode |
++| `--keep-text-encoder` | the 4-bit text encoder's layers (fast stream; about 13 GB) |
++
++A clip's own arguments are its prompt, seed, duration, canvas (`--resolution` / `--width` / `--height` / `--aspect`,
++`--draft-resolution`), output, reference audio, profile file and `--ai-label`; any other argument that differs from the first
++clip's is refused (the worker would otherwise run it on a pipeline loaded for different settings).
++
++Two ways to talk to it, one JSON object per line each way:
++
++- **stdin / stdout** (one caller, several clips): `{"argv": [...], "log": "clip.log"}` in,
++  `{"n": 1, "rc": 0, "seconds": ..., "peak_bytes": ...}` out. End of input ends the process.
++- **`--socket PATH`** (a worker that outlives its callers, for a service that starts a new process per job):
++  `{"hello": {"identity": "..."}}`, then clip requests, or `{"exit": true}`. Only processes of the worker's own user may
++  connect (peer uid checked; the socket file is 0600 in a 0700 folder). It never takes the GPU lock itself: with
++  `--lock FILE` a clip runs only while someone (the caller) holds that lock, and if the lock is released in the
++  middle of a clip (its caller was killed) the worker ends at once. While no caller is connected it exits after
++  `--idle-exit-s`, when someone else holds the lock for `--lock-grace-s`, or when a caller names another
++  `--identity` (a new engine version). `--allow-root DIR` (repeatable) limits the paths a request may name;
++  `--fast-path-only` runs only text-only clips with a draft canvas. MLX's free buffer cache is returned after each
++  clip, so an idle worker holds only what it keeps.
++
++## Speed and output (M5 Ultra 256 GB)
++
++The fast text-to-video path (3 forwards, 480p, 5 s, W8A8 DiT + 2-NFE LoRA), four clips per batch (two prompts, two
++seeds), three rounds of a batch of single runs against a batch in one worker, interleaved; the worker with
++`--keep-video-vae --keep-text-encoder` and 32 GB of resident DiT blocks:
++
++| | wall clock per clip | peak |
++|---|---|---|
++| single run (own process), 12 clips | 25.2 s median (24.5-26.6) | 10.0 GB |
++| worker, first clip | 24.6 s median (23.8-25.4) | 42.1 GB |
++| worker, clips 2-4 (warm, back-to-back) | **21.6 s** median (21.1-21.9) | 47.4 GB |
++
++Every worker clip's mp4 and wav are the same files (md5) as the same clip's single run, across prompts and seeds
++(measured before `--stream-mux` and `--video-vae-gpu-post`; the tests cover both, and several canvases in one worker,
++on tiny models). Keeping the video VAE alone (no text encoder, no resident blocks) gives 23.4 s
++a clip. The saving is per clip after the first, so it helps only a caller with several clips in a row; a single clip
++is not faster (its timing stays the single-run headline). Where the time goes in a warm clip: text-encoder load
++0.56 -> 0.0 s, its encode 0.72 -> 0.18 s (layers resident), block reads 0.95 -> 0.36 s, video VAE load and its decode
++warm-up 0.14 + 0.6 s, audio VAE load 0.07 s, plus the process start and imports.
+diff --git a/docs/voice.md b/docs/voice.md
+index 8a5222e..7d5a621 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -10,7 +10,8 @@ own gives it the voice of up to three reference recordings. With a 4-bit Ref2VA
+ 24 GB M6** (64.3-64.7 s with the stock command; peak about 12.7 GB) and **6.1 s on an M5 Ultra** (32.4 s). The 4-bit
+ DiT scores like BF16 over four voices (character error rate 0, mean DNSMOS SIG 3.26 against 3.27) but changes the
+ voice slightly (speaker similarity 0.91 to the BF16 line at the same seed, one line). `scripts/generate_worker.py` runs several
+-lines in one process: a batch of five took 14 % less on the M5 Ultra, every WAV identical to its single run.
++lines in one process: a batch of five took 14 % less on the M5 Ultra, every WAV identical to its single run. Video clips can share one too:
++[clips in a kept worker](clip-worker.md).
+ 
+ Weights (official links only; this repository mirrors none):
+ 
+diff --git a/docs/voice.zh-CN.md b/docs/voice.zh-CN.md
+index 7060ddc..da82f39 100644
+--- a/docs/voice.zh-CN.md
++++ b/docs/voice.zh-CN.md
+@@ -9,7 +9,8 @@
+ （`--dit-resident-gb`），一句 5.1 秒的台词在 **24 GB 的 M6 上需 15.45 秒**（原样命令 64.3-64.7 秒；峰值约 12.7 GB），
+ **在 M5 Ultra 上需 6.1 秒**（原样命令 32.4 秒）。在四种音色上，4-bit DiT 的得分与 BF16 相当（字错误率 0，DNSMOS SIG
+ 均值 3.26 对 3.27），但音色略有变化（与同一种子下 BF16 台词的说话人相似度为 0.91，一句台词）。`scripts/generate_worker.py`
+-在一个进程里运行多句台词：五句一批在 M5 Ultra 上少用 14 % 的时间，每个 WAV 都与单独运行的结果完全相同。
++在一个进程里运行多句台词：五句一批在 M5 Ultra 上少用 14 % 的时间，每个 WAV 都与单独运行的结果完全相同。视频也可以这样运行：
++[在常驻进程中生成视频](clip-worker.md)（英文）。
+ 
+ 权重（只附官方链接；本仓库不镜像任何权重）：
+ 
+diff --git a/docs/voice.zh-TW.md b/docs/voice.zh-TW.md
+index c4a06d1..15dec4c 100644
+--- a/docs/voice.zh-TW.md
++++ b/docs/voice.zh-TW.md
+@@ -9,7 +9,8 @@
+ （`--dit-resident-gb`），一句 5.1 秒的台詞在 **24 GB 的 M6 上要 15.45 秒**（原樣指令 64.3-64.7 秒；峰值約 12.7 GB），
+ 在 **M5 Ultra 上要 6.1 秒**（原樣 32.4 秒）。4-bit DiT 在四種音色上的分數與 BF16 相當（字元錯誤率 0，平均 DNSMOS SIG
+ 3.26 對 3.27），但音色會略有改變（同一 seed 下與 BF16 台詞的說話人相似度為 0.91，一句台詞）。`scripts/generate_worker.py` 在
+-同一個行程中跑多句台詞：五句一批在 M5 Ultra 上少花 14 %，每個 WAV 都與單獨執行時的檔案相同。
++同一個行程中跑多句台詞：五句一批在 M5 Ultra 上少花 14 %，每個 WAV 都與單獨執行時的檔案相同。影片也能這樣跑：
++[在常駐行程中產生影片](clip-worker.md)（英文）。
+ 
+ 權重（只附官方連結；本儲存庫不鏡像任何權重）：
+ 

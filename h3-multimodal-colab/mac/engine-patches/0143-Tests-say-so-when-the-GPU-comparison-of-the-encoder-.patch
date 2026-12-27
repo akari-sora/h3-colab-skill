@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:27:06 +0800
+Subject: [PATCH] Tests: say so when the GPU comparison of the encoder is
+ skipped; a comment back at its kernel
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/lora_fused.py   | 2 +-
+ tests/test_video_vae_encode.py | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_h3_mlx/lora_fused.py b/minimax_h3_mlx/lora_fused.py
+index 275487e..dbf74d2 100644
+--- a/minimax_h3_mlx/lora_fused.py
++++ b/minimax_h3_mlx/lora_fused.py
+@@ -251,7 +251,6 @@ def _qkv_kernel():
+         output_names=["q_out", "k_out", "v_out"], source=_QKV_SRC, compile_options=SAFE_MATH)
+ 
+ 
+-# The same pass for an adapter with one delta for the whole interleaved projection ("attn.qkv_proj", the released naming).
+ def _edited(src: str, *edits: tuple[str, str]) -> str:
+     for old, new in edits:
+         if src.count(old) != 1:
+@@ -260,6 +259,7 @@ def _edited(src: str, *edits: tuple[str, str]) -> str:
+     return src
+ 
+ 
++# The same pass for an adapter with one delta for the whole interleaved projection ("attn.qkv_proj", the released naming).
+ _QKV_JOINT_SRC = _edited(
+     _QKV_SRC,
+     ("  const size_t dl_base = ((size_t)s * H + h) * D;\n", ""),
+diff --git a/tests/test_video_vae_encode.py b/tests/test_video_vae_encode.py
+index c348dbe..45e50da 100644
+--- a/tests/test_video_vae_encode.py
++++ b/tests/test_video_vae_encode.py
+@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
+ 
+ import mlx.core as mx  # noqa: E402
+ import numpy as np  # noqa: E402
++import pytest  # noqa: E402
+ 
+ MLX_DEFAULT_DEVICE = "cpu"  # tests/conftest.py
+ 
+@@ -70,9 +71,8 @@ def test_the_kept_latents_do_not_need_the_other_frames():
+     compare_with_whole_chunks(exact=False)
+ 
+ 
++@pytest.mark.skipif(not mx.metal.is_available(), reason="needs the Metal GPU")
+ def test_same_bits_on_the_gpu():
+-    if not mx.metal.is_available():
+-        return
+     previous = mx.default_device()
+     mx.set_default_device(mx.gpu)
+     try:

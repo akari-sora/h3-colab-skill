@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 104/114] --preset fast-24gb: pass the exact switches, and
- flags per chip
+Subject: [PATCH] --preset fast-24gb: pass the exact switches, and flags per
+ chip
 
 The preset passes the five exact switches on every chip. A chip can have
 flags of its own where a run on that chip showed a gain: the M5 Ultra gets

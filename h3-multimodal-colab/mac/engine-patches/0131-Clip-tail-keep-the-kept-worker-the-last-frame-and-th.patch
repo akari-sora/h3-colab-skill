@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:18:21 +0800
+Subject: [PATCH] Clip tail: keep the kept worker, the last frame and the level
+
+- worker: --save-tail and --hold-tail belong to the clip, so a tail no longer
+  restarts the worker for every clip of a batch.
+- save_mp4: a clip whose sound is a little shorter than its picture keeps every
+  frame (-shortest dropped the last one, so a continued clip skipped one frame at
+  each join). Clips whose sound is long enough get the same command as before.
+- The gain carried over from a quiet clip goes down over half a second to what the
+  new sound can take, instead of clipping it.
+- Sound that ends early is mirrored instead of padded with silence.
+- A tail that cannot be written is a warning: the clip itself is finished.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py    | 26 +++++++++++++++--
+ minimax_h3_mlx/generate_cli.py | 12 +++++---
+ minimax_h3_mlx/media.py        | 35 +++++++++++++++--------
+ minimax_h3_mlx/pipeline.py     | 14 +++++++--
+ minimax_h3_mlx/stream_mux.py   | 11 ++++---
+ minimax_h3_mlx/worker.py       |  2 +-
+ tests/test_clip_tail.py        | 52 ++++++++++++++++++++++++++++++----
+ tests/test_media_mux.py        | 22 ++++++--------
+ tests/test_stream_mux.py       | 10 ++-----
+ 9 files changed, 130 insertions(+), 54 deletions(-)
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index ce3c8f9..187741e 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -41,7 +41,7 @@ class ClipTail:
+     video: np.ndarray  # (1, C, 7, H, W) float32, normalised latent
+     audio: np.ndarray  # (2, C, T) float32, normalised latent, one row per stereo channel
+     cut_seconds: float  # from the start of ``audio`` to the end of the earlier clip
+-    gain: float = 1.0  # the static gain on the earlier clip's sound; the next clip gets the same
++    gain: float = 1.0  # the gain at the end of the earlier clip's sound; the next clip starts with it
+ 
+     @property
+     def frames(self) -> int:
+@@ -128,12 +128,32 @@ def held_rows(tail: ClipTail, num_latent_frames: int, latent_height: int, latent
+     )
+ 
+ 
++GAIN_RAMP_SECONDS = 0.5
++PEAK_LIMIT = 10 ** (-1 / 20)
++
++
++def carry_gain(raw: np.ndarray, gain: float, cut_seconds: float, sample_rate: int) -> tuple[np.ndarray, float]:
++    """The decoder's sound ``(2, samples)`` at the gain of the earlier clip, and the gain at its end.
++
++    That gain was measured on the earlier clip: a quiet one gets a large one, and louder sound after it would clip. The
++    level is kept up to the join and then goes down, over half a second, to what the new sound can take.
++    """
++    peak = float(np.abs(raw[:, int(round(cut_seconds * sample_rate)):]).max(initial=0.0))
++    end = min(gain, PEAK_LIMIT / peak) if peak > 0 else gain
++    if end < gain:
++        seconds = np.arange(raw.shape[1]) / sample_rate
++        gains = np.exp(np.interp(seconds, [cut_seconds, cut_seconds + GAIN_RAMP_SECONDS], np.log([gain, end])))
++    else:
++        gains = gain
++    return np.clip(raw * np.asarray(gains, np.float32), -1.0, 1.0).astype(np.float32), float(end)
++
++
+ def continue_media(tail: ClipTail, video: np.ndarray, audio: np.ndarray, sample_rate: int) -> tuple[np.ndarray, np.ndarray]:
+     """Cut the held head off the decoded clip, picture ``(F, H, W, 3)`` and sound ``(2, samples)`` together."""
+     video = video[tail.frames:]
+     first = int(round(tail.cut_seconds * sample_rate))
+     want = int(round(video.shape[0] / FPS * sample_rate))
+     sound = audio[:, first:first + want]
+-    if sound.shape[1] < want:  # the sound latents can end a few milliseconds before the last frame does
+-        sound = np.pad(sound, ((0, 0), (0, want - sound.shape[1])))
++    if sound.shape[1] < want:  # the sound latents can end up to 17 ms before the last frame: mirrored, not a gap
++        sound = np.pad(sound, ((0, 0), (0, want - sound.shape[1])), mode="symmetric")
+     return video, sound
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 96bd2a3..e78dc61 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -1601,10 +1601,6 @@ def main(argv: Sequence[str] | None = None) -> int:
+             **({"video_sink": video_sink} if video_sink is not None else {}),
+         )
+ 
+-        if result.tail is not None:
+-            from minimax_h3_mlx.clip_tail import save_tail
+-
+-            save_tail(args.save_tail, result.tail)
+         output = Path(args.output)
+         written = [output]  # the files --ai-label marks
+         if args.audio_only:
+@@ -1655,6 +1651,14 @@ def main(argv: Sequence[str] | None = None) -> int:
+                     label_error = f"{type(exc).__name__}: {exc}"
+                     print(f"--ai-label failed, {path} is NOT labelled: {label_error}", file=sys.stderr)
+             print(f"--ai-label: marked {marked} file(s) as {LABEL!r}")
++        if result.tail is not None:  # last: the clip is on disk whatever happens here
++            from minimax_h3_mlx.clip_tail import save_tail
++
++            try:
++                save_tail(args.save_tail, result.tail)
++            except (OSError, RuntimeError, ValueError) as exc:
++                print(f"the clip's end was not saved ({type(exc).__name__}: {exc}); a later clip cannot continue from it",
++                      file=sys.stderr)
+ 
+     if profiler is not None:
+         profile_path = Path(args.forward_profile_json)
+diff --git a/minimax_h3_mlx/media.py b/minimax_h3_mlx/media.py
+index 6bec83e..3578dee 100644
+--- a/minimax_h3_mlx/media.py
++++ b/minimax_h3_mlx/media.py
+@@ -50,6 +50,25 @@ def resolve_ffmpeg(explicit: str | Path | None = None) -> str | None:
+         return None
+ 
+ 
++MIRROR_S = 0.02
++
++
++def fit_sound(audio: np.ndarray, frames: int, fps: float, sample_rate: int) -> np.ndarray:
++    """``(..., samples)`` audio exactly as long as ``frames`` of picture.
++
++    The decoder's sound comes in steps of 25 ms, so it ends up to 12.5 ms before or after the last frame. What is too long is
++    cut. A clip that is continued needs sound up to its very end, so a missing bit is mirrored; more than ``MIRROR_S`` is not
++    ours to invent and becomes silence. (ffmpeg's ``-shortest`` would drop the last frame, or up to 34 ms of sound.)
++    """
++    audio = np.asarray(audio)
++    want = round(frames / fps * sample_rate)
++    missing = want - audio.shape[-1]
++    if missing <= 0:
++        return audio[..., :want]
++    mirror = missing <= min(MIRROR_S * sample_rate, audio.shape[-1])
++    return np.pad(audio, [(0, 0)] * (audio.ndim - 1) + [(0, missing)], mode="symmetric" if mirror else "constant")
++
++
+ def save_mp4(
+     path: str | Path,
+     video: np.ndarray,
+@@ -73,11 +92,9 @@ def save_mp4(
+     audio_path = None
+     if audio is not None:
+         audio_path = path.with_suffix(".wav")
+-        save_wav(audio_path, audio, sample_rate)
++        save_wav(audio_path, fit_sound(audio, frames, fps, sample_rate), sample_rate)
+ 
+-    cmd = mp4_command(ffmpeg_path, path, width=width, height=height, fps=fps, frames=frames,
+-                      audio_path=audio_path, samples=np.asarray(audio).shape[-1] if audio is not None else 0,
+-                      sample_rate=sample_rate, crf=crf)
++    cmd = mp4_command(ffmpeg_path, path, width=width, height=height, fps=fps, audio_path=audio_path, crf=crf)
+     process = subprocess.run(cmd, input=video.tobytes(), capture_output=True)
+     if process.returncode != 0:
+         raise RuntimeError(f"ffmpeg failed: {process.stderr.decode()[:500]}")
+@@ -91,15 +108,13 @@ def mp4_command(
+     width: int,
+     height: int,
+     fps: int,
+-    frames: int,
+     audio_path: str | Path | None,
+-    samples: int,
+-    sample_rate: int,
+     crf: int = 18,
+ ) -> list[str]:
+     """The ffmpeg argv :func:`save_mp4` runs: raw RGB frames on stdin, the WAV as the second input.
+ 
+-    Shared with the streamed mux (``--stream-mux``) so both routes run the same command.
++    Shared with the streamed mux (``--stream-mux``) so both routes run the same command. The WAV is as long as the
++    picture (:func:`fit_sound`), so nothing is said about the length.
+     """
+     cmd = [
+         str(ffmpeg_path), "-y", "-loglevel", "error",
+@@ -108,10 +123,6 @@ def mp4_command(
+     ]
+     if audio_path is not None:
+         cmd += ["-i", str(audio_path), "-c:a", "aac", "-b:a", "192k"]
+-        # A recording padded to the clip can round down by half a sample.
+-        # In that case -shortest would drop the final video frame.
+-        if samples != round(frames / fps * sample_rate):
+-            cmd.append("-shortest")
+     cmd += ["-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p", str(path)]
+     return cmd
+ 
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 050dace..e82824f 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -242,7 +242,8 @@ class MiniMaxH3Pipeline:
+         self._video_vae_w8a8 = "off"
+         self._video_vae_batch_tiles = 1
+         self._dump_video_latent: Path | None = None
+-        self._audio_gain = 1.0  # the static gain on the last decoded sound
++        self._audio_gain = 1.0  # the gain at the end of the last decoded sound
++        self._audio_join: float | None = None  # a continued clip: where the earlier one ends, in seconds
+         self._audio_loudness_lufs: float | None = None
+         self._audio_true_peak_db = -1.0
+         self._audio_loudness_max_gain_db: float | None = None
+@@ -1842,6 +1843,7 @@ class MiniMaxH3Pipeline:
+                 np.array(unpack_audio_tokens(audio_rows[n_cond_a:], num_audio_latents)),
+             )
+         self._audio_gain = 1.0 if hold_tail is None else hold_tail.gain
++        self._audio_join = None if hold_tail is None else hold_tail.cut_seconds
+ 
+         # 7. Decode both modalities.
+         self._prewarm_pending = False
+@@ -2139,9 +2141,15 @@ class MiniMaxH3Pipeline:
+         mean = mx.array(np.array(cfg.latents_mean, np.float32)).reshape(1, -1, 1)
+         std = mx.array(np.array(cfg.latents_std, np.float32)).reshape(1, -1, 1)
+         latents = latents * std + mean
+-        if self._audio_gain != 1.0:  # a continued clip: the gain of the clip before it
++        if self._audio_join is not None:  # a continued clip starts with the gain of the clip before it
++            from .clip_tail import carry_gain
++
+             raw = np.array(self.audio_vae.decode(latents.astype(mx.float32), clamp=False))[:, 0, :].astype(np.float32)
+-            return np.clip(raw * np.float32(self._audio_gain), -1.0, 1.0).astype(np.float32)
++            waveform, end = carry_gain(raw, self._audio_gain, self._audio_join, cfg.sampling_rate)
++            if end < self._audio_gain:
++                print(f"  audio gain {self._audio_gain:.3f} -> {end:.3f} after the join: the new sound is louder", flush=True)
++            self._audio_gain = end
++            return waveform
+         if self._audio_loudness_lufs is None:
+             waveform = np.array(self.audio_vae.decode(latents.astype(mx.float32)))
+             return waveform[:, 0, :].astype(np.float32)  # (2, samples), one row per stereo channel
+diff --git a/minimax_h3_mlx/stream_mux.py b/minimax_h3_mlx/stream_mux.py
+index 381e646..7e5d01f 100644
+--- a/minimax_h3_mlx/stream_mux.py
++++ b/minimax_h3_mlx/stream_mux.py
+@@ -13,8 +13,8 @@ Why the MP4 is byte-identical:
+ * The float -> uint8 conversion is the same element-wise NumPy arithmetic as
+   ``MiniMaxH3Pipeline._decode_video`` (``x * std + mean``, clip to [0, 1], ``x * 255 + 0.5``,
+   truncate), applied per chunk in channels-last layout, which only changes where each value lands.
+-* The ``-shortest`` decision needs the frame count up front; it is derived from the latent geometry
+-  and checked against the frames actually written. A mismatch (or any ffmpeg failure) is reported
++* The WAV is fitted to the picture's length (:func:`minimax_h3_mlx.media.fit_sound`), which needs the frame
++  count up front; it is derived from the latent geometry and checked against the frames actually written. A mismatch (or any ffmpeg failure) is reported
+   by :meth:`StreamMux.finish`, and the caller falls back to the one-shot mux with the full video,
+   which this class assembles as it goes.
+ 
+@@ -35,7 +35,7 @@ from pathlib import Path
+ 
+ import numpy as np
+ 
+-from .media import mp4_command, save_wav
++from .media import fit_sound, mp4_command, save_wav
+ 
+ _STOP = object()
+ 
+@@ -105,13 +105,12 @@ class StreamMux:
+               pixel_mean, pixel_std) -> None:
+         """Write the WAV and start ffmpeg for a ``frames`` x ``height`` x ``width`` clip (temporary names)."""
+         audio_path = self._partial_wav
+-        save_wav(audio_path, audio, sample_rate)
++        save_wav(audio_path, fit_sound(audio, int(frames), self.fps, int(sample_rate)), sample_rate)
+         self._expected_frames = int(frames)
+         self._shape = (int(height), int(width))
+         self._pixel = (np.asarray(pixel_mean, np.float32), np.asarray(pixel_std, np.float32))
+         cmd = mp4_command(self.ffmpeg, self._partial_mp4, width=int(width), height=int(height), fps=self.fps,
+-                          frames=self._expected_frames, audio_path=audio_path,
+-                          samples=int(np.asarray(audio).shape[-1]), sample_rate=int(sample_rate), crf=self.crf)
++                          audio_path=audio_path, crf=self.crf)
+         self._process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE)
+         self._process_box[0] = self._process
+diff --git a/minimax_h3_mlx/worker.py b/minimax_h3_mlx/worker.py
+index 0d68141..3039271 100644
+--- a/minimax_h3_mlx/worker.py
++++ b/minimax_h3_mlx/worker.py
+@@ -27,7 +27,7 @@ import traceback
+ # a clip's own arguments; everything else must equal the first request's. The canvas is per clip too: nothing a
+ # worker keeps depends on it (text encoder, DiT blocks and statics, both VAEs' weights)
+ PER_CLIP = frozenset({"prompt", "seed", "duration", "output", "ref_audio", "forward_profile_json", "ai_label",
+-                      "resolution", "width", "height", "aspect", "draft_resolution"})
++                      "resolution", "width", "height", "aspect", "draft_resolution", "save_tail", "hold_tail"})
+ 
+ 
+ def _rusage_v4():
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index 8cf4bb8..a188b0c 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -5,6 +5,8 @@ No weights are needed: see test_draft_refine. ``python -I tests/test_clip_tail.p
+ 
+ from __future__ import annotations
+ 
++import re
++import subprocess
+ import sys
+ import tempfile
+ from pathlib import Path
+@@ -18,7 +20,7 @@ import mlx.core as mx
+ import numpy as np
+ from test_draft_refine import FakeText, build
+ 
+-from minimax_h3_mlx.clip_tail import ClipTail, continue_media, held_rows, load_tail, save_tail, take_tail
++from minimax_h3_mlx.clip_tail import ClipTail, carry_gain, continue_media, held_rows, load_tail, save_tail, take_tail
+ from minimax_h3_mlx.packing import (
+     KEYFRAME_NOISE_AUG,
+     audio_latent_num_frames,
+@@ -165,10 +167,8 @@ def test_the_gain_of_the_first_clip_goes_with_the_tail():
+     pipe = MiniMaxH3Pipeline(None, FakeText(), SimpleNamespace(config=None), audio_vae)
+     rows = pack_audio_latents(mx.full((2, 8, 5), 0.25))
+     assert np.allclose(pipe._decode_audio(rows, 5), 0.25)
+-    pipe._audio_gain = 3.0
+-    assert np.allclose(pipe._decode_audio(rows, 5), 0.75)
+-    pipe._audio_gain = 8.0
+-    assert np.allclose(pipe._decode_audio(rows, 5), 1.0)  # clipped, never wrapped
++    pipe._audio_join, pipe._audio_gain = 0.0, 3.0
++    assert np.allclose(pipe._decode_audio(rows, 5), 0.75) and pipe._audio_gain == 3.0
+     pipe, _ = pipeline()
+     tail = pipe("p", duration_seconds=2, seed=3, save_tail=True, **CLIP).tail
+     tail.gain = 2.5
+@@ -176,6 +176,48 @@ def test_the_gain_of_the_first_clip_goes_with_the_tail():
+     assert pipe("p", duration_seconds=2, seed=4, hold_tail=tail, save_tail=True, **CLIP).tail.gain == 2.5
+ 
+ 
++def test_loud_sound_after_a_quiet_clip_does_not_clip():
++    t = np.arange(4 * RATE) / RATE
++    raw = np.where(t < 1.0, 0.002, 0.2) * np.sin(2 * np.pi * 200 * t)
++    raw = np.stack([raw, raw]).astype(np.float32)
++    out, end = carry_gain(raw, 90.0, 1.0, RATE)
++    assert np.allclose(out[:, :RATE], raw[:, :RATE] * 90.0, atol=1e-5)  # the level is the same up to the join
++    assert abs(np.abs(out[:, int(1.5 * RATE):]).max() - 10 ** (-1 / 20)) < 1e-3 and abs(end * 0.2 - 0.891) < 1e-2
++    out, end = carry_gain(raw, 3.0, 1.0, RATE)  # it fits: one gain, sample for sample
++    assert end == 3.0 and np.array_equal(out, np.clip(raw * np.float32(3.0), -1, 1))
++    assert carry_gain(np.zeros((2, 100), np.float32), 5.0, 0.0, RATE)[1] == 5.0
++
++
++def test_sound_that_ends_early_is_mirrored_not_silent():
++    tail = ClipTail(np.zeros((1, 4, 7, 2, 2), np.float32), np.zeros((2, 3, 37), np.float32), 22 / 24)
++    sound = np.arange(1, 22 * RATE // 24 + 136000 - 400 + 1, dtype=np.float32)
++    video, audio = continue_media(tail, np.zeros((124, 1, 1, 3)), np.stack([sound, sound]), RATE)
++    assert audio.shape[1] == 136000 and np.array_equal(audio[0, -400:], audio[0, -800:-400][::-1])
++
++
++def test_the_mp4_keeps_every_frame_when_the_sound_is_shorter():
++    from minimax_h3_mlx.media import save_mp4
++    from minimax_h3_mlx.media_tools import resolve_media_tool
++
++    tool = resolve_media_tool("ffmpeg", None, env_var="MINIMAX_H3_FFMPEG", cwd=Path.cwd())
++    if not tool.ok:
++        print("  no ffmpeg: skipped")
++        return
++    with tempfile.TemporaryDirectory() as d:
++        for frames, samples in ((56, 73600), (56, 74667), (124, 165600)):  # 2 s: 34 ms short; exact; 5 s: longer
++            path = Path(d) / f"{frames}-{samples}.mp4"
++            save_mp4(path, np.zeros((frames, 32, 32, 3), np.uint8), 24, np.zeros((2, samples), np.float32), RATE)
++            out = subprocess.run([str(tool.command), "-hide_banner", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f",
++                                  "null", "-"], capture_output=True, text=True).stderr
++            assert int(re.findall(r"frame=\s*(\d+)", out)[-1]) == frames, (frames, samples, out[-300:])
++
++
++def test_a_worker_takes_clips_that_save_or_hold_a_tail():
++    from minimax_h3_mlx.worker import PER_CLIP
++
++    assert {"save_tail", "hold_tail"} <= PER_CLIP
++
++
+ def test_the_file_and_what_cannot_be_combined():
+     pipe, _ = pipeline()
+     tail = pipe("p", duration_seconds=2, seed=3, save_tail=True, **CLIP).tail
+diff --git a/tests/test_media_mux.py b/tests/test_media_mux.py
+index 603aedf..f7a7cc6 100644
+--- a/tests/test_media_mux.py
++++ b/tests/test_media_mux.py
+@@ -8,19 +8,15 @@ import pytest
+ from minimax_h3_mlx import media
+ 
+ 
+-@pytest.mark.parametrize("samples, shortest", [(97333, False), (96000, True), (104000, True)])
+-def test_mux_duration_policy(tmp_path, monkeypatch, samples, shortest):
+-    commands = []
+-    monkeypatch.setattr(media, "_resolve_executable", lambda *args, **kwargs: "ffmpeg")
+-
+-    def run(cmd, **kwargs):
+-        commands.append(cmd)
+-        return subprocess.CompletedProcess(cmd, 0)
+-
+-    monkeypatch.setattr(media.subprocess, "run", run)
+-    frames = np.zeros((73, 32, 32, 3), dtype=np.uint8)
+-    media.save_mp4(tmp_path / "clip.mp4", frames, 24, np.zeros((2, samples)), 32000)
+-    assert ("-shortest" in commands[0]) is shortest
++def test_the_sound_is_as_long_as_the_picture():
++    sound = np.arange(1, 104001, dtype=np.float32)
++    want = round(73 / 24 * 32000)
++    exact, longer = media.fit_sound(sound[:want], 73, 24, 32000), media.fit_sound(sound, 73, 24, 32000)
++    assert want == 97333 and np.array_equal(exact, sound[:want]) and np.array_equal(longer, sound[:want])
++    mirrored = media.fit_sound(np.stack([sound[:want - 400]] * 2), 73, 24, 32000)      # 12.5 ms are missing
++    assert mirrored.shape == (2, want) and np.array_equal(mirrored[1, -400:], sound[want - 800:want - 400][::-1])
++    silent = media.fit_sound(sound[:96000], 73, 24, 32000)                             # 42 ms: not ours to invent
++    assert len(silent) == want and not silent[96000:].any()
+ 
+ 
+ @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="MP4 round trip requires ffmpeg")
+diff --git a/tests/test_stream_mux.py b/tests/test_stream_mux.py
+index 186142d..68785b1 100644
+--- a/tests/test_stream_mux.py
++++ b/tests/test_stream_mux.py
+@@ -93,7 +93,7 @@ def _clip(frames: int, height: int = 14, width: int = 18, seed: int = 0):
+ 
+ 
+ @needs_ffmpeg
+-@pytest.mark.parametrize("samples_extra", [0, 267])  # exact length (no -shortest) and longer audio (-shortest)
++@pytest.mark.parametrize("samples_extra", [0, 267, -267, -3200])  # exact, longer, a little shorter, much shorter
+ def test_stream_mux_mp4_bytes_match_save_mp4(tmp_path, samples_extra):
+     frames = 29
+     frames_cf, channels_last = _clip(frames)
+@@ -120,14 +120,10 @@ def test_stream_mux_mp4_bytes_match_save_mp4(tmp_path, samples_extra):
+ 
+ 
+ def test_mp4_command_is_save_mp4s_argv():
+-    cmd = mp4_command("ffmpeg", "out.mp4", width=864, height=480, fps=24, frames=124, audio_path="out.wav",
+-                      samples=165600, sample_rate=32000)
++    cmd = mp4_command("ffmpeg", "out.mp4", width=864, height=480, fps=24, audio_path="out.wav")
+     assert cmd == ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "864x480",
+-                   "-r", "24", "-i", "pipe:0", "-i", "out.wav", "-c:a", "aac", "-b:a", "192k", "-shortest",
++                   "-r", "24", "-i", "pipe:0", "-i", "out.wav", "-c:a", "aac", "-b:a", "192k",
+                    "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "out.mp4"]
+-    exact = mp4_command("ffmpeg", "out.mp4", width=864, height=480, fps=24, frames=124, audio_path="out.wav",
+-                        samples=165333, sample_rate=32000)
+-    assert "-shortest" not in exact
+ 
+ 
+ @needs_ffmpeg

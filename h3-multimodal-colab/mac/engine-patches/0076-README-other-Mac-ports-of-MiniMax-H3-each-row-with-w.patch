@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 19:44:32 +0800
-Subject: [PATCH 076/114] README: other Mac ports of MiniMax-H3, each row with
- whose number it is, the chip and the steps
+Subject: [PATCH] README: other Mac ports of MiniMax-H3, each row with whose
+ number it is, the chip and the steps
 
 MacOS-H3-Speedrun (EvolvingLMMs-Lab) and ComfyUI-MiniMax-H3-MLX-SolAttn (yshenaw), figures read from their READMEs
 on 2026-12-21 (commits 9326b3e and 55bb7dd): Apple M3 Ultra, 864x480, Turbo4, 208.98-239.27 s; their 24 GB tiers are

@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:46:05 +0800
+Subject: [PATCH] Docs: three steps for clips of about 5 s from a picture,
+ sharpened continuations
+
+Longer clips keep the four steps of Turbo v4: at 10 s one of four clips had a
+garbled subtitle and one a half transparent hand, the same seeds in four steps neither.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/apple-m6-24gb.md    |  3 +-
+ docs/quality.md          | 60 +++++++++++++++++++++++++++++++++-------
+ docs/quality.zh-CN.md    | 52 +++++++++++++++++++++++++++++-----
+ docs/quality.zh-TW.md    | 52 +++++++++++++++++++++++++++++-----
+ docs/references.md       |  3 ++
+ docs/references.zh-CN.md |  2 ++
+ docs/references.zh-TW.md |  2 ++
+ 7 files changed, 149 insertions(+), 25 deletions(-)
+
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index 79c4a4c..ea10979 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -140,7 +140,8 @@ python scripts/generate.py "$PROMPT" ... --ref-image person.jpg --ref-image out_
+ A clip made here can be continued from its latent instead of its mp4. `--save-tail` keeps the last 22 frames and their
+ sound as they were before decoding (1 to 5 MB); `--hold-tail` puts them at the head of the next clip and holds them
+ there, so they are neither encoded again nor drawn again, and cuts them off the output. Both clips need the same size.
+-Pinned frames cost extra rows in every forward pass; held ones do not.
++Pinned frames cost extra rows in every forward pass; held ones do not. The file also keeps the clip's `--sharpen`, and the clip
++that continues it gets the same.
+ 
+ ```bash
+ python scripts/generate.py "$PROMPT" ... --output out.mp4 --save-tail out.tail.safetensors
+diff --git a/docs/quality.md b/docs/quality.md
+index dd60228..e5c791c 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -132,23 +132,60 @@ of 10 s.
+ 
+ ## Clips that start from a picture
+ 
+-Use the 4-step LoRA, with its first step on two thirds of each side:
++Three steps with lightx2v's LoRA for first and last pictures, the first of them on two thirds of each side:
++
++```
++--resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
++--sigmas-video 1,0.973,0.75 --sharpen 0.15 \
++--turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
++```
++
++It is made for four steps. `--sigmas-video` gives the picture's noise level at each step instead, because no shift of the usual grid
++fits three. What the levels do, on the same seeds:
++
++| `--sigmas-video` | What it does to the clip |
++|---|---|
++| 1, 0.923, 0.75 (`--steps 4 --sigma-shift-video 6`) | a first jump that long turns a waving hand orange-red |
++| 1, 0.96, 0.857 (`--steps 4 --sigma-shift-video 12`) | right colours, but the softest picture |
++| 1, 0.973, 0.65 and lower | sharp, but the fingers of a waving hand stick together |
++| **1, 0.973, 0.75** | **the hands and colours of four steps** |
++
++The face keeps closer to the picture's than with the four steps of Turbo v4: 0.60 against 0.55 (cosine of a face recognition network,
++mean over four clips of two people). Fine detail comes out 8 to 23 % lower (variance of the Laplacian), and `--sharpen 0.15` puts it back:
++a 3x3 mask on the brightness while the mp4 is written, which leaves the frames themselves as they are. With it the four clips were
+++10, +2, -7 and +2 % against four steps, without halos along hair or more noise in dark places. In the fastest moment of a wave the
++fingers can merge for a frame or two, as with four steps.
++
++To make the LoRA:
++
++```bash
++hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --revision ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e --local-dir loras
++printf '%s  %s\n' 70103fd0d80a947ed4e7fe6f88915863d54ef22c5cab03bd5d2fd649385ffe1e \
++  loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors | shasum -a 256 -c - && \
++python scripts/convert_comfy_lora_to_mlx.py \
++  --source loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json \
++  --output-dir models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --source-repo lightx2v/Minimax-h3-Turbo
++```
++
++Keep it to clips of about 5 s. Of four clips of 10 s one had a garbled subtitle and one a half transparent hand that came into the
++picture; the same seeds in the four steps of Turbo v4 had neither. Longer clips take those four steps, which need no second LoRA:
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
+-**Why not two.** `--draft-steps 2` saves another 29 s of a 5 s clip on the M6 but can leave garbled letters. H3 likes to write a spoken
++**Why only the first step is small.** With the four steps, `--draft-steps 2` saves another 29 s of a 5 s clip on the M6 but can leave garbled letters. H3 likes to write a spoken
+ line into the picture as a subtitle, it does so in the second step, and letters do not survive the enlargement. Seven seeds of a scene
+ with a spoken line gave white strokes across the face once and a second, garbled line under the subtitle three times. A scene
+ where nobody speaks and the prompt mentions no words had a garbled subtitle in one seed of six. With one step the same seeds had
+ neither, and the scene with the spoken line had neither with all four on the full canvas. Asking for no subtitles in the prompt
+ does not prevent it.
+ 
+-**Why four steps.** The 2-step LoRA draws another person. The clip's face against the picture's (cosine of a face recognition
+-network, mean over the clip) was 0.66 with four steps and 0.54 with two, and the clip came out warmer and harder than its
+-picture. `--picture-match-tone` corrects the colours; nothing corrects the face.
++**Why not the 2-step LoRA.** It draws another person. The clip's face against the picture's was 0.66 with the four steps of Turbo v4 and
++0.54 with two, and the clip came out warmer and harder than its picture. `--picture-match-tone` corrects the colours; nothing corrects the face.
+ 
+ **Why the first may be small.** It settles where things are, the others draw them. On two thirds of each side a step
+ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the estimate comes to the full canvas:
+@@ -159,12 +196,15 @@ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the
+ | the table of `learned` alone | clean, but softer from second to second |
+ | **`learned`** | **clean, and as sharp as four full steps** |
+ 
+-| Clip, engine time with every load | M6 24 GB | all four on the full canvas | Peak | M5 Ultra 256 GB | all four on the full canvas |
++| Clip, engine time with every load | M6 24 GB | four steps, all on the full canvas | Peak | M5 Ultra 256 GB | four steps, all on the full canvas |
+ |---|---:|---:|---:|---:|---:|
+-| 864x480, 5 s | 203 s | 231 s | 10.6 GB | 47 s | 53 s |
+-| 864x480, 10 s | 544 s | 654 s | 11.2 GB | not measured | 129 s |
+-| 1280x704, 5 s, draft 864x480 | 690 s | 788 s | 12.4 GB | not measured | 157 s |
+-| 864x480, 5 s, `--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++| **864x480, 5 s, three steps** | **154 s** | 231 s | 9.9 GB | **35 s** | 53 s |
++| 864x480, 5 s, four steps | 203 s | 231 s | 10.6 GB | 44 s | 53 s |
++| 864x480, 10 s, four steps | 544 s | 654 s | 11.2 GB | 107 s | 129 s |
++| 1280x704, 5 s, four steps, draft 864x480 | 690 s | 788 s | 12.4 GB | not measured | 157 s |
++| 864x480, 5 s, four steps, `--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++
++On the M5 Ultra the 53, 129, 157 and 40 s are from an earlier round; four steps with the small first one took 47 and 117 s in it.
+ 
+ A latent is not a picture, so a kernel made for pictures does not fit it. `learned` reads a table
+ (`minimax_h3_mlx/latent_enlarge.npz.b64`) fitted on footage encoded at both sizes: each cell of the full canvas is a linear function
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 3f89ef3..4f083d0 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -114,18 +114,53 @@ M6 的 5 秒是更新后的第一段：其中 6 s 在建缓存，之后的视频
+ 
+ ## 从一张图开始的视频
+ 
+-用四步 LoRA，第一步在长宽各三分之二的画布上算：
++用 lightx2v 专为首图、尾图训练的 LoRA 跑三步，第一步在长宽各三分之二的画布上算：
++
++```
++--resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
++--sigmas-video 1,0.973,0.75 --sharpen 0.15 \
++--turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
++```
++
++这个 LoRA 原本是四步用的。平常的步数表不管怎么移，都排不出合适的三步，所以用 `--sigmas-video` 直接写每一步的噪声量。同样的种子，不同的数字：
++
++| `--sigmas-video` | 对视频的影响 |
++|---|---|
++| 1, 0.923, 0.75（`--steps 4 --sigma-shift-video 6`） | 第一步跨太大，挥动的手变成橘红色 |
++| 1, 0.96, 0.857（`--steps 4 --sigma-shift-video 12`） | 颜色正确，但画面最软 |
++| 1, 0.973, 0.65 以下 | 锐利，但挥手时手指粘在一起 |
++| **1, 0.973, 0.75** | **手和颜色都和四步一样** |
++
++脸比 Turbo v4 的四步更像图片里的人：0.60 比 0.55（人脸识别网络的余弦相似度，两个人、四段视频的平均）。细节会少 8 到 23 %（拉普拉斯方差），
++由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和四步相比是 +10、+2、-7、+2 %，
++头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
++
++LoRA 这样做：
++
++```bash
++hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --revision ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e --local-dir loras
++printf '%s  %s\n' 70103fd0d80a947ed4e7fe6f88915863d54ef22c5cab03bd5d2fd649385ffe1e \
++  loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors | shasum -a 256 -c - && \
++python scripts/convert_comfy_lora_to_mlx.py \
++  --source loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json \
++  --output-dir models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --source-repo lightx2v/Minimax-h3-Turbo
++```
++
++只用在 5 秒左右的视频。10 秒的四段视频里，一段的字幕是乱码，一段有一只半透明的手伸进画面；同样的种子用 Turbo v4 的四步都没有。
++比较长的视频就用那四步，不需要第二个 LoRA：
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
+-**为什么不是两步。** `--draft-steps 2` 在 M6 上 5 秒的视频再省 29 s，但可能留下乱字。H3 喜欢把台词写进画面当字幕，第二步就画出来，而字放大之后会坏掉。
++**为什么只有第一步是小的。** 四步的做法加上 `--draft-steps 2`，在 M6 上 5 秒的视频再省 29 s，但可能留下乱字。H3 喜欢把台词写进画面当字幕，第二步就画出来，而字放大之后会坏掉。
+ 有台词的场景试了七个种子：一个在脸上画出白色笔画，三个在字幕下面多出一行乱码。没有人说话、提示词也没提到任何文字的场景，六个种子里有一个出现乱码字幕。
+ 只算一步，两个场景同样的种子都没有这些问题；有台词的场景四步都在全尺寸时也没有。在提示词里要求不要字幕，挡不住。
+ 
+-**为什么是四步。** 两步 LoRA 会画成另一个人。拿视频里的脸和图片里的脸比（人脸识别网络的余弦相似度，整段视频平均），四步是 0.66，两步是 0.54；
++**为什么不用两步 LoRA。** 它会画成另一个人。拿视频里的脸和图片里的脸比，Turbo v4 的四步是 0.66，两步是 0.54；
+ 视频也比原图暖、对比重。颜色可以用 `--picture-match-tone` 修，脸没有办法修。
+ 
+ **为什么第一步可以小。** 它决定东西在哪里，后面的才把它画出来。长宽各三分之二时，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+@@ -139,10 +174,13 @@ M6 的 5 秒是更新后的第一段：其中 6 s 在建缓存，之后的视频
+ 
+ | 视频，引擎时间含载入 | M6 24 GB | 四步都在全尺寸 | 内存峰值 | M5 Ultra 256 GB | 四步都在全尺寸 |
+ |---|---:|---:|---:|---:|---:|
+-| 864x480, 5 秒 | 203 s | 231 s | 10.6 GB | 47 s | 53 s |
+-| 864x480, 10 秒 | 544 s | 654 s | 11.2 GB | 没有量 | 129 s |
+-| 1280x704, 5 秒，草稿 864x480 | 690 s | 788 s | 12.4 GB | 没有量 | 157 s |
+-| 864x480, 5 秒，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++| **864x480, 5 秒，三步** | **154 s** | 231 s | 9.9 GB | **35 s** | 53 s |
++| 864x480, 5 秒，四步 | 203 s | 231 s | 10.6 GB | 44 s | 53 s |
++| 864x480, 10 秒，四步 | 544 s | 654 s | 11.2 GB | 107 s | 129 s |
++| 1280x704, 5 秒，四步，草稿 864x480 | 690 s | 788 s | 12.4 GB | 没有量 | 157 s |
++| 864x480, 5 秒，四步，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++
++M5 Ultra 的 53、129、157、40 s 是较早一轮量的；那一轮里，第一步小的四步是 47 和 117 s。
+ 
+ 潜在表示不是图片，为图片设计的缩放核不适用。`learned` 读的是一张表（`minimax_h3_mlx/latent_enlarge.npz.b64`），用同一批素材在两种尺寸下的
+ 编码拟合出来：全尺寸的每一格，是小画布上它周围 3x3 格的线性函数。草稿是长宽的 2/3（864x480 用 576x320）和 1/2（1280x704 用 640x352）
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 5bd8229..57caea4 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -114,18 +114,53 @@ M6 的 5 秒是更新後的第一支：其中 6 s 在建快取，之後的片子
+ 
+ ## 從一張圖開始的片子
+ 
+-用四步 LoRA，第一步在長寬各三分之二的畫布上算：
++用 lightx2v 專為首圖、尾圖訓練的 LoRA 跑三步，第一步在長寬各三分之二的畫布上算：
++
++```
++--resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
++--sigmas-video 1,0.973,0.75 --sharpen 0.15 \
++--turbo-lora models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --image first.png --anchor first
++```
++
++這個 LoRA 原本是四步用的。平常的步數表不管怎麼移，都排不出合適的三步，所以用 `--sigmas-video` 直接寫每一步的雜訊量。同樣的種子，不同的數字：
++
++| `--sigmas-video` | 對片子的影響 |
++|---|---|
++| 1, 0.923, 0.75（`--steps 4 --sigma-shift-video 6`） | 第一步跨太大，揮動的手變成橘紅色 |
++| 1, 0.96, 0.857（`--steps 4 --sigma-shift-video 12`） | 顏色正確，但畫面最軟 |
++| 1, 0.973, 0.65 以下 | 銳利，但揮手時手指黏在一起 |
++| **1, 0.973, 0.75** | **手和顏色都和四步一樣** |
++
++臉比 Turbo v4 的四步更像圖片裡的人：0.60 比 0.55（人臉辨識網路的餘弦相似度，兩個人、四支片子的平均）。細節會少 8 到 23 %（拉普拉斯變異數），
++由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和四步相比是 +10、+2、-7、+2 %，
++頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
++
++LoRA 這樣做：
++
++```bash
++hf download lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --revision ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e --local-dir loras
++printf '%s  %s\n' 70103fd0d80a947ed4e7fe6f88915863d54ef22c5cab03bd5d2fd649385ffe1e \
++  loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors | shasum -a 256 -c - && \
++python scripts/convert_comfy_lora_to_mlx.py \
++  --source loras/minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors \
++  --config models/MiniMax-H3-MLX-Argus-Calibrated-INT8/config.json \
++  --output-dir models/MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX --source-repo lightx2v/Minimax-h3-Turbo
++```
++
++只用在 5 秒左右的片子。10 秒的四支片子裡，一支的字幕是亂碼，一支有一隻半透明的手伸進畫面；同樣的種子用 Turbo v4 的四步都沒有。
++比較長的片子就用那四步，不需要第二個 LoRA：
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
+-**為什麼不是兩步。** `--draft-steps 2` 在 M6 上 5 秒的片子再省 29 s，但可能留下亂字。H3 喜歡把台詞寫進畫面當字幕，第二步就畫出來，而字放大之後會壞掉。
++**為什麼只有第一步是小的。** 四步的做法加上 `--draft-steps 2`，在 M6 上 5 秒的片子再省 29 s，但可能留下亂字。H3 喜歡把台詞寫進畫面當字幕，第二步就畫出來，而字放大之後會壞掉。
+ 有台詞的場景試了七個種子：一個在臉上畫出白色筆畫，三個在字幕下面多出一行亂碼。沒有人說話、提示詞也沒提到任何文字的場景，六個種子裡有一個出現亂碼字幕。
+ 只算一步，兩個場景同樣的種子都沒有這些問題；有台詞的場景四步都在全尺寸時也沒有。在提示詞裡要求不要字幕，擋不住。
+ 
+-**為什麼是四步。** 兩步 LoRA 會畫成另一個人。拿片子裡的臉和圖片裡的臉比（人臉辨識網路的餘弦相似度，整支片平均），四步是 0.66，兩步是 0.54；
++**為什麼不用兩步 LoRA。** 它會畫成另一個人。拿片子裡的臉和圖片裡的臉比，Turbo v4 的四步是 0.66，兩步是 0.54；
+ 片子也比原圖暖、對比重。顏色可以用 `--picture-match-tone` 修，臉沒有辦法修。
+ 
+ **為什麼第一步可以小。** 它決定東西在哪裡，後面的才把它畫出來。長寬各三分之二時，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+@@ -139,10 +174,13 @@ M6 的 5 秒是更新後的第一支：其中 6 s 在建快取，之後的片子
+ 
+ | 片子，引擎時間含載入 | M6 24 GB | 四步都在全尺寸 | 記憶體峰值 | M5 Ultra 256 GB | 四步都在全尺寸 |
+ |---|---:|---:|---:|---:|---:|
+-| 864x480, 5 秒 | 203 s | 231 s | 10.6 GB | 47 s | 53 s |
+-| 864x480, 10 秒 | 544 s | 654 s | 11.2 GB | 沒有量 | 129 s |
+-| 1280x704, 5 秒，草稿 864x480 | 690 s | 788 s | 12.4 GB | 沒有量 | 157 s |
+-| 864x480, 5 秒，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++| **864x480, 5 秒，三步** | **154 s** | 231 s | 9.9 GB | **35 s** | 53 s |
++| 864x480, 5 秒，四步 | 203 s | 231 s | 10.6 GB | 44 s | 53 s |
++| 864x480, 10 秒，四步 | 544 s | 654 s | 11.2 GB | 107 s | 129 s |
++| 1280x704, 5 秒，四步，草稿 864x480 | 690 s | 788 s | 12.4 GB | 沒有量 | 157 s |
++| 864x480, 5 秒，四步，`--draft-steps 2` | 174 s | 231 s | 10.4 GB | 40 s | 53 s |
++
++M5 Ultra 的 53、129、157、40 s 是較早一輪量的；那一輪裡，第一步小的四步是 47 和 117 s。
+ 
+ 潛在表示不是圖片，為圖片設計的縮放核不適用。`learned` 讀的是一張表（`minimax_h3_mlx/latent_enlarge.npz.b64`），用同一批素材在兩種尺寸下的
+ 編碼擬合出來：全尺寸的每一格，是小畫布上它周圍 3x3 格的線性函數。草稿是長寬的 2/3（864x480 用 576x320）和 1/2（1280x704 用 640x352）
+diff --git a/docs/references.md b/docs/references.md
+index 0f5da60..d0c0c22 100644
+--- a/docs/references.md
++++ b/docs/references.md
+@@ -52,6 +52,9 @@ The new part draws in its own tone: its first frame can come out too bright, and
+ below the earlier clip. `--context-match-tone` eases the first 1.5 s in from the last pinned frame's brightness and
+ colours, so the join neither flashes nor gets darker (0.3 s of CPU, off by default; a clear cut at the join is left alone).
+ 
++It is also softer than the earlier clip. `--sharpen 0.3` puts a part of the detail back while the mp4 is written: right after three joins
++0.70 to 0.76 of the earlier clip's (variance of the Laplacian) in place of 0.52 to 0.57, without halos at 1:1.
++
+ On the 24 GB M6 at 480x864, 5 s, `--steps 5` (4 NFE): one picture took 560 s, a picture plus a reference voice 536 s
+ and a continuation 769-771 s. Every run, the weights, reference videos and each fix: [docs/apple-m6-24gb.md](apple-m6-24gb.md#ref2va-reference-pictures-videos-and-audio-and-continuing-a-clip).
+ Recording-driven clips use the same path: [Lip-sync](lip-sync.md).
+diff --git a/docs/references.zh-CN.md b/docs/references.zh-CN.md
+index 1fe1f5d..2595be2 100644
+--- a/docs/references.zh-CN.md
++++ b/docs/references.zh-CN.md
+@@ -49,6 +49,8 @@ python scripts/generate.py 'The person in <Picture 1> smiles and lowers their ha
+ 新的一段有自己的色调：第一帧可能偏亮，之后又比前一段暗几级。`--context-match-tone` 让开头 1.5 秒从最后一帧钉住的画面的亮度和颜色慢慢过渡，
+ 接点就不会闪一下或变暗（CPU 0.3 秒，默认关闭；接点明显是换镜头时不处理）。
+ 
++新的一段也比前一段软。`--sharpen 0.3` 在写 mp4 时补回一部分细节：三个接点之后的细节（拉普拉斯方差）从前一段的 0.52 到 0.57 变成 0.70 到 0.76，1:1 看没有光晕。
++
+ 在 24GB 的 M6 上，480x864、5 秒、`--steps 5`（4 NFE）：一张参考图需 560 秒，参考图加参考声音 536 秒，续写一段视频
+ 769-771 秒。每次运行、权重、参考视频和每项修复：[docs/apple-m6-24gb.md](apple-m6-24gb.md#ref2va-reference-pictures-videos-and-audio-and-continuing-a-clip)（英文）。录音驱动的视频走同一条路径：
+ [对口型](lip-sync.zh-CN.md)。
+diff --git a/docs/references.zh-TW.md b/docs/references.zh-TW.md
+index f139501..7efdb92 100644
+--- a/docs/references.zh-TW.md
++++ b/docs/references.zh-TW.md
+@@ -49,6 +49,8 @@ python scripts/generate.py 'The person in <Picture 1> smiles and lowers their ha
+ 新的一段有自己的色調：第一格可能偏亮，之後又比前一段暗幾級。`--context-match-tone` 讓開頭 1.5 秒從最後一格釘住的畫面的亮度和顏色慢慢過渡，
+ 接點就不會閃一下或變暗（CPU 0.3 秒，預設關閉；接點明顯是換鏡頭時不處理）。
+ 
++新的一段也比前一段軟。`--sharpen 0.3` 在寫 mp4 時補回一部分細節：三個接點之後的細節（拉普拉斯變異數）從前一段的 0.52 到 0.57 變成 0.70 到 0.76，1:1 看沒有光暈。
++
+ 在 24GB 的 M6 上，480x864、5 秒、`--steps 5`（4 NFE）：一張參考圖要 560 秒，參考圖加參考聲音 536 秒，接續一段影片
+ 769-771 秒。每次執行、權重、參考影片與每項修正：[docs/apple-m6-24gb.md](apple-m6-24gb.md#ref2va-reference-pictures-videos-and-audio-and-continuing-a-clip)（英文）。錄音驅動的影片走同一條路徑：
+ [對嘴到錄音](lip-sync.zh-TW.md)。

@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:08:32 +0800
+Subject: [PATCH] Keep 7 GB of blocks loaded while the sound is made
+
+A forward over the sound's 1,000 to 3,000 rows is mostly the reading of
+the blocks. The provider now keeps part of them from one of these
+forwards to the next and lets go of them before the picture starts, so
+the run's peak stays the picture's.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/pipeline.py  |  5 ++++-
+ minimax_h3_mlx/streaming.py | 14 ++++++++++++++
+ tests/test_dit_resident.py  | 32 ++++++++++++++++++++++++++++++++
+ tests/test_sound_first.py   | 13 ++++++++++---
+ 4 files changed, 60 insertions(+), 4 deletions(-)
+
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index c5e0b01..c93a61a 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -64,6 +64,9 @@ SOUND_SHIFTS = (PipelineConfig.sigma_shift_video, PipelineConfig.sigma_shift_aud
+ # Its forwards keep at least this much of the freed buffers (MB; --dit-cache-mb if that is larger), enough for one block and its
+ # few rows: M5 Ultra, a 10 s clip, 3.4 -> 0.9 s for each forward, no higher peak for the run.
+ SOUND_CACHE_MB = 2048
++# A forward over so few rows is mostly the reading of the blocks, so this much of them (GB) stays loaded from one to the next. With
++# the small canvas that is no more memory than the picture's forwards take.
++SOUND_KEEP_GB = 7.0
+ 
+ 
+ def sound_canvas(height: int, width: int) -> tuple[int, int]:
+@@ -738,7 +741,7 @@ class MiniMaxH3Pipeline:
+         if verbose:
+             print(f"sound first: {len(pairs)} forwards at {canvas[1]}x{canvas[0]}, {layout.sequence_length:,} rows, "
+                   f"{Path(lora).name}", flush=True)
+-        with self._with_lora(lora), dit_buffer_cache_at_least(SOUND_CACHE_MB):
++        with self._with_lora(lora), dit_buffer_cache_at_least(SOUND_CACHE_MB), self._block_provider.keep_blocks(SOUND_KEEP_GB):
+             self._ensure_cache(table, drop_adaln, verbose)
+             refined = None
+             if cache_text_conditioning:
+diff --git a/minimax_h3_mlx/streaming.py b/minimax_h3_mlx/streaming.py
+index 3574377..0d85a8e 100644
+--- a/minimax_h3_mlx/streaming.py
++++ b/minimax_h3_mlx/streaming.py
+@@ -193,6 +193,20 @@ class QuantizedBlockProvider:
+         self._resident_bytes = 0
+         self.resident_hits = 0
+ 
++    @contextmanager
++    def keep_blocks(self, limit_gb: float):
++        """Keep up to ``limit_gb`` of blocks loaded for a while, as ``--dit-resident-gb`` does for a whole run, and let go of
++        them at the end. Nothing changes when blocks are kept already."""
++        if self._resident_budget:
++            yield
++            return
++        self._resident_budget = int(float(limit_gb) * 1e9)
++        try:
++            yield
++        finally:
++            self._resident_budget = self._resident_bytes = 0
++            self._resident.clear()
++
+     def set_block_load_mode(self, mode: str) -> None:
+         """Validate legacy callers while keeping only the reference mx.load path active."""
+ 
+diff --git a/tests/test_dit_resident.py b/tests/test_dit_resident.py
+index 177b9a2..7d33796 100644
+--- a/tests/test_dit_resident.py
++++ b/tests/test_dit_resident.py
+@@ -94,3 +94,35 @@ def test_resident_blocks_with_w8a8_projections(tmp_path):
+         assert mx.array_equal(v0, v1).item() and mx.array_equal(a0, a1).item()
+     assert on_p.resident_hits == 2 * cfg.num_layers and on_loads[0] == on_loads[2]
+     assert on_p.w8a8_blocks_loaded == off_p.w8a8_blocks_loaded == 3 * cfg.num_layers
++
++
++def test_blocks_kept_for_a_while(tmp_path):
++    """keep_blocks: reused inside, read again after it, the same output throughout; a run's own --dit-resident-gb stays."""
++    mx.random.seed(0)
++    cfg = config()
++    model = MiniMaxH3DiT(cfg)
++    quantize_dit(model, QuantConfig(bits=4, group_size=64, quantize_adaln=True, adaln_bits=8))
++    write_checkpoint(tmp_path, model, cfg)
++    for whole_run in (0.0, 1.0):
++        streaming.set_dit_resident_gb(whole_run)
++        try:
++            model, provider = streaming.load_streaming_dit(tmp_path)
++        finally:
++            streaming.set_dit_resident_gb(0.0)
++        mx.random.seed(5)
++        args = inputs(config())
++        cache = ModulationCache.build_streaming(model, provider, args[3], dtype=mx.float32)
++
++        def forward():
++            v, a = model(*args, modulation_cache=cache, block_provider=provider)
++            mx.eval(v, a)
++            return v, a, provider.shard_load_count
++        first = forward()
++        with provider.keep_blocks(1.0):
++            inside = [forward() for _ in range(2)]
++        after = forward()
++        for v, a, _ in (*inside, after):
++            assert mx.array_equal(v, first[0]).item() and mx.array_equal(a, first[1]).item()
++        assert inside[1][2] == inside[0][2]                                   # the second one reads nothing
++        assert (after[2] == inside[1][2]) == bool(whole_run)                  # let go of, unless kept for the whole run
++        assert bool(provider._resident) == bool(whole_run) and (provider._resident_bytes > 0) == bool(whole_run)
+diff --git a/tests/test_sound_first.py b/tests/test_sound_first.py
+index 8bed192..37b22e8 100644
+--- a/tests/test_sound_first.py
++++ b/tests/test_sound_first.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import sys
++from contextlib import contextmanager
+ from pathlib import Path
+ from types import SimpleNamespace
+ 
+@@ -30,12 +31,18 @@ class Provider:
+     """Remembers which adapter is in, as the streamed DiT's provider does."""
+ 
+     def __init__(self):
+-        self.now, self.log = None, []
++        self.now, self.log, self.kept = None, [], 0
+ 
+     def set_turbo_lora(self, path, *, alpha=None, scale=1.0):
+         self.now = (str(path), alpha, scale)
+         self.log.append(self.now)
+ 
++    @contextmanager
++    def keep_blocks(self, limit_gb):
++        self.kept = limit_gb
++        yield
++        self.kept = 0
++
+ 
+ def sound_pipe(dit):
+     # the picture's shifts are the two-step adapter's; the sound must not use them
+@@ -94,12 +101,12 @@ def test_the_other_adapter_is_in_only_while_the_sound_is_made():
+ 
+     class Dit(MockDiT):
+         def __call__(self, *args, **kw):
+-            during.append(pipe._block_provider.now)
++            during.append((pipe._block_provider.now, pipe._block_provider.kept))
+             return super().__call__(*args, **kw)
+ 
+     pipe.dit = Dit()
+     make_sound(pipe)
+-    assert during == [(SOUND, None, 1.0)] * 4
++    assert during == [((SOUND, None, 1.0), P.SOUND_KEEP_GB)] * 4 and pipe._block_provider.kept == 0
+     cache, adapter, _ = pipe.seen[0]
+     assert cache is None and adapter == (SOUND, None, 1.0)  # built for this adapter, not taken from the picture's
+     assert pipe._block_provider.now == (str(PICTURE), 128, 1.0)

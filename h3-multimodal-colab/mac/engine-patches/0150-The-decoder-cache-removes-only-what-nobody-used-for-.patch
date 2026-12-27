@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:46:12 +0800
+Subject: [PATCH] The decoder cache removes only what nobody used for a day,
+ and a cache file it cannot read is a miss
+
+After the review: two engines that share the directory no longer delete each other's entry at every load; an entry is marked
+as used at every hit; only this cache's own names are touched; the clean-up also runs on a hit and before a write, so it works
+on a full disk; the key is made from the loader's source as it was when the process started. --sound-lora with a wrong path
+stops at once instead of after the text encoder.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/optimizations.md                   |  2 +-
+ docs/optimizations.zh-CN.md             |  2 +-
+ docs/optimizations.zh-TW.md             |  2 +-
+ minimax_h3_mlx/generate_cli.py          |  4 ++
+ minimax_h3_mlx/load.py                  | 64 ++++++++++++----------
+ tests/test_keyframe_vae_encoder_only.py | 71 +++++++++++++++----------
+ tests/test_sound_first.py               |  8 +++
+ 7 files changed, 96 insertions(+), 57 deletions(-)
+
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index 5783e7a..5ccf03e 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -151,7 +151,7 @@ rows are measured against the fast path, one run each, in a third session.
+ | `--lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal` | five LoRA-aware fused Metal kernels: q/k/v LoRA adds + q/k RMSNorm + RoPE + SDPA layout in one pass; head outputs written straight into the out-projection layout; SwiGLU with its LoRA deltas; both gated residuals with the LoRA delta; AdaLN gather + affine | -6.8 s | md5-identical |
+ | `--w8a8-prefetch` | loads the next block's converted W8A8 projections while the current block computes | -5.1 s | md5-identical |
+ | `--video-vae-w8a8 all` | video VAE decoder projections as W8A8 Hadamard int8 matrix multiplies, converted from the loaded weights (no extra download) | -8.1 s; peak 8.3 to 6.5 GB | PSNR 41.3 dB vs the bf16 decoder |
+-| `--video-vae-decoder-only --video-vae-param-cache DIR` | loads the video VAE without its encoder (never used by decode) and stores/reloads the decoder's loaded parameters (cast, channels-last) verbatim (4.8 GB; a new file replaces the older ones) | -2.8 s | md5-identical |
++| `--video-vae-decoder-only --video-vae-param-cache DIR` | loads the video VAE without its encoder (never used by decode) and stores/reloads the decoder's loaded parameters (cast, channels-last) verbatim (4.8 GB; the file of an older version goes a day after its last use) | -2.8 s | md5-identical |
+ | `--audio-extra-steps 1 --audio-extra-context none` | one extra audio-only denoising forward with no video rows | +5.0 s | new audio ([Quality](quality.md#audio-quality-why-the-audio-only-step)) |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | the same forward, with the draft video rows as context | about +15 s | new audio ([Quality](quality.md#audio-quality-why-the-audio-only-step)) |
+ | `--sound-lora PATH` (instead of `--audio-extra-steps`) | the sound first, in four forwards of the 4-step LoRA next to a 160x96 video; the 2-step LoRA then only draws the picture | +7.8 s against the extra step (96.1 -> 103.9 s, one run each) | new audio ([Quality](quality.md#sound-first-less-rumble-and-the-right-words-in-10-s-clips)) |
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index 6911850..16935f0 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -139,7 +139,7 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal` | 五个感知 LoRA 的融合 Metal 内核：q/k/v 的 LoRA 加法 + q/k RMSNorm + RoPE + SDPA 布局一次完成；各注意力头输出直接写成输出投影的布局；带 LoRA 增量的 SwiGLU；两处带 LoRA 增量的门控残差；AdaLN 的 gather + 仿射 | -6.8 s | md5 相同 |
+ | `--w8a8-prefetch` | 当前 block 计算时，预先加载下一个 block 转换好的 W8A8 投影 | -5.1 s | md5 相同 |
+ | `--video-vae-w8a8 all` | 视频 VAE 解码器的投影改用 W8A8 Hadamard int8 矩阵乘法，由已加载的权重转换（无需额外下载） | -8.1 s；峰值 8.3 降到 6.5 GB | 相对 bf16 解码器 PSNR 41.3 dB |
+-| `--video-vae-decoder-only --video-vae-param-cache DIR` | 加载视频 VAE 时不带编码器（解码从不使用），并原样存储、读回解码器加载后的参数（已转换类型、channels-last；4.8 GB，写新文件时会删掉被取代的旧文件） | -2.8 s | md5 相同 |
++| `--video-vae-decoder-only --video-vae-param-cache DIR` | 加载视频 VAE 时不带编码器（解码从不使用），并原样存储、读回解码器加载后的参数（已转换类型、channels-last；4.8 GB；旧版本的文件一天没用到就会删掉） | -2.8 s | md5 相同 |
+ | `--audio-extra-steps 1 --audio-extra-context none` | 额外一次仅音频的去噪前向，不带视频行 | +5.0 s | 新的音频（[质量](quality.zh-CN.md#音频质量为什么要加仅音频的一步)） |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同样的前向，以草稿视频行作为上下文 | 约 +15 s | 新的音频（[质量](quality.zh-CN.md#音频质量为什么要加仅音频的一步)） |
+ | `--sound-lora 路径`（代替 `--audio-extra-steps`） | 先做声音：四步 LoRA 在一个 160x96 的视频旁边跑四次前向；之后两步 LoRA 只画画面 | 比多一步的做法 +7.8 s（96.1 -> 103.9 s，各一次） | 新的音频（[质量](quality.zh-CN.md#先做声音低频轰鸣变小10-秒的视频台词正确)） |
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index 5f9e705..477b009 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -140,7 +140,7 @@ python scripts/generate.py "$PROMPT" "${BASE[@]}" "${PDMD[@]}" "${AUDIO[@]}" "${
+ | `--lora-fused-qkv --sdpa-out-concat --lora-fused-swiglu --lora-fused-residual --adaln-affine-metal` | 五個支援 LoRA 的融合 Metal 核心：q/k/v LoRA 加法 + q/k RMSNorm + RoPE + SDPA 版面配置一次完成；各 head 輸出直接寫入輸出投影的版面配置；SwiGLU 連同其 LoRA delta；兩個門控殘差連同 LoRA delta；AdaLN gather + affine | -6.8 s | md5 相同 |
+ | `--w8a8-prefetch` | 在目前 block 計算時，預先載入下一個 block 轉換好的 W8A8 投影 | -5.1 s | md5 相同 |
+ | `--video-vae-w8a8 all` | 影片 VAE 解碼器的投影改用 W8A8 Hadamard int8 矩陣乘法，由已載入的權重轉換（不需額外下載） | -8.1 s；峰值 8.3 降到 6.5 GB | 相對 bf16 解碼器 PSNR 41.3 dB |
+-| `--video-vae-decoder-only --video-vae-param-cache DIR` | 載入影片 VAE 時不載入編碼器（解碼用不到），並原樣儲存／重新載入解碼器已載入的參數（已轉型、channels-last；4.8 GB，寫新檔時會刪掉被取代的舊檔） | -2.8 s | md5 相同 |
++| `--video-vae-decoder-only --video-vae-param-cache DIR` | 載入影片 VAE 時不載入編碼器（解碼用不到），並原樣儲存／重新載入解碼器已載入的參數（已轉型、channels-last；4.8 GB；舊版本的檔案一天沒用到就會刪掉） | -2.8 s | md5 相同 |
+ | `--audio-extra-steps 1 --audio-extra-context none` | 額外一次純音訊去噪前向，不含影片列 | +5.0 s | 新的音訊（[品質](quality.zh-TW.md#音訊品質為什麼要純音訊去噪步)） |
+ | `--audio-extra-steps 1 --audio-extra-context draft` | 同一次前向，但以草稿影片列作為上下文 | 約 +15 s | 新的音訊（[品質](quality.zh-TW.md#音訊品質為什麼要純音訊去噪步)） |
+ | `--sound-lora 路徑`（取代 `--audio-extra-steps`） | 先做聲音：四步 LoRA 在一個 160x96 的影片旁邊跑四次前向；之後兩步 LoRA 只畫畫面 | 比多一步的做法 +7.8 s（96.1 -> 103.9 s，各一次） | 新的音訊（[品質](quality.zh-TW.md#先做聲音低頻轟聲變小10-秒的片子台詞正確)） |
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 94a789a..be3ea67 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -1416,6 +1416,10 @@ def main(argv: Sequence[str] | None = None) -> int:
+         if code is not None:
+             return code
+ 
++    if args.sound_lora and not Path(args.sound_lora).exists():  # it is read after the text encoder ran
++        print(f"minimax-h3-generate: error: --sound-lora {args.sound_lora}: no such file or folder", file=sys.stderr)
++        return 2
++
+     from minimax_h3_mlx.base_fused import active_kernels, base_fused_choice, set_base_fused_kernels
+     from minimax_h3_mlx.dit import set_fc2_split_k, set_lora_fused_kernels, set_sdpa_serial_heads
+ 
+diff --git a/minimax_h3_mlx/load.py b/minimax_h3_mlx/load.py
+index 30897e7..299911c 100644
+--- a/minimax_h3_mlx/load.py
++++ b/minimax_h3_mlx/load.py
+@@ -14,6 +14,7 @@ error accumulates coherently along the denoising trajectory.
+ from __future__ import annotations
+ 
+ import dataclasses
++import inspect
+ import json
+ import time
+ from pathlib import Path
+@@ -184,7 +185,6 @@ def video_vae_param_cache_path(
+     expects are compared when an entry is read, so a change elsewhere in the package does not write its 4.8 GB again.
+     """
+     import hashlib
+-    import inspect
+     import struct
+ 
+     model_dir = Path(model_dir)
+@@ -197,7 +197,7 @@ def video_vae_param_cache_path(
+     with weights.open("rb") as handle:
+         digest.update(handle.read(struct.unpack("<Q", handle.read(8))[0]) + b"\0")
+     digest.update(f"{dtype}|{encoder_only}|{decoder_only}|{mx.__version__}\0".encode())
+-    digest.update(inspect.getsource(load_video_vae).encode())
++    digest.update(_LOADER_SOURCE.encode())
+     key = digest.hexdigest()
+     return Path(cache_dir) / f"video-vae-{key[:32]}.safetensors", key
+ 
+@@ -261,14 +261,16 @@ def load_video_vae(
+         # --video-vae-param-cache: the loaded parameters (cast + channels-last) stored once, verbatim
+         cache_path, cache_key = video_vae_param_cache_path(param_cache_dir, model_dir, dtype, encoder_only,
+                                                            decoder_only)
+-        if cache_path.is_file():
+-            cached, metadata = mx.load(str(cache_path), return_metadata=True)
++        try:
++            cached, metadata = mx.load(str(cache_path), return_metadata=True) if cache_path.is_file() else ({}, {})
+             if metadata.get("key") == cache_key and {key: value.shape for key, value in cached.items()} == shapes:
+                 model.update(tree_unflatten(list(cached.items())))
+-                del cached
+                 mx.eval(model.parameters())
++                remove_replaced_caches(cache_path, dict(tree_flatten(model.parameters())))
+                 return model
+-            del cached
++        except (OSError, RuntimeError, ValueError) as exc:  # removed meanwhile, or cut off: load as usual and write it again
++            print(f"  video VAE parameter cache not readable ({type(exc).__name__}: {exc})", flush=True)
++        cached = None
+ 
+     weights: dict[str, mx.array] = {}
+     unexpected: list[str] = []
+@@ -313,11 +315,15 @@ def load_video_vae(
+     model.update(tree_unflatten(list(weights.items())))
+     mx.eval(model.parameters())
+     if cache_path is not None and not missing and not unexpected:
+-        if save_param_cache(cache_path, dict(tree_flatten(model.parameters())), cache_key):
+-            remove_replaced_caches(cache_path)
++        params = dict(tree_flatten(model.parameters()))
++        remove_replaced_caches(cache_path, params)  # first, for the room
++        save_param_cache(cache_path, params, cache_key)
+     return model
+ 
+ 
++_LOADER_SOURCE = inspect.getsource(load_video_vae)  # part of the key above: read now, while the file is the code that runs
++
++
+ def save_param_cache(cache_path: Path, params: dict, cache_key: str) -> bool:
+     """Write a ``--video-vae-param-cache`` entry atomically. A cache directory this process cannot write (a
+     read-only shared cache) is a printed warning, not an error: this load does not need the file."""
+@@ -353,29 +359,33 @@ def _safetensors_layout(path: Path) -> dict | None:
+         return None
+ 
+ 
+-def remove_replaced_caches(cache_path: Path, abandoned_s: float = 3600.0) -> list[str]:
+-    """Delete what the entry just written at ``cache_path`` replaces: the entries with the same tensors under another key
+-    (an older engine, other weights or another MLX; 4.8 GB each and never read again), and the partial files of writers
+-    that were stopped (untouched for ``abandoned_s``). Returns the names. A process still reading an entry keeps it open."""
+-    layout, removed = _safetensors_layout(cache_path), []
+-    for old in cache_path.parent.glob("video-vae-*.safetensors"):
+-        if old != cache_path and layout and _safetensors_layout(old) == layout:
+-            removed.append(old)
+-    for partial in cache_path.parent.glob(".video-vae-*.tmp.safetensors"):
+-        try:
+-            if time.time() - partial.stat().st_mtime > abandoned_s:
+-                removed.append(partial)
+-        except OSError:
+-            continue
+-    names = []
+-    for old in removed:
++def remove_replaced_caches(cache_path: Path, params: dict, unused_s: float = 86400.0, abandoned_s: float = 3600.0) -> list[str]:
++    """Mark the entry at ``cache_path`` as used, and delete what it replaces: entries with the tensors of ``params`` under
++    another key that nobody used for ``unused_s`` (an older engine, other weights or another MLX; 4.8 GB each), and the partial
++    files of writers that were stopped (untouched for ``abandoned_s``). A day, because two engines may share the directory. Returns
++    the names. A process still reading an entry keeps it open."""
++    import os
++    import re
++
++    now, names = time.time(), []
++    try:
++        os.utime(cache_path)
++    except OSError:  # not written yet, or a read-only directory
++        pass
++    layout = {name: ({mx.bfloat16: "BF16", mx.float16: "F16", mx.float32: "F32"}.get(value.dtype), list(value.shape))
++              for name, value in params.items()}
++    for old in [*cache_path.parent.glob("video-vae-*.safetensors"), *cache_path.parent.glob(".video-vae-*.tmp.safetensors")]:
+         try:
+-            old.unlink()
+-            names.append(old.name)
++            age, partial = now - old.stat().st_mtime, old.name.startswith(".")
++            if partial and age > abandoned_s or (not partial and old != cache_path and age > unused_s
++                                                 and re.fullmatch(r"video-vae-[0-9a-f]{32}\.safetensors", old.name)
++                                                 and _safetensors_layout(old) == layout):
++                old.unlink()
++                names.append(old.name)
+         except OSError:
+             continue
+     if names:
+-        print(f"  video VAE parameter cache: removed {len(names)} replaced file(s)", flush=True)
++        print(f"  video VAE parameter cache: removed {len(names)} file(s) no longer used", flush=True)
+     return names
+ 
+ 
+diff --git a/tests/test_keyframe_vae_encoder_only.py b/tests/test_keyframe_vae_encoder_only.py
+index c298d35..a0a8669 100644
+--- a/tests/test_keyframe_vae_encoder_only.py
++++ b/tests/test_keyframe_vae_encoder_only.py
+@@ -11,6 +11,7 @@ import json
+ import os
+ import sys
+ import tempfile
++import time
+ from pathlib import Path
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+@@ -72,38 +73,54 @@ def test_encoder_only_load_encodes_keyframes_bit_identically():
+     assert any(key.startswith("decoder.") for key, _ in nn.utils.tree_flatten(full.parameters()))
+ 
+ 
+-def test_the_parameter_cache_replaces_its_older_entries():
+-    """--video-vae-param-cache: one file for the decoder and one for the encoder, whatever older engines, other weights or
+-    stopped writers left there; other files stay, and a cached load gives the same parameters."""
+-    same = lambda a, b: all(mx.array_equal(x, y) for (_, x), (_, y) in
+-                            zip(nn.utils.tree_flatten(a.parameters()), nn.utils.tree_flatten(b.parameters()), strict=True))
++def same(a, b):
++    return all(mx.array_equal(x, y) for (_, x), (_, y) in
++               zip(nn.utils.tree_flatten(a.parameters()), nn.utils.tree_flatten(b.parameters()), strict=True))
++
++
++def test_the_parameter_cache_removes_what_it_replaced():
++    """--video-vae-param-cache: an entry of an older engine or of other weights goes once nobody has used it for a day, a
++    stopped writer's partial file after an hour, on a hit as well as on a miss. Nothing else goes, and every load gives the same
++    parameters."""
++    day, hour = 86400, 3600
+     with tempfile.TemporaryDirectory() as directory:
+         root, cache = released_layout(tiny_vae(), Path(directory) / "video_vae"), Path(directory) / "cache"
+-        first = load_video_vae(root, decoder_only=True, param_cache_dir=cache)
+-        (written,) = cache.iterdir()
+-        encoder = load_video_vae(root, encoder_only=True, param_cache_dir=cache)
+-        assert len(list(cache.iterdir())) == 2 and written.exists()
+-        # an entry of an older engine (the same tensors, another key), a stopped writer's part, one that may still be written
+-        tensors = mx.load(str(written))
+-        mx.save_safetensors(str(cache / "video-vae-old.safetensors"), tensors, metadata={"key": "old"})
+-        (cache / "image-decoder-w8a8-x.safetensors").write_bytes(b"other")
+-        (cache / "video-vae-broken.safetensors").write_bytes(b"no header")
+-        stopped, writing = cache / ".video-vae-a.1.tmp.safetensors", cache / ".video-vae-a.2.tmp.safetensors"
+-        for part in (stopped, writing):
+-            part.write_bytes(b"part")
+-        os.utime(stopped, (0, 0))
+-        assert same(load_video_vae(root, decoder_only=True, param_cache_dir=cache), first)  # a hit removes nothing
+-        assert (cache / "video-vae-old.safetensors").exists()
++
++        def load(**part):
++            return load_video_vae(root, param_cache_dir=cache, **(part or {"decoder_only": True}))
++
++        def left():
++            return {path.name for path in cache.iterdir()}
++
++        def age(path, seconds):
++            os.utime(path, (time.time() - seconds,) * 2)
++        first, encoder = load(), load(encoder_only=True)
++        mine, other = (video_vae_param_cache_path(cache, root, None, *part)[0] for part in ((False, True), (True, False)))
++        assert left() == {mine.name, other.name}
++        tensors, old = mx.load(str(mine)), cache / f"video-vae-{'0' * 32}.safetensors"
++        keep = [cache / "image-decoder-w8a8-x.safetensors", cache / "video-vae-my-finetune.safetensors", other,
++                cache / f"video-vae-{'1' * 32}.safetensors", cache / ".video-vae-a.2.tmp.safetensors"]
++        stopped = cache / ".video-vae-a.1.tmp.safetensors"
++        for path in (old, keep[1]):
++            mx.save_safetensors(str(path), tensors, metadata={"key": "old"})
++        for path in (keep[0], keep[3], keep[4], stopped):
++            path.write_bytes(b"no header")
++        for path in (old, stopped, *keep):
++            age(path, {old: day / 2, stopped: 2 * hour, keep[4]: hour / 2}.get(path, 9 * day))
++        assert same(load(), first) and left() == {mine.name, old.name, *(path.name for path in keep)}  # old: used today
++        age(old, 2 * day)
++        age(mine, 2 * day)
++        assert same(load(), first) and old.name not in left() and time.time() - mine.stat().st_mtime < hour   # in use: marked
+         os.utime(root / "source" / "model.safetensors", (1, 1))  # another weights file: a new key
+-        assert same(load_video_vae(root, decoder_only=True, param_cache_dir=cache), first)
+-        left = {path.name for path in cache.iterdir()}
+-        assert not {written.name, "video-vae-old.safetensors", stopped.name} & left
+-        assert {"image-decoder-w8a8-x.safetensors", "video-vae-broken.safetensors", writing.name} < left and len(left) == 5
+-        # an entry whose shapes are not the model's is not used
++        age(mine, 2 * day)
++        assert same(load(), first) and mine.name not in left() and {path.name for path in keep} < left()
++
++        # entries that cannot be used: other shapes, cut off, gone
+         entry, key = video_vae_param_cache_path(cache, root, None, False, True)
+         mx.save_safetensors(str(entry), {name: value.reshape(-1) for name, value in tensors.items()}, metadata={"key": key})
+-        assert same(load_video_vae(root, decoder_only=True, param_cache_dir=cache), first)
+-        assert same(load_video_vae(root, encoder_only=True, param_cache_dir=cache), encoder)
++        assert same(load(), first)
++        entry.write_bytes(entry.read_bytes()[:-5000])
++        assert same(load(), first) and same(load(), first) and same(load(encoder_only=True), encoder)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_sound_first.py b/tests/test_sound_first.py
+index 682ab5d..7bae15c 100644
+--- a/tests/test_sound_first.py
++++ b/tests/test_sound_first.py
+@@ -283,6 +283,14 @@ def same(a, b):
+     return all(np.array_equal(x, y) for x, y in zip(a, b))
+ 
+ 
++def test_a_wrong_adapter_path_stops_before_anything_loads(capsys):
++    from minimax_h3_mlx.generate_cli import main
++
++    code = main(["a fox", "--checkpoint", "/no/ckpt", "--steps", "3", "--no-block-cache", "--output", "o.mp4", "--resolution", "864x480", "--low-memory",
++                 "--turbo-lora", "/adapters/two-step.safetensors", "--sound-lora", "/no/such/adapter"])
++    assert code == 2 and "--sound-lora /no/such/adapter" in capsys.readouterr().err
++
++
+ def test_a_kept_worker_gives_the_clips_of_fresh_runs(tiny):
+     pipe, run = tiny
+     clips = [dict(), dict(prompt="abcdefghij", seconds=1.0, draft_height=64, draft_width=96), dict(sound=False),

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 02:56:11 +0800
-Subject: [PATCH 099/114] Diagnose damaged model metadata and tighten CLI
- regression checks
+Subject: [PATCH] Diagnose damaged model metadata and tighten CLI regression
+ checks
 
 ---
  minimax_h3_mlx/cli_presets.py     | 52 ++++++++++++++++++++++---------

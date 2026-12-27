@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:21:19 +0800
+Subject: [PATCH] Tests: the picture's prompt reaches the pipeline, and the
+ clip's pictures the encoder with it
+
+Two mistakes the tests would have let through. The docstring of encode says when
+the layers are read once for both prompts.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/text_encoder.py |  2 +-
+ tests/test_picture_prompt.py   | 17 +++++++++++++++++
+ tests/test_sigmas_video.py     | 10 ++++++++++
+ 3 files changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index 18a0712..fa7542a 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -783,7 +783,7 @@ class MiniMaxH3TextEncoder:
+ 
+         ``images`` are FL2VA keyframes; ``references`` a Ref2VA request (see
+         :meth:`build_reference_request`). Not both. ``also`` is another prompt for the same keyframes: its two
+-        arrays follow the first two, and a streamed encoder reads its layers once for both.
++        arrays follow the first two, and with ``fast_stream`` the layers are read once for both.
+         """
+         from mlx_vlm.models.qwen3_vl.language import LanguageModel
+ 
+diff --git a/tests/test_picture_prompt.py b/tests/test_picture_prompt.py
+index 9b825dc..d911a6e 100644
+--- a/tests/test_picture_prompt.py
++++ b/tests/test_picture_prompt.py
+@@ -10,6 +10,7 @@ import mlx.core as mx
+ import numpy as np
+ import pytest
+ from mlx.utils import tree_flatten
++from PIL import Image
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+@@ -78,6 +79,22 @@ def test_cached_text_gives_the_same_clip(both):
+                 run(pipe(), prompt=SAID, picture_prompt=UNSAID, cache_text_conditioning=False))
+ 
+ 
++def test_the_encoder_gets_the_clips_picture_with_both_prompts(both, monkeypatch):
++    import minimax_h3_mlx.text_encoder as text
++
++    class Seen(Exception):
++        pass
++
++    def encode(self, prompt, images=None, references=None, also=None):
++        raise Seen(prompt, also, [image.size for image in images])
++
++    monkeypatch.setattr(text.MiniMaxH3TextEncoder, "encode", encode)
++    pipe, run, _ = both
++    with pytest.raises(Seen) as seen:
++        run(pipe(), prompt=SAID, picture_prompt=UNSAID, images=[Image.new("RGB", (96, 64))], keyframe_anchors=("first",))
++    assert seen.value.args == (SAID, UNSAID, [(96, 64)])
++
++
+ def test_a_kept_worker_mixes_clips_with_and_without_it(both):
+     from minimax_h3_mlx.worker import PER_CLIP
+ 
+diff --git a/tests/test_sigmas_video.py b/tests/test_sigmas_video.py
+index 64e482c..c5ddd00 100644
+--- a/tests/test_sigmas_video.py
++++ b/tests/test_sigmas_video.py
+@@ -107,6 +107,8 @@ class Pipe:
+     _audio_config = SimpleNamespace(sampling_rate=32000)
+     def __call__(self, prompt, video_sink=None, **kwargs):
+         given["sigmas_video"], given["steps"] = kwargs.get("sigmas_video"), kwargs["num_inference_steps"]
++        if kwargs.get("picture_prompt"):
++            given["picture_prompt"] = kwargs["picture_prompt"]
+         tail = clip_tail.ClipTail(np.zeros((1, 4, 7, 2, 2), np.float32), np.zeros((2, 4, 37), np.float32), 22 / 24)
+         return SimpleNamespace(video=np.zeros((5, 8, 8, 3), np.uint8), audio=np.zeros((2, 6667), np.float32), fps=24,
+                                tail=tail if kwargs.get("save_tail") else None, sample_rate=32000, seconds_per_step=0.0, total_seconds=0.0, block_cache_stats=None)
+@@ -143,6 +145,14 @@ def test_main_hands_both_options_over(tmp_path, way, flags, written):
+     assert given == {"sigmas_video": LEVELS, "steps": 4, **written}
+ 
+ 
++def test_main_hands_the_pictures_prompt_over(tmp_path):
++    (tmp_path / "sound").mkdir()
++    for name in ("conversion_manifest.json", "adapter.safetensors.index.json"):
++        (tmp_path / "sound" / name).write_text('{"weight_map": {}}')
++    given = given_by_main(tmp_path, "whole", "--low-memory", "--turbo-lora", "sound", "--sound-lora", "sound", "--picture-prompt", "A fox, quietly.")
++    assert given["picture_prompt"] == "A fox, quietly."
++
++
+ def given_by_main(folder, way, *flags):
+     done = subprocess.run([sys.executable, "-c", _MAIN, way, *flags], cwd=folder, capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "PYTHONPATH": str(ROOT)})

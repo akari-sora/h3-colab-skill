@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 108/114] --preset fast-24gb: a table of measured sizes,
- decoder switches on the M5 Ultra
+Subject: [PATCH] --preset fast-24gb: a table of measured sizes, decoder
+ switches on the M5 Ultra
 
 - The clips that the preset makes come from a table, and only sizes, lengths
   and keyframe sets measured on 24 GB can enter it. As before, that is one

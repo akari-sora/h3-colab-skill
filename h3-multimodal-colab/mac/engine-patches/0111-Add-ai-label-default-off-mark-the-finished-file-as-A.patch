@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 111/114] Add --ai-label (default off): mark the finished file
- as AI-generated
+Subject: [PATCH] Add --ai-label (default off): mark the finished file as
+ AI-generated
 
 It writes "AI-generated (MiniMax H3)" and the IPTC digital source type into the
 file's metadata: MP4, MOV and WAV from the video command, PNG and JPEG from the

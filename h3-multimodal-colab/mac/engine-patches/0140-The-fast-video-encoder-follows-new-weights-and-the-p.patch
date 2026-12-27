@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:43:40 +0800
+Subject: [PATCH] The fast video encoder follows new weights, and the picture
+ command switches it off
+
+The transformed weights are rebuilt when other weights are loaded into the module; the picture command clears the switch a
+video run may have left in the process, like the other decoder switches. Tests: both, and that the command hands
+--draft-carry-noise on to the pipeline.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/fast_encoder.py |  8 ++++----
+ minimax_h3_mlx/image_cli.py    |  2 ++
+ tests/test_audio_jobs.py       |  8 ++++++++
+ tests/test_base_fused.py       |  5 +++--
+ tests/test_fast_encoder.py     | 10 ++++++++++
+ 5 files changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/minimax_h3_mlx/fast_encoder.py b/minimax_h3_mlx/fast_encoder.py
+index a3947e1..5663aaa 100644
+--- a/minimax_h3_mlx/fast_encoder.py
++++ b/minimax_h3_mlx/fast_encoder.py
+@@ -9,7 +9,7 @@ addition of the residual happen while its kernels read and write.
+ The transforms run in float32, the products in float16. Both Winograd transforms are scaled so that neither the pixels nor the
+ weights leave the range float16 is good at (the textbook form multiplies the pixels by up to 100 and the weights by down to
+ 1/576). Not bit-identical to ``mx.conv3d``: about 1e-3 of the output per convolution. The latent it leads to is drawn from a
+-posterior whose own noise is more than ten times larger (docs/optimizations.md has the measurement).
++posterior whose own noise is at least six times larger (docs/optimizations.md has the measurement).
+ """
+ from __future__ import annotations
+ 
+@@ -156,11 +156,11 @@ def unfolded_weights(weight: mx.array) -> mx.array:
+ 
+ def _kept(module, make) -> mx.array:
+     """The weights a convolution multiplies with, kept beside its parameters and gone with the module."""
+-    weights = getattr(module, "_fast_encoder", None)
+-    if weights is None:
++    source, weights = getattr(module, "_fast_encoder", (None, None))
++    if source is not module.weight:  # none yet, or other weights were loaded into this module since
+         weights = make(module.weight)
+         mx.eval(weights)
+-        object.__setattr__(module, "_fast_encoder", weights)
++        object.__setattr__(module, "_fast_encoder", (module.weight, weights))
+     return weights
+ 
+ 
+diff --git a/minimax_h3_mlx/image_cli.py b/minimax_h3_mlx/image_cli.py
+index 0affca7..1703c6a 100644
+--- a/minimax_h3_mlx/image_cli.py
++++ b/minimax_h3_mlx/image_cli.py
+@@ -193,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
+ 
+     from .base_fused import set_base_fused_kernels
+     from .dit import set_block_async_eval, set_fc2_split_k, set_lora_fused_kernels, set_sdpa_serial_heads
++    from .fast_encoder import set_fast_encoder
+     from .overhead import set_overhead_options
+     from .streaming import set_dit_buffer_cache_mb, set_dit_resident_gb
+     from .vae_w8a8 import set_decode_gemm_tile, set_one_pass_kernels
+@@ -200,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
+     # the image decoder runs the video decoder's fused blocks: do not keep a video run's switches in this process
+     set_decode_gemm_tile(None)
+     set_one_pass_kernels(False)
++    set_fast_encoder(False)
+     set_base_fused_kernels(())
+     set_sdpa_serial_heads(args.sdpa_serial_heads)
+     set_block_async_eval(args.block_async_eval)
+diff --git a/tests/test_audio_jobs.py b/tests/test_audio_jobs.py
+index dd8e90c..beacaa8 100644
+--- a/tests/test_audio_jobs.py
++++ b/tests/test_audio_jobs.py
+@@ -285,6 +285,14 @@ def test_cli_stock_call_passes_no_new_kwargs(monkeypatch, tmp_path):
+     assert saved["mp4"][1] == (2, 6400)
+ 
+ 
++def test_cli_hands_on_the_draft_whose_noise_is_carried(monkeypatch, tmp_path):
++    draft = ["--draft-resolution", "32x32", "--resolution", "64x64", "--draft-upsample", "dct"]
++    for more, want in (([], None), (["--draft-carry-noise"], True)):
++        rc, kw, _ = _main(monkeypatch, ["-o", str(tmp_path / "x.mp4"), *draft, *more])
++        assert rc == 0 and (kw["draft_width"], kw["draft_height"], kw["draft_upsample"]) == (32, 32, "dct")
++        assert kw.get("draft_carry_noise") is want
++
++
+ def test_cli_audio_only_and_drive(monkeypatch, tmp_path):
+     rc, kw, saved = _main(monkeypatch, ["--audio-only", "-o", str(tmp_path / "x.wav")])
+     assert rc == 0 and kw["decode_video"] is False and "drive_audio" not in kw
+diff --git a/tests/test_base_fused.py b/tests/test_base_fused.py
+index 844752f..50d2ff7 100644
+--- a/tests/test_base_fused.py
++++ b/tests/test_base_fused.py
+@@ -23,7 +23,7 @@ import pytest
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+ 
+-from minimax_h3_mlx import base_fused, dit, lora_fused, w8a8  # noqa: E402
++from minimax_h3_mlx import base_fused, dit, fast_encoder, lora_fused, w8a8  # noqa: E402
+ from minimax_h3_mlx.config import DiTConfig  # noqa: E402
+ 
+ needs_gpu = pytest.mark.skipif(not mx.metal.is_available(), reason="Metal kernels need the GPU")
+@@ -479,13 +479,14 @@ def test_the_image_cli_switches_them_off(monkeypatch, tmp_path):
+     from minimax_h3_mlx.image_pipeline import PImagePipeline
+ 
+     _stop_at_loading(monkeypatch, PImagePipeline)
++    monkeypatch.setattr(fast_encoder, "_ENABLED", True)
+     lora = tmp_path / "lora.safetensors"
+     mx.save_safetensors(str(lora), {"x": mx.zeros((1,))}, metadata={"source": "p-image"})
+     base_fused.set_base_fused_kernels(ALL)
+     with pytest.raises(_Loading):
+         image_cli.main(["--prompt", "x", "--out", str(tmp_path / "x.png"), "--p-image", str(tmp_path), "--checkpoint",
+                         str(tmp_path), "--transformer", str(tmp_path), "--lora", str(lora)])
+-    assert base_fused.active_kernels() == ()
++    assert base_fused.active_kernels() == () and not fast_encoder._ENABLED
+ 
+ 
+ def test_the_choice_of_kernels():
+diff --git a/tests/test_fast_encoder.py b/tests/test_fast_encoder.py
+index fdf4072..3e33d6e 100644
+--- a/tests/test_fast_encoder.py
++++ b/tests/test_fast_encoder.py
+@@ -132,6 +132,16 @@ def test_sizes_and_types_it_leaves_alone(monkeypatch):
+         fast.set_fast_encoder(True)
+ 
+ 
++@needs_gpu
++def test_other_weights_loaded_into_the_module_are_used():
++    fast.set_fast_encoder(True)
++    block, other = (ResnetBlock3d(64, 64, num_groups=16) for _ in range(2))
++    x = clip(2, 8, 8, 64)
++    block(x)  # keeps the transformed weights
++    block.update(other.parameters())
++    assert mx.array_equal(block(x), other(x))
++
++
+ def test_off_by_default_and_never_on_the_cpu(monkeypatch):
+     monkeypatch.setattr(fast, "_kernels", refuse)
+     vae = tiny(block_out_channels=(64, 64), norm_num_groups=16)

@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:14:39 +0800
+Subject: [PATCH] --sharpen: lift the finest detail while the mp4 is written
+
+Three forwards leave a clip 8 to 23 % softer than four (variance of the Laplacian). A lower last noise level gives the detail
+back but glues the fingers of a waving hand together; a 3x3 mask of 0.15 on the brightness gives it back and nothing else.
+Off by default, and then the ffmpeg command is the same as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py    | 28 ++++++++++++++++++++++++----
+ minimax_h3_mlx/media.py           | 10 ++++++++--
+ minimax_h3_mlx/stream_mux.py      |  5 +++--
+ tests/test_generate_cli_preset.py |  2 +-
+ tests/test_media_mux.py           | 28 ++++++++++++++++++++++++++++
+ tests/test_stream_mux.py          |  5 +++--
+ 6 files changed, 67 insertions(+), 11 deletions(-)
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index c09f038..1d028c9 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -159,6 +159,16 @@ def _parse_sigmas(value: str) -> list[float]:
+     return levels
+ 
+ 
++def _parse_sharpen(value: str) -> float:
++    try:
++        share = float(value)
++    except ValueError as exc:
++        raise argparse.ArgumentTypeError(f"--sharpen takes a number, got {value!r}") from exc
++    if not 0.0 <= share <= 1.0:
++        raise argparse.ArgumentTypeError(f"--sharpen is between 0 (off) and 1, got {value}")
++    return share
++
++
+ def _validate_canvas_dimension(name: str, value: int) -> None:
+     if value <= 0:
+         raise argparse.ArgumentTypeError(f"{name} must be positive, got {value}")
+@@ -314,6 +324,14 @@ def build_parser() -> argparse.ArgumentParser:
+         help="with --image as the first frame: give the whole clip the brightness and colours of that picture; the 2-step LoRA "
+              "draws it a little warmer and harder (off by default)",
+     )
++    parser.add_argument(
++        "--sharpen",
++        type=_parse_sharpen,
++        default=0.0,
++        metavar="SHARE",
++        help="add this share of the picture's finest detail once more while the mp4 is written, brightness only (default 0: off). "
++             "0.1 to 0.15 makes up for one forward less; the frames themselves are not changed",
++    )
+     parser.add_argument(
+         "--ref-image",
+         action="append",
+@@ -1688,7 +1706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+ 
+             ffmpeg_path = resolve_ffmpeg(args.ffmpeg)
+             if ffmpeg_path is not None:  # otherwise the one-shot mux reports the missing ffmpeg as before
+-                video_sink = StreamMux(args.output, ffmpeg_path, fps=FPS)
++                video_sink = StreamMux(args.output, ffmpeg_path, fps=FPS, sharpen=args.sharpen)
+         result = pipe(
+             args.prompt,
+             duration_seconds=args.duration,
+@@ -1746,7 +1764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             # the WAV save_mp4 leaves beside the MP4 is the user's own recording: --ai-label does not mark it
+             sound, rate = recording_for_clip(args.drive_audio, result.video.shape[0] / result.fps, args.ffmpeg)
+             with profiled_block("media.save_mp4_mux", "media_mux", synchronize=False, metadata={"output": str(output)}):
+-                save_mp4(output, result.video, result.fps, sound, rate, ffmpeg=args.ffmpeg)
++                save_mp4(output, result.video, result.fps, sound, rate, ffmpeg=args.ffmpeg, sharpen=args.sharpen)
+             print(f"\nwrote {output} ({result.video.shape[0]} frames, the recording as its sound: "
+                   f"{sound.shape[-1] / rate:.2f}s at {rate} Hz)")
+         else:
+@@ -1757,9 +1775,11 @@ def main(argv: Sequence[str] | None = None) -> int:
+                             video_sink.finish()  # --stream-mux: ffmpeg already has every frame
+                         except RuntimeError as exc:
+                             print(f"  streamed mux failed ({exc}); muxing the whole clip in one pass", file=sys.stderr)
+-                            save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg)
++                            save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg,
++                                     sharpen=args.sharpen)
+                     else:
+-                        save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg)
++                        save_mp4(output, result.video, result.fps, result.audio, result.sample_rate, ffmpeg=args.ffmpeg,
++                                     sharpen=args.sharpen)
+                 print(f"\nwrote {output} ({result.video.shape[0]} frames, "
+                       f"{result.audio.shape[-1] / result.sample_rate:.2f}s audio)")
+                 written.append(output.with_suffix(".wav"))  # both ways to mux leave the sound beside the MP4
+diff --git a/minimax_h3_mlx/media.py b/minimax_h3_mlx/media.py
+index 3578dee..9b60822 100644
+--- a/minimax_h3_mlx/media.py
++++ b/minimax_h3_mlx/media.py
+@@ -77,6 +77,7 @@ def save_mp4(
+     sample_rate: int = 32000,
+     crf: int = 18,
+     ffmpeg: str | Path | None = None,
++    sharpen: float | None = None,
+ ) -> Path:
+     """Encode ``(frames, height, width, 3)`` uint8 video, muxing audio when given.
+ 
+@@ -94,7 +95,8 @@ def save_mp4(
+         audio_path = path.with_suffix(".wav")
+         save_wav(audio_path, fit_sound(audio, frames, fps, sample_rate), sample_rate)
+ 
+-    cmd = mp4_command(ffmpeg_path, path, width=width, height=height, fps=fps, audio_path=audio_path, crf=crf)
++    cmd = mp4_command(ffmpeg_path, path, width=width, height=height, fps=fps, audio_path=audio_path, crf=crf,
++                      sharpen=sharpen)
+     process = subprocess.run(cmd, input=video.tobytes(), capture_output=True)
+     if process.returncode != 0:
+         raise RuntimeError(f"ffmpeg failed: {process.stderr.decode()[:500]}")
+@@ -110,11 +112,13 @@ def mp4_command(
+     fps: int,
+     audio_path: str | Path | None,
+     crf: int = 18,
++    sharpen: float | None = None,
+ ) -> list[str]:
+     """The ffmpeg argv :func:`save_mp4` runs: raw RGB frames on stdin, the WAV as the second input.
+ 
+     Shared with the streamed mux (``--stream-mux``) so both routes run the same command. The WAV is as long as the
+-    picture (:func:`fit_sound`), so nothing is said about the length.
++    picture (:func:`fit_sound`), so nothing is said about the length. ``sharpen``: this share of the finest detail of the
++    brightness is added once more (a 3x3 mask), the colours stay as they are.
+     """
+     cmd = [
+         str(ffmpeg_path), "-y", "-loglevel", "error",
+@@ -123,6 +127,8 @@ def mp4_command(
+     ]
+     if audio_path is not None:
+         cmd += ["-i", str(audio_path), "-c:a", "aac", "-b:a", "192k"]
++    if sharpen:
++        cmd += ["-vf", f"format=yuv420p,unsharp=3:3:{sharpen:g}:3:3:0"]
+     cmd += ["-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p", str(path)]
+     return cmd
+ 
+diff --git a/minimax_h3_mlx/stream_mux.py b/minimax_h3_mlx/stream_mux.py
+index 7e5d01f..4f26329 100644
+--- a/minimax_h3_mlx/stream_mux.py
++++ b/minimax_h3_mlx/stream_mux.py
+@@ -75,11 +75,12 @@ class StreamMux:
+     the pipeline returns exactly the video the one-shot route would.
+     """
+ 
+-    def __init__(self, output: str | Path, ffmpeg: str, fps: int, crf: int = 18):
++    def __init__(self, output: str | Path, ffmpeg: str, fps: int, crf: int = 18, sharpen: float | None = None):
+         self.output = Path(output)
+         self.ffmpeg = str(ffmpeg)
+         self.fps = int(fps)
+         self.crf = int(crf)
++        self.sharpen = sharpen
+         self.started = False
+         self.video: np.ndarray | None = None
+         self.frames_written = 0
+@@ -110,7 +111,7 @@ class StreamMux:
+         self._shape = (int(height), int(width))
+         self._pixel = (np.asarray(pixel_mean, np.float32), np.asarray(pixel_std, np.float32))
+         cmd = mp4_command(self.ffmpeg, self._partial_mp4, width=int(width), height=int(height), fps=self.fps,
+-                          audio_path=audio_path, crf=self.crf)
++                          audio_path=audio_path, crf=self.crf, sharpen=self.sharpen)
+         self._process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE)
+         self._process_box[0] = self._process
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 9654e40..f5ad5cd 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -66,7 +66,7 @@ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv
+             # the video encoder as matrix products: not the same bits (default off)
+             "video_vae_encode_matmul": False,
+             # the draft's noise goes on on the full canvas (default off)
+-            "draft_carry_noise": False, "sigmas_video": None}
++            "draft_carry_noise": False, "sigmas_video": None, "sharpen": 0.0}
+ 
+ 
+ @pytest.fixture(autouse=True)
+diff --git a/tests/test_media_mux.py b/tests/test_media_mux.py
+index f7a7cc6..bfa80bb 100644
+--- a/tests/test_media_mux.py
++++ b/tests/test_media_mux.py
+@@ -32,3 +32,31 @@ def test_mux_preserves_last_frame_with_rounded_drive_audio(tmp_path):
+     ])
+     assert len(decoded) == frames.nbytes
+     assert min(decoded[-frames[-1].nbytes:]) > 230
++
++
++def test_sharpen_is_off_unless_asked_for():
++    size = dict(width=864, height=480, fps=24, audio_path="a.wav")
++    plain = media.mp4_command("ffmpeg", "o.mp4", **size)
++    assert "-vf" not in plain and media.mp4_command("ffmpeg", "o.mp4", **size, sharpen=0.0) == plain
++    asked = media.mp4_command("ffmpeg", "o.mp4", **size, sharpen=0.12)
++    at = asked.index("-vf")
++    assert asked[at + 1] == "format=yuv420p,unsharp=3:3:0.12:3:3:0" and asked[:at] + asked[at + 2:] == plain
++
++
++@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="MP4 round trip requires ffmpeg")
++def test_sharpen_lifts_the_finest_detail_and_leaves_flat_areas_and_colours(tmp_path):
++    rng = np.random.default_rng(0)
++    frames = np.full((3, 64, 128, 3), (150, 90, 70), dtype=np.int16)
++    frames[:, :, 64:] += rng.integers(-20, 21, (1, 64, 64, 1), dtype=np.int16)      # fine detail on the right, brightness only
++
++    def written(name, **kw):
++        path = media.save_mp4(tmp_path / name, frames.astype(np.uint8), 24, crf=1, ffmpeg=shutil.which("ffmpeg"), **kw)
++        raw = subprocess.check_output([shutil.which("ffmpeg"), "-v", "error", "-i", str(path), "-pix_fmt", "yuv444p", "-f", "rawvideo", "-"])
++        return np.frombuffer(raw, np.uint8).reshape(3, 3, 64, 128).astype(np.float32)
++
++    plain, sharp = written("plain.mp4"), written("sharp.mp4", sharpen=0.2)
++    luma, lifted = plain[:, 0], sharp[:, 0]
++    assert 1.1 < lifted[..., 68:].std() / luma[..., 68:].std() < 1.25
++    assert abs(lifted[..., 68:].mean() - luma[..., 68:].mean()) < 0.5                # no brighter
++    assert np.abs(lifted[..., :58] - luma[..., :58]).max() <= 1                      # the flat half stays
++    assert np.abs(sharp[:, 1:] - plain[:, 1:]).mean() < 0.5                          # so do the colours
+diff --git a/tests/test_stream_mux.py b/tests/test_stream_mux.py
+index 68785b1..afc1268 100644
+--- a/tests/test_stream_mux.py
++++ b/tests/test_stream_mux.py
+@@ -103,11 +103,12 @@ def test_stream_mux_mp4_bytes_match_save_mp4(tmp_path, samples_extra):
+ 
+     one_shot = tmp_path / "one" / "clip.mp4"
+     one_shot.parent.mkdir()
+-    save_mp4(one_shot, _one_shot_uint8(frames_cf), 24, audio, rate, ffmpeg=FFMPEG)
++    sharpen = 0.15 if samples_extra else 0.0
++    save_mp4(one_shot, _one_shot_uint8(frames_cf), 24, audio, rate, ffmpeg=FFMPEG, sharpen=sharpen)
+ 
+     streamed = tmp_path / "two" / "clip.mp4"
+     streamed.parent.mkdir()
+-    mux = StreamMux(streamed, FFMPEG, fps=24)
++    mux = StreamMux(streamed, FFMPEG, fps=24, sharpen=sharpen)
+     mux.begin(audio, rate, frames, 14, 18, PIXEL_MEAN, PIXEL_STD)
+     for a, b in ((0, 9), (9, 10), (10, 22), (22, 29)):
+         mux.push(np.ascontiguousarray(channels_last[:, a:b]))

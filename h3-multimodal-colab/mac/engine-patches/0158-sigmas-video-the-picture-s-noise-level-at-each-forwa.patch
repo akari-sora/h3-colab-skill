@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 09:53:40 +0800
+Subject: [PATCH] --sigmas-video: the picture's noise level at each forward,
+ one by one
+
+A shifted grid of three forwards leaves two bad choices for clips that start from a picture: a long first jump turns
+fast-moving skin orange, a short one leaves the picture soft. Levels given one by one (1, 0.973, 0.75) give neither.
+The option sets --steps, the sound keeps its own grid, and without it nothing changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/generate_cli.py    | 27 ++++++++++
+ minimax_h3_mlx/pipeline.py        | 26 +++++++---
+ minimax_h3_mlx/scheduler.py       | 13 +++++
+ tests/test_generate_cli_preset.py |  2 +-
+ tests/test_sigmas_video.py        | 85 +++++++++++++++++++++++++++++++
+ 5 files changed, 145 insertions(+), 8 deletions(-)
+ create mode 100644 tests/test_sigmas_video.py
+
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 519d8b9..c09f038 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -148,6 +148,17 @@ def _parse_resolution(value: str) -> tuple[int, int]:
+     return width, height
+ 
+ 
++def _parse_sigmas(value: str) -> list[float]:
++    """The picture's noise levels of --sigmas-video: 1 first, falling, above 0 (the closing 0 is not written)."""
++    try:
++        levels = [float(part) for part in value.split(",")]
++    except ValueError as exc:
++        raise argparse.ArgumentTypeError(f"noise levels are numbers with commas between them, e.g. 1,0.96,0.75; got {value!r}") from exc
++    if levels[0] != 1.0 or not all(0.0 < b < a for a, b in zip(levels, levels[1:])):
++        raise argparse.ArgumentTypeError(f"noise levels start at 1, fall and stay above 0 (the last 0 is left out), got {value!r}")
++    return levels
++
++
+ def _validate_canvas_dimension(name: str, value: int) -> None:
+     if value <= 0:
+         raise argparse.ArgumentTypeError(f"{name} must be positive, got {value}")
+@@ -451,6 +462,14 @@ def build_parser() -> argparse.ArgumentParser:
+         default=None,
+         help="video scheduler shift override required by some Turbo adapters",
+     )
++    parser.add_argument(
++        "--sigmas-video",
++        type=_parse_sigmas,
++        default=None,
++        metavar="1,S2,S3,...",
++        help="the picture's noise level at each forward, one by one and starting at 1, instead of the grid of --steps and "
++        "--sigma-shift-video; sets --steps. The sound keeps its own grid (--sigma-shift-audio). Not with --refine-sigma",
++    )
+     parser.add_argument(
+         "--sigma-shift-audio",
+         "--audio-shift",
+@@ -1205,6 +1224,13 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Ma
+         args.turbo_lora = env_map.get(TURBO_LORA_ENV_VAR)
+ 
+     preset = PROFILE_PRESETS[args.profile]
++    if args.sigmas_video is not None:
++        if args.sigma_shift_video is not None or args.refine_sigma is not None:
++            parser.error("--sigmas-video gives every noise level of the picture: no --sigma-shift-video and no --refine-sigma")
++        points = len(args.sigmas_video) + 1
++        if args.steps not in (None, points):
++            parser.error(f"--sigmas-video has {points - 1} noise levels, one per forward: --steps must be {points}, or left out")
++        args.steps = points
+     if args.steps is None:
+         args.steps = preset.steps_sigma_points
+     if args.low_memory is None:
+@@ -1703,6 +1729,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+                 else {}
+             ),
+             **({"sound_lora": args.sound_lora, "sound_steps": args.sound_steps} if args.sound_lora else {}),
++            **({"sigmas_video": args.sigmas_video} if args.sigmas_video else {}),
+             **drive_kwargs,
+             **({"video_sink": video_sink} if video_sink is not None else {}),
+         )
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index f9adbe1..3acba18 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -52,7 +52,7 @@ from .packing import (
+     unpatchify_video_tokens,
+     video_latent_num_frames,
+ )
+-from .scheduler import MiniMaxH3Scheduler
++from .scheduler import MiniMaxH3Scheduler, explicit_sigmas
+ 
+ if TYPE_CHECKING:
+     from .clip_tail import ClipTail
+@@ -587,10 +587,15 @@ class MiniMaxH3Pipeline:
+ 
+     # -- schedule -----------------------------------------------------------------------------
+ 
+-    def _build_schedules(self, num_inference_steps: int):
++    def _build_schedules(self, num_inference_steps: int, sigmas_video=None):
++        """The picture's and the sound's schedule. ``sigmas_video``: the picture's noise level at each forward instead of its
++        shifted grid (:func:`~.scheduler.explicit_sigmas`); the sound keeps its own grid of as many forwards."""
+         video = MiniMaxH3Scheduler(shift=self.config.sigma_shift_video)
+         audio = MiniMaxH3Scheduler(shift=self.config.sigma_shift_audio)
+-        video.set_timesteps(num_inference_steps)
++        if sigmas_video is None:
++            video.set_timesteps(num_inference_steps)
++        else:
++            video.set_timesteps(sigmas=explicit_sigmas(sigmas_video, num_inference_steps))
+         audio.set_timesteps(num_inference_steps)
+         return video, audio
+ 
+@@ -783,7 +788,7 @@ class MiniMaxH3Pipeline:
+         return sa * u / (1.0 + (sa - 1.0) * u)
+ 
+     def _draft_refine_schedule(
+-        self, num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio, audio_extra_steps=0
++        self, num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio, audio_extra_steps=0, sigmas_video=None
+     ):
+         """Split one run into draft forwards (small canvas) and refine forwards (full canvas).
+ 
+@@ -798,11 +803,15 @@ class MiniMaxH3Pipeline:
+         sees the same timesteps as with ``K = 0``; during the extra forwards it is held at the first
+         refine timestep (its predictions are discarded), see :meth:`_denoise_draft_refine`.
+ 
++        ``sigmas_video`` (not with ``refine_sigma``): the picture's noise levels one by one, see :meth:`_build_schedules`.
++
+         Returns ``(video_sched, audio_sched, refine_sched, draft_ts, refine_ts, extra_ts)``:
+         ``refine_sched`` is ``None`` when the refine continues ``video_sched``/``audio_sched``; ``*_ts``
+         hold one ``(video_t, audio_t)`` per forward; ``extra_ts`` is empty unless ``K > 0``.
+         """
+-        video_sched, audio_sched = self._build_schedules(num_inference_steps)
++        if sigmas_video is not None and refine_sigma is not None:
++            raise ValueError("sigmas_video gives every noise level of the picture: no refine_sigma")
++        video_sched, audio_sched = self._build_schedules(num_inference_steps, sigmas_video)
+         extra = int(audio_extra_steps)
+         if extra < 0:
+             raise ValueError(f"audio_extra_steps must be >= 0, got {audio_extra_steps}")
+@@ -1353,6 +1362,7 @@ class MiniMaxH3Pipeline:
+         video_sink=None,
+         hold_tail: "ClipTail | None" = None,
+         save_tail: bool = False,
++        sigmas_video: list[float] | None = None,
+     ) -> GenerationResult:
+         """Generate a clip.
+ 
+@@ -1431,6 +1441,8 @@ class MiniMaxH3Pipeline:
+                 the earlier clip's. Not with a motion context, keyframes, drive_audio, a loudness
+                 target or draft-then-refine.
+             save_tail: also return this clip's own tail, as ``result.tail``.
++            sigmas_video: the picture's noise level at each forward (the first is 1), instead of the grid its shift gives;
++                ``num_inference_steps`` is one more than there are. The sound keeps its grid. Not with ``refine_sigma``.
+         """
+         run_started = time.perf_counter()
+         self._prewarm_thread = None
+@@ -1491,7 +1503,7 @@ class MiniMaxH3Pipeline:
+                 raise ValueError(f"audio_extra_context must be 'draft' or 'none', got {audio_extra_context!r}")
+             # Built (and validated) before anything loads; the schedulers are first stepped in the loop.
+             draft_schedule = self._draft_refine_schedule(
+-                num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio, audio_extra_steps
++                num_inference_steps, draft_steps, refine_sigma, refine_steps, refine_audio, audio_extra_steps, sigmas_video
+             )
+         elif draft_steps is not None or refine_sigma is not None or refine_steps is not None or audio_extra_steps or draft_carry_noise:
+             raise ValueError(
+@@ -1866,7 +1878,7 @@ class MiniMaxH3Pipeline:
+                 )
+                 print(f"draft-then-refine: {len(draft_ts)} draft{extra_note} + {len(refine_ts)} full-canvas forward(s)")
+         else:
+-            video_sched, audio_sched = self._build_schedules(num_inference_steps)
++            video_sched, audio_sched = self._build_schedules(num_inference_steps, sigmas_video)
+             timestep_table, plan = self._row_timestep_plan(
+                 layout,
+                 video_sched.timesteps,
+diff --git a/minimax_h3_mlx/scheduler.py b/minimax_h3_mlx/scheduler.py
+index 4f4bad4..e28ac1c 100644
+--- a/minimax_h3_mlx/scheduler.py
++++ b/minimax_h3_mlx/scheduler.py
+@@ -32,6 +32,19 @@ def _linspace_1_to_0(n: int) -> np.ndarray:
+     return out.astype(np.float32)
+ 
+ 
++def explicit_sigmas(levels, num_sigmas: int) -> list[float]:
++    """Check noise levels given one by one, one per forward, and return them with the closing 0 as a schedule.
++
++    The first is 1 (a run starts from noise), they fall and stay above 0, and with the 0 there are ``num_sigmas`` of them.
++    """
++    values = [float(v) for v in levels]
++    if not values or values[0] != 1.0 or not all(0.0 < b < a for a, b in zip(values, values[1:])):
++        raise ValueError(f"noise levels start at 1, fall and stay above 0, got {values}")
++    if len(values) + 1 != int(num_sigmas):
++        raise ValueError(f"{len(values)} noise levels make {len(values)} forwards, {len(values) + 1} sigma points; got {num_sigmas}")
++    return [*values, 0.0]
++
++
+ class MiniMaxH3Scheduler:
+     """Rectified-flow Euler scheduler (``eta = 0``) with exponential sigma shift.
+ 
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 2286f09..9654e40 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -66,7 +66,7 @@ NEW_KEYS = {"preset": None, "models_dir": None, "print_argv": False, "print_argv
+             # the video encoder as matrix products: not the same bits (default off)
+             "video_vae_encode_matmul": False,
+             # the draft's noise goes on on the full canvas (default off)
+-            "draft_carry_noise": False}
++            "draft_carry_noise": False, "sigmas_video": None}
+ 
+ 
+ @pytest.fixture(autouse=True)
+diff --git a/tests/test_sigmas_video.py b/tests/test_sigmas_video.py
+new file mode 100644
+index 0000000..38f7ee4
+--- /dev/null
++++ b/tests/test_sigmas_video.py
+@@ -0,0 +1,85 @@
++"""The picture's noise levels one by one (``--sigmas-video``). No weights: the tiny DiT of test_draft_refine."""
++
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import numpy as np
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++sys.path.insert(0, str(ROOT / "tests"))
++
++from test_draft_refine import AUDIO_T, DRAFT, DRAFT_ROWS, FULL_ROWS, TURBO, build, forwards
++
++from minimax_h3_mlx import generate_cli
++from minimax_h3_mlx.scheduler import MiniMaxH3Scheduler, explicit_sigmas
++
++MLX_DEFAULT_DEVICE = "cpu"
++
++LEVELS = [1.0, 0.973, 0.75]
++LEVELS_T = [0.0, 0.027, 0.25]
++SOUND_T = [0.0, 0.142857, 0.4]  # the sound's own shift-3 grid of three forwards: sigmas 1, 0.857, 0.6
++THREE = {**TURBO, "num_inference_steps": 4}
++
++
++def test_the_picture_takes_the_levels_and_the_sound_keeps_its_grid():
++    pipe, spy = build()
++    pipe("p", **THREE, sigmas_video=LEVELS)
++    assert forwards(spy) == [(FULL_ROWS, [t], [a]) for t, a in zip(LEVELS_T, SOUND_T)]
++
++
++def test_with_a_small_first_canvas():
++    pipe, spy = build()
++    pipe("p", **THREE, **DRAFT, draft_steps=1, sigmas_video=LEVELS)
++    assert forwards(spy) == [(rows, [t], [a]) for rows, t, a in zip([DRAFT_ROWS, FULL_ROWS, FULL_ROWS], LEVELS_T, SOUND_T)]
++
++
++@pytest.mark.parametrize("canvas", [{}, {**DRAFT, "draft_steps": 1}], ids=["one canvas", "small first canvas"])
++def test_the_grids_own_levels_give_the_grids_own_clip(canvas):
++    pipe, spy = build()
++    grid = pipe("p", **TURBO, **canvas)
++    sched = MiniMaxH3Scheduler(shift=pipe.config.sigma_shift_video)
++    sched.set_timesteps(TURBO["num_inference_steps"])
++    again, spy2 = build()
++    given = again("p", **TURBO, **canvas, sigmas_video=sched.sigmas.tolist()[:-1])
++    assert forwards(spy) == forwards(spy2) and [c[2] for c in forwards(spy2)] == [[a] for a in AUDIO_T]
++    assert np.array_equal(grid.video, given.video) and np.array_equal(grid.audio, given.audio)
++
++
++@pytest.mark.parametrize("levels", [[], [0.9, 0.5], [1.0, 1.0], [1.0, 0.5, 0.6], [1.0, 0.5, 0.0], [1.0, float("nan")]])
++def test_levels_that_are_no_schedule(levels):
++    with pytest.raises(ValueError, match="start at 1, fall and stay above 0"):
++        explicit_sigmas(levels, len(levels) + 1)
++
++
++def test_as_many_levels_as_forwards_and_no_refine_sigma():
++    pipe, spy = build()
++    with pytest.raises(ValueError, match="3 forwards, 4 sigma points; got 5"):
++        pipe("p", **TURBO, sigmas_video=LEVELS)
++    with pytest.raises(ValueError, match="no refine_sigma"):
++        pipe("p", **THREE, **DRAFT, refine_sigma=0.5, sigmas_video=LEVELS)
++    assert not spy.calls
++
++
++def parse(*argv):
++    return generate_cli.parse_args(["a fox", "-c", "models/x", *argv])
++
++
++def test_the_command_line(capsys):
++    args = parse("--sigmas-video", "1,0.973,0.75")
++    assert (args.sigmas_video, args.steps) == (LEVELS, 4)
++    assert parse("--sigmas-video", "1, .973, .75", "--steps", "4").sigmas_video == LEVELS
++    assert parse("--steps", "5").sigmas_video is None
++    for argv, said in ((["--steps", "5"], "--steps must be 4, or left out"),
++                       (["--sigma-shift-video", "6"], "no --sigma-shift-video and no --refine-sigma"),
++                       (["--draft-resolution", "576x320", "--refine-sigma", "0.5"], "no --sigma-shift-video and no --refine-sigma")):
++        with pytest.raises(SystemExit):
++            parse("--sigmas-video", "1,0.973,0.75", *argv)
++        assert said in capsys.readouterr().err
++    for text in ("", "1;0.5", "0.9,0.5", "1,0.5,0", "1,nan", "1,0.5,0.6"):
++        with pytest.raises(SystemExit):
++            parse("--sigmas-video", text)
++        assert "--sigmas-video" in capsys.readouterr().err

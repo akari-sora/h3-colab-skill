@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 112/114] Accept the model licence before a download or a
- build; Japanese pages
+Subject: [PATCH] Accept the model licence before a download or a build;
+ Japanese pages
 
 scripts/accept_license.py shows the key terms of the MiniMax H3 Community
 License and records that you accepted them. The scripts that download weights or

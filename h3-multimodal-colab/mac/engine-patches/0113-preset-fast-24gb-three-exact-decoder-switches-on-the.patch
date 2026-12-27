@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 113/114] --preset fast-24gb: three exact decoder switches on
- the base Apple M6
+Subject: [PATCH] --preset fast-24gb: three exact decoder switches on the base
+ Apple M6
 
 On a base M6 the preset also passes --video-vae-one-pass-kernels,
 --video-vae-gpu-post and --video-vae-gemm-tile with a tile for each

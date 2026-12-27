@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:45:52 +0800
+Subject: [PATCH] Docs: both presets measured on both chips, and the quality
+ check of clean-24gb
+
+Both presets were timed in turn on the 24 GB M6 and on the 256 GB M5 Ultra with
+the code of 22978e0. The M5 Ultra has its own record, with v0.3.0 and v0.4.0 run
+in turn on the same day. The record of the M6 now holds the comparison with the
+stock four steps, so every value of clean-24gb's cell is filled in.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/data/m5-ultra-clean-preset.json | 120 ++++++++++++++++++++++++++
+ docs/data/m6-clean-preset.json       | 121 ++++++++++++++++++++-------
+ docs/first-video.ja.md               |   7 +-
+ docs/first-video.md                  |   7 +-
+ docs/first-video.zh-CN.md            |   4 +-
+ docs/first-video.zh-TW.md            |   4 +-
+ docs/quality.md                      |   6 +-
+ docs/quality.zh-CN.md                |   4 +-
+ docs/quality.zh-TW.md                |   4 +-
+ docs/troubleshooting.md              |   2 +-
+ docs/troubleshooting.zh-CN.md        |   2 +-
+ docs/troubleshooting.zh-TW.md        |   2 +-
+ tests/test_generate_cli_preset.py    |  16 ++--
+ 13 files changed, 249 insertions(+), 50 deletions(-)
+ create mode 100644 docs/data/m5-ultra-clean-preset.json
+
+diff --git a/docs/data/m5-ultra-clean-preset.json b/docs/data/m5-ultra-clean-preset.json
+new file mode 100644
+index 0000000..bfa953c
+--- /dev/null
++++ b/docs/data/m5-ultra-clean-preset.json
+@@ -0,0 +1,120 @@
++{
++ "schema_version": 1,
++ "date": "2026-12-26",
++ "machine": "Apple M5 Ultra, 256 GB unified memory",
++ "about": "v0.4.0's two presets on the 256 GB M5 Ultra, taken in turn, profiler off.",
++ "workload": {
++  "mode": "t2v",
++  "canvas": "864x480",
++  "frames": 124,
++  "duration_s": 5,
++  "seed": 43,
++  "prompt": "examples/int8-turbo-768x448/prompt.txt"
++ },
++ "timing": "Fresh process per clip, wall clock around scripts/generate.py, model loading through MP4 mux, profiler off. One warm-up per preset, which builds its AdaLN cache; the VAE parameter cache, the same for both, was built in clean-24gb's. Every run of a preset gave the mp4 and WAV listed.",
++ "order": [
++  "warm-up clean-24gb",
++  "warm-up fast-24gb",
++  "clean-24gb",
++  "fast-24gb",
++  "clean-24gb",
++  "fast-24gb",
++  "clean-24gb",
++  "fast-24gb"
++ ],
++ "other_work": "None worth naming: the Mac was reserved, and all other programs together used about 0.2 of its 30 processor cores while each clip ran.",
++ "engine_note": "source_digest is the digest of the code that ran: sha256 over every .py file under scripts/ and minimax_h3_mlx/, sorted by path, each as its path, a NUL byte and its content.",
++ "macos": "27.2.1",
++ "mlx": "0.32.0",
++ "engine": "22978e0f940d96919557cd3876f9e73ce536e919",
++ "source_digest": "a3e9fd912ed62abe0390d57e861222f28e7313d19fe030675e10c8c3d524c294",
++ "arms": {
++  "clean-24gb": {
++   "flags": [
++    "--preset",
++    "clean-24gb"
++   ],
++   "warmup_s": 31.73,
++   "warmup_peak_footprint_bytes": 9418148768,
++   "runs_s": [
++    27.71,
++    27.65,
++    27.74
++   ],
++   "median_s": 27.71,
++   "peak_footprint_bytes": [
++    9329085272,
++    9327676272,
++    9328905072
++   ],
++   "load_average_after": [
++    4.01,
++    3.43,
++    2.9
++   ],
++   "mp4_sha256": "a397e7d9f792e7ff3fcc57a7d974c3d3fe3e4c47e6a8d68eb4b308aaaf84a8b7",
++   "wav_sha256": "d55e9591f2b849b70ac439c3aa7346e55743cfeb0e0e2d32f650bfc883bc09a5"
++  },
++  "fast-24gb": {
++   "flags": [
++    "--preset",
++    "fast-24gb"
++   ],
++   "warmup_s": 20.43,
++   "warmup_peak_footprint_bytes": 9326676752,
++   "runs_s": [
++    19.07,
++    19.1,
++    19.17
++   ],
++   "median_s": 19.1,
++   "peak_footprint_bytes": [
++    9327135624,
++    9318042480,
++    9343634312
++   ],
++   "load_average_after": [
++    4.33,
++    3.64,
++    2.54
++   ],
++   "mp4_sha256": "06bc6393406cc5fb76780321ef571d6de874f29d90638f764819e19916fb582e",
++   "wav_sha256": "046a5eefcde0dfa26861a946fb5a1ac3346d989a5f81f9d121eda8d339340617"
++  }
++ },
++ "v030_in_turn": {
++  "about": "--preset fast-24gb of v0.3.0 and of v0.4.0 on this Mac, a few minutes after the runs above: one warm-up each, then v0.3.0 and v0.4.0 in turn, three times. Wall clock of the whole run, profiler off.",
++  "date": "2026-12-26",
++  "engines": {
++   "v0.3.0": "91fc9dfa06f480983784b933c201e2a90d9c57d0",
++   "v0.4.0": "22978e0f940d96919557cd3876f9e73ce536e919"
++  },
++  "runs_s": {
++   "v0.3.0": [
++    19.07,
++    20.09,
++    18.88
++   ],
++   "v0.4.0": [
++    19.93,
++    19.17,
++    18.84
++   ]
++  },
++  "disk_read_gb": {
++   "v0.3.0": [
++    0.2,
++    40.3,
++    0.1
++   ],
++   "v0.4.0": [
++    10.4,
++    4.9,
++    0.1
++   ]
++  },
++  "disk_note": "Page-ins of the whole Mac while the clip ran, 16 KiB each. In the runs with 4.9 GB and more, weights that had dropped out of memory were read from disk again.",
++  "other_work": "Not measured in these runs.",
++  "note": "v0.3.0 took 18.19 s in its own session (m5-ultra-release.json). This Mac was slower on this day with either version; the cause is not known."
++ }
++}
+diff --git a/docs/data/m6-clean-preset.json b/docs/data/m6-clean-preset.json
+index 199f19e..94dd5b4 100644
+--- a/docs/data/m6-clean-preset.json
++++ b/docs/data/m6-clean-preset.json
+@@ -2,7 +2,7 @@
+  "schema_version": 1,
+  "date": "2026-12-25",
+  "machine": "Apple M6, 24 GB unified memory",
+- "about": "--preset clean-24gb on the 24 GB M6. null is a value still to be filled in: a test fails until none is left.",
++ "about": "v0.4.0's two presets on the 24 GB M6, taken in turn, profiler off.",
+  "workload": {
+   "mode": "t2v",
+   "canvas": "864x480",
+@@ -11,41 +11,104 @@
+   "seed": 43,
+   "prompt": "examples/int8-turbo-768x448/prompt.txt"
+  },
+- "flags": [
+-  "--preset",
+-  "clean-24gb"
++ "timing": "Fresh process per clip, wall clock around scripts/generate.py, model loading through MP4 mux, profiler off. One warm-up per preset, which builds its AdaLN cache; the VAE parameter cache, the same for both, was built in clean-24gb's. Every run of a preset gave the mp4 and WAV listed.",
++ "order": [
++  "warm-up clean-24gb",
++  "warm-up fast-24gb",
++  "clean-24gb",
++  "fast-24gb",
++  "clean-24gb",
++  "fast-24gb",
++  "clean-24gb",
++  "fast-24gb"
+  ],
+- "timing": "Fresh process per clip, wall clock around scripts/generate.py, model loading through MP4 mux, profiler off. One warm-up first, which builds the VAE parameter and AdaLN caches.",
++ "other_work": "None: the Mac was reserved for this session.",
++ "engine_note": "source_digest is the digest of the code that ran: sha256 over every .py file under scripts/ and minimax_h3_mlx/, sorted by path, each as its path, a NUL byte and its content.",
+  "macos": "27.3",
+  "mlx": "0.32.0",
+- "engine": "b5cc3ae896e76eab874c724996a258a35e646f19",
+- "warmup_s": 139.11,
+- "warmup_peak_footprint_bytes": 9521088864,
+- "runs_s": [
+-  133.09,
+-  131.25,
+-  130.73
+- ],
+- "median_s": 131.25,
+- "peak_footprint_bytes": [
+-  9277491888,
+-  9339210200,
+-  9346304448
+- ],
+- "mp4_sha256": "a397e7d9f792e7ff3fcc57a7d974c3d3fe3e4c47e6a8d68eb4b308aaaf84a8b7",
+- "wav_sha256": "d55e9591f2b849b70ac439c3aa7346e55743cfeb0e0e2d32f650bfc883bc09a5",
+- "output": "The warm-up, the three runs and the run in switches_off gave the same mp4 and WAV, byte for byte.",
+- "switches_off": {
+-  "about": "One run with every exact and chip switch off (cli_presets.arm_f_off).",
+-  "run_s": 137.3,
+-  "peak_footprint_bytes": 9280768784
++ "engine": "22978e0f940d96919557cd3876f9e73ce536e919",
++ "source_digest": "a3e9fd912ed62abe0390d57e861222f28e7313d19fe030675e10c8c3d524c294",
++ "arms": {
++  "clean-24gb": {
++   "flags": [
++    "--preset",
++    "clean-24gb"
++   ],
++   "warmup_s": 140.5,
++   "warmup_peak_footprint_bytes": 9641773480,
++   "runs_s": [
++    132.18,
++    130.78,
++    131.83
++   ],
++   "median_s": 131.83,
++   "peak_footprint_bytes": [
++    9320532512,
++    9276476128,
++    9335081432
++   ],
++   "load_average_after": [
++    1.74,
++    1.9,
++    1.64
++   ],
++   "mp4_sha256": "a397e7d9f792e7ff3fcc57a7d974c3d3fe3e4c47e6a8d68eb4b308aaaf84a8b7",
++   "wav_sha256": "d55e9591f2b849b70ac439c3aa7346e55743cfeb0e0e2d32f650bfc883bc09a5"
++  },
++  "fast-24gb": {
++   "flags": [
++    "--preset",
++    "fast-24gb"
++   ],
++   "warmup_s": 88.64,
++   "warmup_peak_footprint_bytes": 9322613040,
++   "runs_s": [
++    84.6,
++    84.34,
++    84.47
++   ],
++   "median_s": 84.47,
++   "peak_footprint_bytes": [
++    9324448168,
++    9325431040,
++    9324185904
++   ],
++   "load_average_after": [
++    1.58,
++    1.08,
++    1.64
++   ],
++   "mp4_sha256": "06bc6393406cc5fb76780321ef571d6de874f29d90638f764819e19916fb582e",
++   "wav_sha256": "046a5eefcde0dfa26861a946fb5a1ac3346d989a5f81f9d121eda8d339340617"
++  }
++ },
++ "earlier_session": {
++  "about": "clean-24gb alone, before the picture options were merged. It gave the same mp4 and WAV as arms.clean-24gb, byte for byte, in the warm-up, the three runs and one run with every exact and chip switch off (cli_presets.arm_f_off).",
++  "engine": "b5cc3ae896e76eab874c724996a258a35e646f19",
++  "source_digest": "172ff0a9819265008cbdcf1b4a4f745ac0fb77b592f775876a96eca85ecb487b",
++  "warmup_s": 139.11,
++  "warmup_peak_footprint_bytes": 9521088864,
++  "runs_s": [
++   133.09,
++   131.25,
++   130.73
++  ],
++  "median_s": 131.25,
++  "peak_footprint_bytes": [
++   9277491888,
++   9339210200,
++   9346304448
++  ],
++  "switches_off": {
++   "run_s": 137.3,
++   "peak_footprint_bytes": 9280768784
++  }
+  },
+- "flags_since": "The preset now also passes --audio-extra-context none, which that engine's did not. Nothing reads it without --audio-extra-steps, so the output is the same.",
+  "gate": {
+   "against": "stock-4step-turbo-v4",
+   "canvas": "864x480",
+   "mode": "t2v",
+-  "how": null,
+-  "verdict": null
++  "how": "Six scenes with people (candle light, cinema, cafe, night train, office, a presenter at a desk), seeds 1 and 2, 864x480, 5 s, text to video, made on the M5 Ultra: twelve clean-24gb clips beside twelve clips of the stock four steps with the same prompts and seeds. Looked at by eye, as sheets of whole frames and as enlarged face crops.",
++  "verdict": "pass"
+  }
+ }
+diff --git a/docs/first-video.ja.md b/docs/first-video.ja.md
+index ef3c2dd..94159d6 100644
+--- a/docs/first-video.ja.md
++++ b/docs/first-video.ja.md
+@@ -101,8 +101,11 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 2 ステップ LoRA の強さを 0.7 にすること、4 ステップ LoRA で先に音を作ることです。ほかは `fast-24gb` と同じです。この 4 ステップ LoRA は
+ 追加のダウンロードで、約 0.8 GB です（[インストール](install.ja.md)）。
+ 
+-24 GB の M6 では 1 本 131 秒です（3 回の中央値。最初の 1 本は、次回以降に使うキャッシュも作るので 139 秒）。メモリ使用量のピークは
+-9.5 GB です。比べた動画と、黒い点の原因：[Quality](quality.md#dots-and-strokes-on-faces)（英語）。
++1 本の時間は 24 GB の M6 で 132 秒、256 GB の M5 Ultra で 27.7 秒です（3 回の中央値。交互に計測した `fast-24gb` は 84.5 秒と 19.1 秒）。
++最初の 1 本は、次回以降に使うキャッシュも作るので 140 秒と 31.7 秒です。メモリ使用量のピークは M6 で 9.6 GB、M5 Ultra で 9.4 GB です。
++この計測の日、M5 Ultra は上の 18.2 秒を計測したときより遅くなっていました。原因はわかっていません。同じ日に同じ Mac で v0.3.0 と v0.4.0 を
++交互に実行すると、時間はほぼ同じでした（18.9〜20.1 秒と 18.8〜19.9 秒）。
++比べた動画と、黒い点の原因：[Quality](quality.md#dots-and-strokes-on-faces)（英語）。
+ 
+ どちらのプリセットも、作るのはテキストからの動画だけです。画像から始める動画には別の設定を使ってください。2 ステップ LoRA では
+ 別人になってしまいます：[Clips that start from a picture](quality.md#clips-that-start-from-a-picture)（英語）。
+diff --git a/docs/first-video.md b/docs/first-video.md
+index bfcd808..c286194 100644
+--- a/docs/first-video.md
++++ b/docs/first-video.md
+@@ -101,8 +101,11 @@ It makes the same size and length (864x480, 5 s, text to video) and takes longer
+ works at 0.7 of its strength, and the 4-step LoRA makes the sound first; everything else is as in `fast-24gb`. It needs that LoRA as
+ one more download, about 0.8 GB ([Install](install.md)).
+ 
+-On the 24 GB M6 a clip takes 131 s (median of three; the first one took 139 s, because it also builds caches that later clips
+-read), and memory use peaks at 9.5 GB. What was compared, and where the dots come from:
++A clip takes 132 s on the 24 GB M6 and 27.7 s on the 256 GB M5 Ultra (medians of three; `fast-24gb`, taken in turn, 84.5 and 19.1 s).
++The first clip took 140 and 31.7 s, because it also builds caches that later clips read. Memory use peaks at 9.6 GB on the M6 and
++9.4 GB on the M5 Ultra. On the day of these runs the M5 Ultra was slower than in the session behind the 18.2 s above; the cause is
++not known. v0.3.0, run in turn with v0.4.0 on it that day, took about the same time: 18.9 to 20.1 s against 18.8 to 19.9 s.
++What was compared, and where the dots come from:
+ [Quality](quality.md#dots-and-strokes-on-faces).
+ 
+ Both presets make clips from text only. A clip that starts from a picture needs other flags, because the 2-step LoRA draws another
+diff --git a/docs/first-video.zh-CN.md b/docs/first-video.zh-CN.md
+index 7e07f48..99694b4 100644
+--- a/docs/first-video.zh-CN.md
++++ b/docs/first-video.zh-CN.md
+@@ -94,7 +94,9 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 做出来的画面尺寸和长度一样（864x480、5 秒、文生视频），花的时间更长。区别是：两步都在全尺寸上算，两步 LoRA 只用 0.7 的强度，
+ 声音先由四步 LoRA 做好；其他都和 `fast-24gb` 相同。这个四步 LoRA 要另外下载，约 0.8 GB（[安装](install.zh-CN.md)）。
+ 
+-在 24 GB M6 上，一段视频花 131 秒（三次的中位数；第一段还要建缓存给之后的视频用，花 139 秒），内存用量的峰值是 9.5 GB。
++一段视频在 24 GB M6 上花 132 秒，在 256 GB M5 Ultra 上花 27.7 秒（三次的中位数；轮流跑的 `fast-24gb` 是 84.5 秒和 19.1 秒）。
++第一段还要建缓存给之后的视频用，花 140 秒和 31.7 秒。内存用量的峰值，M6 是 9.6 GB，M5 Ultra 是 9.4 GB。
++这次量的那天，M5 Ultra 比量出上面 18.2 秒的那一场慢，原因不明。同一天在同一台上轮流跑 v0.3.0 和 v0.4.0，时间差不多：18.9 到 20.1 秒，和 18.8 到 19.9 秒。
+ 比较过哪些视频、黑点从哪里来：[质量](quality.zh-CN.md#脸上的黑点和笔画)。
+ 
+ 两个预设都只做文生视频。从一张图开始的视频要用另一组参数，因为两步 LoRA 会画成另一个人：
+diff --git a/docs/first-video.zh-TW.md b/docs/first-video.zh-TW.md
+index 8e9b261..ce8717e 100644
+--- a/docs/first-video.zh-TW.md
++++ b/docs/first-video.zh-TW.md
+@@ -94,7 +94,9 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 做出來的畫面大小和長度一樣（864x480、5 秒、文字生成影片），花的時間比較久。差別是：兩步都在全尺寸上算，兩步 LoRA 只用 0.7 的強度，
+ 聲音先由四步 LoRA 做好；其他都和 `fast-24gb` 相同。這個四步 LoRA 要另外下載，約 0.8 GB（[安裝](install.zh-TW.md)）。
+ 
+-在 24 GB M6 上，一支片子花 131 秒（三次的中位數；第一支還要建快取給之後的片子用，花 139 秒），記憶體用量的峰值是 9.5 GB。
++一支片子在 24 GB M6 上花 132 秒，在 256 GB M5 Ultra 上花 27.7 秒（三次的中位數；輪流跑的 `fast-24gb` 是 84.5 秒和 19.1 秒）。
++第一支還要建快取給之後的片子用，花 140 秒和 31.7 秒。記憶體用量的峰值，M6 是 9.6 GB，M5 Ultra 是 9.4 GB。
++這次量的那天，M5 Ultra 比量出上面 18.2 秒的那一場慢，原因不明。同一天在同一台上輪流跑 v0.3.0 和 v0.4.0，時間差不多：18.9 到 20.1 秒，和 18.8 到 19.9 秒。
+ 比較過哪些片子、黑點從哪裡來：[品質](quality.zh-TW.md#臉上的黑點和筆畫)。
+ 
+ 兩個預設組合都只從文字生成影片。從一張圖開始的片子要用另一組參數，因為兩步 LoRA 會畫成另一個人：
+diff --git a/docs/quality.md b/docs/quality.md
+index e0f60ea..97ea04a 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -76,8 +76,10 @@ Whole clips, engine time with every load. Both picture steps run on the full can
+ | 1280x704, 10 s | | | | 246 s | |
+ 
+ The M6's 5 s are the first clip after an update: 6 s of it build a cache that later clips read.
+-`--preset clean-24gb` was timed on its own on that Mac: 131 s (median of three) with a memory peak of 9.3 GB, and 139 s and 9.5 GB
+-for the first clip ([data](data/m6-clean-preset.json)).
++`--preset clean-24gb` was timed on its own, medians of three: 132 s on the M6 with a memory peak of 9.3 GB, and 140 s and 9.6 GB for the
++first clip ([data](data/m6-clean-preset.json)); 27.7 s and 9.3 GB on the M5 Ultra, and 31.7 s and 9.4 GB for the first clip
++([data](data/m5-ultra-clean-preset.json)). The preset keeps its 16 GB memory limit there; the recipe in
++the table had 64 GB.
+ 
+ Making the sound first costs about 8 s more than the extra step in a 5 s clip on the M6. Keep the 4-step LoRA for 15 s: in the
+ clip we made with two steps, dark dots and strokes came back on the face and the speech fell apart (character error rate 1.27,
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 41daaa7..f42a882 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -67,8 +67,8 @@ SyncNet 偏移保持在 -1 到 0 帧。
+ | 1280x704，10 秒 | | | | 246 s | |
+ 
+ M6 的 5 秒是更新后的第一段：其中 6 s 在建缓存，之后的视频直接读。
+-`--preset clean-24gb` 在同一台 Mac 上另外测过：131 s（三次的中位数），内存峰值 9.3 GB；第一段 139 s、9.5 GB
+-（[数据](data/m6-clean-preset.json)）。
++`--preset clean-24gb` 另外测过，都是三次的中位数：M6 上 132 s、内存峰值 9.3 GB，第一段 140 s、9.6 GB（[数据](data/m6-clean-preset.json)）；
++M5 Ultra 上 27.7 s、9.3 GB，第一段 31.7 s、9.4 GB（[数据](data/m5-ultra-clean-preset.json)）。在 M5 Ultra 上，预设仍用 16 GB 的内存上限，表里的设置是 64 GB。
+ 
+ 先做声音，在 M6 上 5 秒的视频比多一步的做法多约 8 s。15 秒请用四步 LoRA：我们用两步做的那一段，脸上又出现深色的点和笔画，
+ 说话也散掉了（字错率 1.27，四步 0.18）。
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index cb3fe0b..a8b9c70 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -67,8 +67,8 @@ SyncNet 偏移維持在 -1 到 0 影格。
+ | 1280x704，10 秒 | | | | 246 s | |
+ 
+ M6 的 5 秒是更新後的第一支：其中 6 s 在建快取，之後的片子直接讀。
+-`--preset clean-24gb` 在同一台 Mac 上另外測過：131 s（三次的中位數），記憶體峰值 9.3 GB；第一支 139 s、9.5 GB
+-（[數據](data/m6-clean-preset.json)）。
++`--preset clean-24gb` 另外測過，都是三次的中位數：M6 上 132 s、記憶體峰值 9.3 GB，第一支 140 s、9.6 GB（[數據](data/m6-clean-preset.json)）；
++M5 Ultra 上 27.7 s、9.3 GB，第一支 31.7 s、9.4 GB（[數據](data/m5-ultra-clean-preset.json)）。在 M5 Ultra 上，預設組合仍用 16 GB 的記憶體上限，表裡的設定是 64 GB。
+ 
+ 先做聲音，在 M6 上 5 秒的片子比多一步的做法多約 8 s。15 秒請用四步 LoRA：我們用兩步做的那一支，臉上又出現深色的點和筆畫，
+ 講話也散掉了（字錯率 1.27，四步 0.18）。
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 971a349..8055446 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -56,7 +56,7 @@ change, checks the diff and its claims. Single-run figures, such as the per-swit
+   Run the `convert_int8_w8a8.py` command on [Install](install.md).
+ - **ffmpeg is not found:** install it with `brew install ffmpeg`, or point the engine at one with
+   `--ffmpeg /path/to/ffmpeg` or `MINIMAX_H3_FFMPEG`.
+-- **The first run is slower:** the first run with a preset builds the AdaLN and VAE caches in `cache/`, 4 to 9 s more on
++- **The first run is slower:** the first run with a preset builds the AdaLN and VAE caches in `cache/`, 5 to 9 s more on
+   the 24 GB M6.
+ - **Slower than the times here:** close programs that keep the processor busy. The CPU and the GPU share the chip's power
+   and memory, so a low priority (`nice`) does not help. On the 24 GB M6 a clip from a picture in which somebody speaks
+diff --git a/docs/troubleshooting.zh-CN.md b/docs/troubleshooting.zh-CN.md
+index 7f2299c..3084717 100644
+--- a/docs/troubleshooting.zh-CN.md
++++ b/docs/troubleshooting.zh-CN.md
+@@ -45,7 +45,7 @@ macOS 虚拟机报告的芯片名称可能和宿主机不同，这时也只加
+ - **`w8a8_manifest.json not found; run scripts/convert_int8_w8a8.py first`**：还没构建 W8A8 权重。运行
+   [安装](install.zh-CN.md)里的 `convert_int8_w8a8.py` 那条命令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安装，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+-- **第一次运行比较慢**：用某个预设的第一次运行会在 `cache/` 建立 AdaLN 和 VAE 缓存，在 24GB 的 M6 上多花 4 到 9 秒。
++- **第一次运行比较慢**：用某个预设的第一次运行会在 `cache/` 建立 AdaLN 和 VAE 缓存，在 24GB 的 M6 上多花 5 到 9 秒。
+ - **比这里写的时间慢**：先关掉一直占用处理器的程序。CPU 和 GPU 共用芯片的电力和内存，把那个程序的优先级调低（`nice`）也没用。
+   在 24GB 的 M6 上，同一个从图片开始、有人说话的视频（[三步](quality.zh-CN.md#从一张图开始的视频)、480x864、5 秒），机器空闲时是 168 秒和 179 秒；另一个程序占用十二个核心里的八个时，是 188 秒和 207 秒（各运行两次）。
+ - **内存紧张**：快速路径在 24GB 的 M6 上峰值约 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，约慢 4 秒
+diff --git a/docs/troubleshooting.zh-TW.md b/docs/troubleshooting.zh-TW.md
+index 52ef89d..832a8fa 100644
+--- a/docs/troubleshooting.zh-TW.md
++++ b/docs/troubleshooting.zh-TW.md
+@@ -45,7 +45,7 @@ macOS 虛擬機回報的晶片名稱可能和主機不同，這時也只加共
+ - **`w8a8_manifest.json not found; run scripts/convert_int8_w8a8.py first`**：還沒建構 W8A8 權重檔。執行
+   [安裝](install.zh-TW.md)裡的 `convert_int8_w8a8.py` 那條指令。
+ - **找不到 ffmpeg**：用 `brew install ffmpeg` 安裝，或用 `--ffmpeg /path/to/ffmpeg` 或 `MINIMAX_H3_FFMPEG` 指定。
+-- **第一次執行比較慢**：用某個預設組合的第一次執行會在 `cache/` 建立 AdaLN 與 VAE 快取，在 24GB 的 M6 上多花 4 到 9 秒。
++- **第一次執行比較慢**：用某個預設組合的第一次執行會在 `cache/` 建立 AdaLN 與 VAE 快取，在 24GB 的 M6 上多花 5 到 9 秒。
+ - **比這裡寫的時間慢**：先關掉一直佔用處理器的程式。CPU 和 GPU 共用晶片的電力和記憶體，把那個程式的優先順序調低（`nice`）也沒用。
+   在 24GB 的 M6 上，同一支從圖片開始、有人說話的影片（[三步](quality.zh-TW.md#從一張圖開始的片子)、480x864、5 秒），機器安靜時是 168 秒和 179 秒；另一個程式佔用十二個核心裡的八個時，是 188 秒和 207 秒（各跑兩次）。
+ - **記憶體吃緊**：快速路徑在 24GB 的 M6 上峰值約 10 GB；不加 `--dit-cache-mb 6144` 是 6.1 GB，約慢 4 秒
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 01e62db..6ebacb5 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -646,13 +646,17 @@ def test_the_pages_that_help_you_choose_name_the_clean_preset(page):
+ 
+ 
+ @pytest.mark.parametrize("lang", ["", ".zh-TW", ".zh-CN", ".ja"])
+-def test_the_first_video_pages_give_the_clean_presets_measured_time_and_memory(lang):
+-    record = json.loads((ROOT / CLEAN_480P_5S.evidence[0]).read_text())
+-    assert record["median_s"] == statistics.median(record["runs_s"])
++def test_the_first_video_pages_give_the_presets_measured_times_and_memory(lang):
+     text = (ROOT / "docs" / f"first-video{lang}.md").read_text().split("--preset clean-24gb", 1)[1]
+-    peak = max(record["warmup_peak_footprint_bytes"], *record["peak_footprint_bytes"])
+-    for number in (f"{record['median_s']:.0f}", f"{record['warmup_s']:.0f}", f"{peak / 1e9:.1f} GB"):
+-        assert number in text, number
++    for path in (*CLEAN_480P_5S.evidence, "docs/data/m5-ultra-clean-preset.json"):
++        record = json.loads((ROOT / path).read_text())
++        clean, fast = record["arms"]["clean-24gb"], record["arms"]["fast-24gb"]
++        assert not nulls(record) and all(arm["median_s"] == statistics.median(arm["runs_s"]) for arm in (clean, fast)), path
++        for seconds in (clean["median_s"], clean["warmup_s"], fast["median_s"]):
++            assert (f"{seconds:.0f}" if seconds >= 100 else f"{seconds:.1f}") in text, (path, seconds)
++        assert f"{max(clean['warmup_peak_footprint_bytes'], *clean['peak_footprint_bytes']) / 1e9:.1f} GB" in text, path
++    for runs in record["v030_in_turn"]["runs_s"].values():
++        assert f"{min(runs):.1f}" in text and f"{max(runs):.1f}" in text, runs
+ 
+ 
+ # --- cells: only measured combinations expand ----------------------------------------------------------------------

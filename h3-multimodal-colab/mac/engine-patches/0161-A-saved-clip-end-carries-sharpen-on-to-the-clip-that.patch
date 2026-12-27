@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:07:11 +0800
+Subject: [PATCH] A saved clip end carries --sharpen on to the clip that
+ continues it
+
+Otherwise a sharpened clip and its unsharpened continuation would show a step at the join.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py    |  8 +++++---
+ minimax_h3_mlx/generate_cli.py |  5 ++++-
+ tests/test_clip_tail.py        | 11 ++++++++++-
+ tests/test_sigmas_video.py     | 27 +++++++++++++++++++++------
+ 4 files changed, 40 insertions(+), 11 deletions(-)
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index 483f630..dc6ae5f 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -44,6 +44,7 @@ class ClipTail:
+     cut_seconds: float  # from the start of ``audio`` to the end of the earlier clip
+     gain: float = 1.0  # the gain at the end of the earlier clip's sound; the next clip starts with it
+     tone: np.ndarray | None = None  # (3, 4), the change of colour the earlier clip's frames got (picture_tone)
++    sharpen: float = 0.0  # --sharpen of the earlier clip; the next one gets the same, so that the join does not show
+ 
+     @property
+     def frames(self) -> int:
+@@ -80,7 +81,7 @@ def save_tail(path: str | Path, tail: ClipTail) -> None:
+         {"video": mx.array(tail.video), "audio": mx.array(tail.audio),
+          **({} if tail.tone is None else {"tone": mx.array(tail.tone)})},
+         {"format": FORMAT, "frames": str(TAIL_FRAMES), "cut_seconds": repr(float(tail.cut_seconds)),
+-         "gain": repr(float(tail.gain))},
++         "gain": repr(float(tail.gain)), "sharpen": repr(float(tail.sharpen))},
+     )
+ 
+ 
+@@ -90,7 +91,8 @@ def load_tail(path: str | Path) -> ClipTail:
+         raise ValueError(f"{path} is not a clip tail of this engine")
+     tail = ClipTail(np.array(arrays["video"], dtype=np.float32), np.array(arrays["audio"], dtype=np.float32),
+                     float(meta["cut_seconds"]), float(meta["gain"]),
+-                    np.array(arrays["tone"], dtype=np.float32) if "tone" in arrays else None)
++                    np.array(arrays["tone"], dtype=np.float32) if "tone" in arrays else None,
++                    float(meta.get("sharpen", 0.0)))  # files written before it was there: none
+     if tail.video.ndim != 5 or tail.video.shape[:1] + tail.video.shape[2:3] != (1, video_latent_num_frames(TAIL_FRAMES)):
+         raise ValueError(f"{path}: unexpected picture shape {tail.video.shape}")
+     if tail.audio.ndim != 3 or tail.audio.shape[0] != AUDIO_CHANNELS or not tail.audio.shape[2]:
+@@ -98,7 +100,7 @@ def load_tail(path: str | Path) -> ClipTail:
+     if tail.tone is not None and (tail.tone.shape != (3, 4) or not np.abs(tail.tone).max() < 1):
+         raise ValueError(f"{path}: damaged values")
+     if not (np.isfinite(tail.video).all() and np.isfinite(tail.audio).all() and 0 < tail.gain < 1e4
+-            and abs(tail.sound_shift) < 1 / AUDIO_LATENTS_PER_SECOND):
++            and 0 <= tail.sharpen <= 1 and abs(tail.sound_shift) < 1 / AUDIO_LATENTS_PER_SECOND):
+         raise ValueError(f"{path}: damaged values")
+     return tail
+ 
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index 0a4b9d3..c5259eb 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -330,7 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
+         default=0.0,
+         metavar="SHARE",
+         help="add this share of the picture's finest detail once more while the mp4 is written, brightness only (default 0: off). "
+-             "0.1 to 0.15 makes up for one forward less; the frames themselves are not changed",
++             "0.1 to 0.15 makes up for one forward less, 0.3 for what a continued clip (--context-video) loses against the clip before; "
++             "the frames themselves are not changed. With --hold-tail the default is what the earlier clip was given",
+     )
+     parser.add_argument(
+         "--ref-image",
+@@ -1689,6 +1690,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             from minimax_h3_mlx.clip_tail import load_tail
+ 
+             drive_kwargs["hold_tail"] = load_tail(args.hold_tail)
++            args.sharpen = args.sharpen or drive_kwargs["hold_tail"].sharpen
+         if args.save_tail:
+             drive_kwargs["save_tail"] = True
+         if args.audio_only:
+@@ -1809,6 +1811,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+         if getattr(result, "tail", None) is not None:  # last: the clip is on disk whatever happens here
+             from minimax_h3_mlx.clip_tail import save_tail
+ 
++            result.tail.sharpen = args.sharpen
+             try:
+                 save_tail(args.save_tail, result.tail)
+             except (OSError, RuntimeError, ValueError) as exc:
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index ddb6d52..3f182bd 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -261,7 +261,16 @@ def test_the_file_and_what_cannot_be_combined():
+         save_tail(path, tail)
+         again = load_tail(path)
+         assert np.array_equal(again.video, tail.video) and np.array_equal(again.audio, tail.audio)
+-        assert (again.cut_seconds, again.gain) == (tail.cut_seconds, tail.gain)
++        assert (again.cut_seconds, again.gain, again.sharpen) == (tail.cut_seconds, tail.gain, 0)
++        tail.sharpen = 0.15
++        save_tail(path, tail)
++        assert load_tail(path).sharpen == 0.15
++        arrays, meta = mx.load(str(path), format="safetensors", return_metadata=True)
++        mx.save_safetensors(str(path), dict(arrays), {k: v for k, v in meta.items() if k != "sharpen"})
++        assert load_tail(path).sharpen == 0  # a file from before the option
++        for value in ("1.5", "nan"):
++            mx.save_safetensors(str(path), dict(arrays), {**meta, "sharpen": value})
++            raises("damaged", load_tail, path)
+         tail.audio[0, 0, 0] = np.nan
+         save_tail(path, tail)
+         raises("damaged", load_tail, path)
+diff --git a/tests/test_sigmas_video.py b/tests/test_sigmas_video.py
+index c4d88ee..8c57bed 100644
+--- a/tests/test_sigmas_video.py
++++ b/tests/test_sigmas_video.py
+@@ -99,7 +99,7 @@ _MAIN = """
+ import json, sys
+ from types import SimpleNamespace
+ import numpy as np
+-from minimax_h3_mlx import generate_cli, media, media_input, pipeline, stream_mux
++from minimax_h3_mlx import clip_tail, generate_cli, media, media_input, pipeline, stream_mux
+ 
+ way, given = sys.argv[1], {}
+ 
+@@ -107,8 +107,9 @@ class Pipe:
+     _audio_config = SimpleNamespace(sampling_rate=32000)
+     def __call__(self, prompt, video_sink=None, **kwargs):
+         given["sigmas_video"], given["steps"] = kwargs.get("sigmas_video"), kwargs["num_inference_steps"]
++        tail = clip_tail.ClipTail(np.zeros((1, 4, 7, 2, 2), np.float32), np.zeros((2, 4, 37), np.float32), 22 / 24)
+         return SimpleNamespace(video=np.zeros((5, 8, 8, 3), np.uint8), audio=np.zeros((2, 6667), np.float32), fps=24,
+-                               sample_rate=32000, seconds_per_step=0.0, total_seconds=0.0, block_cache_stats=None)
++                               tail=tail if kwargs.get("save_tail") else None, sample_rate=32000, seconds_per_step=0.0, total_seconds=0.0, block_cache_stats=None)
+ 
+ class Sink:
+     started = True
+@@ -138,8 +139,22 @@ raise SystemExit(code)
+ ])
+ def test_main_hands_both_options_over(tmp_path, way, flags, written):
+     (tmp_path / "voice.wav").touch()
+-    done = subprocess.run([sys.executable, "-c", _MAIN, way, "--sigmas-video", "1,0.973,0.75", "--sharpen", "0.15", *flags],
+-                          cwd=tmp_path, capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)})
+-    assert done.returncode == 0, done.stderr
+-    given = json.loads(next(line for line in done.stdout.splitlines() if line.startswith("GIVEN "))[6:])
++    given = given_by_main(tmp_path, way, "--sigmas-video", "1,0.973,0.75", "--sharpen", "0.15", *flags)
+     assert given == {"sigmas_video": LEVELS, "steps": 4, **written}
++
++
++def given_by_main(folder, way, *flags):
++    done = subprocess.run([sys.executable, "-c", _MAIN, way, *flags], cwd=folder, capture_output=True, text=True, timeout=120,
++                          env={**os.environ, "PYTHONPATH": str(ROOT)})
++    assert done.returncode == 0, done.stderr
++    return json.loads(next(line for line in done.stdout.splitlines() if line.startswith("GIVEN "))[6:])
++
++
++def test_a_clip_that_goes_on_from_a_saved_end_is_sharpened_like_the_clip_before(tmp_path):
++    first, second = ["--save-tail", "a.safetensors"], ["--hold-tail", "a.safetensors", "--save-tail", "b.safetensors"]
++    assert given_by_main(tmp_path, "whole", "--sharpen", "0.15", *first)["whole"] == 0.15
++    assert given_by_main(tmp_path, "whole", *second)["whole"] == 0.15
++    assert given_by_main(tmp_path, "whole", "--hold-tail", "b.safetensors")["whole"] == 0.15  # and the one after it
++    assert given_by_main(tmp_path, "whole", *second, "--sharpen", "0.3")["whole"] == 0.3
++    assert given_by_main(tmp_path, "whole", *first)["whole"] == 0
++    assert given_by_main(tmp_path, "whole", *second)["whole"] == 0

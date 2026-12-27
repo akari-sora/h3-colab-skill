@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:00 +0800
-Subject: [PATCH 110/114] Add --audio-loudness-max-gain-db: a limit on how far
- a quiet clip is raised
+Subject: [PATCH] Add --audio-loudness-max-gain-db: a limit on how far a quiet
+ clip is raised
 
 --audio-loudness-lufs raises a quiet track as far as the true-peak ceiling
 allows, and its noise floor rises by the same gain. The new flag limits that

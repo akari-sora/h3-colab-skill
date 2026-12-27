@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:11:21 +0800
+Subject: [PATCH] Clip tail: one small loud sample at the join no longer turns
+ the room down at once
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ minimax_h3_mlx/clip_tail.py | 11 ++++++-----
+ tests/test_clip_tail.py     |  5 +++++
+ 2 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/minimax_h3_mlx/clip_tail.py b/minimax_h3_mlx/clip_tail.py
+index 594006d..d4e66ce 100644
+--- a/minimax_h3_mlx/clip_tail.py
++++ b/minimax_h3_mlx/clip_tail.py
+@@ -137,16 +137,17 @@ def carry_gain(raw: np.ndarray, gain: float, cut_seconds: float, sample_rate: in
+     """The decoder's sound ``(2, samples)`` at the gain of the earlier clip, and the gain at its end.
+ 
+     That gain was measured on the earlier clip: a quiet one gets a large one, and louder sound after it would clip. The
+-    level is kept up to the join and then goes down to what the new sound can take: over half a second, or by the time the
+-    first loud sound comes (no faster than in GAIN_RAMP_MIN_SECONDS, which would click).
++    level is kept up to the join and then goes down to what the new sound can take: over half a second, or as slowly as
++    the loud sounds on the way allow (no faster than in GAIN_RAMP_MIN_SECONDS, which would click).
+     """
+-    level = np.abs(raw[:, int(round(cut_seconds * sample_rate)):]).max(axis=0, initial=0.0)
++    level = np.abs(raw[:, int(round(cut_seconds * sample_rate)):]).max(axis=0, initial=0.0).astype(np.float64)
+     peak = float(level.max(initial=0.0))
+     end = min(gain, PEAK_LIMIT / peak) if peak > 0 else gain
+     if end < gain:
+         seconds = np.arange(raw.shape[1]) / sample_rate
+-        loud = float(np.argmax(level * gain > PEAK_LIMIT)) / sample_rate
+-        ramp = min(GAIN_RAMP_SECONDS, max(GAIN_RAMP_MIN_SECONDS, loud))
++        over = np.flatnonzero(level * gain > PEAK_LIMIT)  # each of them must have come down enough at its own time
++        fits = np.min(over / sample_rate * np.log(gain / end) / np.log(level[over] * gain / PEAK_LIMIT))
++        ramp = min(GAIN_RAMP_SECONDS, max(GAIN_RAMP_MIN_SECONDS, float(fits)))
+         gains = np.exp(np.interp(seconds, [cut_seconds, cut_seconds + ramp], np.log([gain, end])))
+     else:
+         gains = gain
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index cdc5d36..1e07eff 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -190,6 +190,11 @@ def test_loud_sound_after_a_quiet_clip_does_not_clip():
+         raw = np.where(t < loud_from, 0.002, 0.2) * np.sin(2 * np.pi * 200 * t)
+         out, _ = carry_gain(np.stack([raw, raw]).astype(np.float32), 90.0, 1.0, RATE)
+         assert (np.abs(out) >= 1.0).sum() / RATE < 0.03, loud_from
++    raw = np.where(t < 3.0, 0.002, 0.2) * np.sin(2 * np.pi * 200 * t)
++    raw[int(1.01 * RATE)] = 0.0105  # one crackle a little over the limit: the room does not drop because of it
++    out, _ = carry_gain(np.stack([raw, raw]).astype(np.float32), 90.0, 1.0, RATE)
++    assert np.abs(out[:, int(1.045 * RATE):int(1.055 * RATE)]).max() > 0.002 * 90 / 2
++    assert (np.abs(out) >= 1.0).sum() == 0
+ 
+ 
+ def test_sound_that_ends_early_is_mirrored_not_silent():

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 12:26:43 +0800
-Subject: [PATCH 038/114] docs: MODIFICATIONS.md generator; NOTICE and READMEs
- point to it
+Subject: [PATCH] docs: MODIFICATIONS.md generator; NOTICE and READMEs point to
+ it
 
 scripts/make_modifications.py lists every file changed relative to the
 upstream merge-base (git diff --name-status -M), as the Apache-2.0 4(b)

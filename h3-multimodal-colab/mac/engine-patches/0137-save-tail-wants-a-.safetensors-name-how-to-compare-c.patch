@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:32:16 +0800
+Subject: [PATCH] --save-tail wants a .safetensors name; how to compare clips
+ across the change of the sound's length
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/fox-benchmark.md          |  9 ++++++++-
+ minimax_h3_mlx/generate_cli.py |  2 ++
+ tests/test_clip_tail.py        | 17 +++++++++++++++++
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/docs/fox-benchmark.md b/docs/fox-benchmark.md
+index 6389d17..30c6373 100644
+--- a/docs/fox-benchmark.md
++++ b/docs/fox-benchmark.md
+@@ -134,6 +134,13 @@ for tag in ['warmF', 'warmS', *bench['order']]:
+ PYTHON
+ ```
+ 
+-Compare each timed MP4 with the matching checksum above using `shasum -a 256`. Results on other devices
++The checksums above belong to engines up to v0.3.0. Later engines end the sound exactly with the picture, so the MP4 and
++the WAV are other files while the picture is the same. The picture alone compares across versions:
++
++```bash
++ffmpeg -v error -i clip.mp4 -map 0:v -c copy -f md5 -   # presets b1c8f12c88fe3f97a5d6cf7654df2b99, stock 7a8ba29dbccf3a7fc7d62929ab4ac89d
++```
++
++With an engine up to v0.3.0, compare each timed MP4 with the matching checksum above using `shasum -a 256`. Results on other devices
+ and software versions may differ. [Report a run](https://github.com/akari-sora/minimax-h3-mac/issues/new?template=timing-report.yml)
+ with your hardware, flags, cache state and all individual times.
+diff --git a/minimax_h3_mlx/generate_cli.py b/minimax_h3_mlx/generate_cli.py
+index db50dfb..a52c765 100644
+--- a/minimax_h3_mlx/generate_cli.py
++++ b/minimax_h3_mlx/generate_cli.py
+@@ -1194,6 +1194,8 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace, env: Ma
+             parser.error("--hold-tail keeps the gain of the clip it continues: no --audio-loudness-lufs")
+     if args.save_tail and args.audio_only:
+         parser.error("--save-tail needs a picture: not with --audio-only")
++    if args.save_tail and Path(args.save_tail).suffix != ".safetensors":  # mlx would add it to any other name
++        parser.error("--save-tail writes a safetensors file: the name must end in .safetensors")
+     if args.context_audio_frames < 0:
+         parser.error("--context-audio-frames must be non-negative")
+     if args.audio_extra_steps < 0:
+diff --git a/tests/test_clip_tail.py b/tests/test_clip_tail.py
+index 733cda7..ddb6d52 100644
+--- a/tests/test_clip_tail.py
++++ b/tests/test_clip_tail.py
+@@ -275,6 +275,23 @@ def test_the_file_and_what_cannot_be_combined():
+     raises("gain", pipe, "p", duration_seconds=2, seed=3, hold_tail=again, **CLIP)
+ 
+ 
++def test_the_command_line_wants_a_name_the_next_clip_can_open():
++    import contextlib
++    import io
++
++    from minimax_h3_mlx.generate_cli import parse_args
++
++    base = ["prompt", "--checkpoint", "unused", "--save-tail"]
++    assert parse_args(base + ["a/clip.safetensors"], env={}).save_tail == "a/clip.safetensors"
++    err = io.StringIO()
++    with contextlib.redirect_stderr(err):
++        try:
++            parse_args(base + ["clip.tail"], env={})
++        except SystemExit:
++            pass
++    assert "must end in .safetensors" in err.getvalue()
++
++
+ if __name__ == "__main__":
+     mx.set_default_device(mx.cpu)
+     for name, test in list(globals().items()):
