@@ -70,7 +70,7 @@
 | `seconds` | video、tts | 2–15。**TTS 建議不填**：程式依台詞字數自動算（4.6 字／秒＋開頭祭品的時間），多給的秒數會變成開頭的含糊音 |
 | `resolution` | video | `480P`、`720P`、`1080P` |
 | `intensity` | video | `off`（預設）、`low`、`mid`、`high`，判準見 SKILL.md |
-| `fast` | video | `true`（預設，8 步）／`false`（12 步）。Mac 版：`false`＝用 quality 的 8 次 DiT；不寫就由片段自己選做法。社群模型組（`v3`）的純文字 preview 預設四步，寫 `true` 才走兩步的快速路徑 |
+| `fast` | video | `true`（預設，8 步）／`false`（12 步） |
 | `quick` | video(text，只有 Mac 版) | `true`＝比較快的試拍，時間約少三分之一。臉上可能有小黑點或深色筆畫，聲音底下有低沉的轟聲，台詞可能燒成字幕。只用在 480P 的 16:9 或 9:16、5 秒的 `preview`，其他片段照平常的做法並註明。不寫＝`false` |
 | `model_set` | video（也可寫在 manifest 頂層，當整批預設） | `default`（預設：社群客製化組）／`official`（Comfy-Org 官方權重；參考與純文字用 Ref2VA 組、頭尾格用 FL2VA 組，MysticXXX 移除）。換了什麼、下載多少、畫質差異見 `official.md`。整批都是 `official` 時不下載社群主模型 |
 | `model` | 全部（也可寫在 manifest 頂層，當整批預設；只有 Mac 版） | 這一段用哪一組模型：`official`（預設，官方模型），或這台用 `setup --model` 做好的社群模型組，例如 `v3`。一組可以換影片模型、文字編碼器和生圖的文字編碼器，沒有的部分用官方的。工作裡寫的優先，再來是頂層，再來是環境變數 `H3MAC_MODEL`（整個安裝的預設）。那一組不齊時這一段會跳過並寫明少什麼，不會偷偷換成官方模型。有哪些、齊不齊看 `h3mac.sh caps` 的 `models`；做法見 localguide.md 的「社群模型組」。和 `model_set` 無關：那是 Colab／ComfyUI 的欄位 |
