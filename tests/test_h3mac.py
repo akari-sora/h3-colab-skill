@@ -1988,7 +1988,7 @@ class FastPath(unittest.TestCase):
             shutil.rmtree(home, ignore_errors=True)
 
     def test_a_long_720p_clip_warns_on_a_small_mac_only(self):
-        """720P above 5 s on the fast path: looked at, but never run on a 24 GB Mac."""
+        """720P above 5 s on the fast path: 10 s takes 18.9 of a small Mac's 24 GB."""
         orig, engine, home, memory = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-long-")), h3mac.total_memory_gb
         try:
             h3mac.fast_path_ready = lambda: True
@@ -1999,7 +1999,7 @@ class FastPath(unittest.TestCase):
                     h3mac.total_memory_gb = lambda: total
                     plan = h3mac.plan_job(text_job(**kw), "preview", rng=random.Random(1), base=home)
                     self.assertTrue(plan["fast_path"])
-                    self.assertEqual(any("記憶體沒有量過" in w for w in plan["warnings"]), warned)
+                    self.assertEqual(any("記憶體峰值 18.9 GB" in w for w in plan["warnings"]), warned)
         finally:
             h3mac.fast_path_ready, h3mac.ENGINE, h3mac.total_memory_gb = orig, engine, memory
             shutil.rmtree(home, ignore_errors=True)

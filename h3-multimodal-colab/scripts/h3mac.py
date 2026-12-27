@@ -176,10 +176,11 @@ FAST_MAX_PIXELS = 1280 * 704
 # Seconds of a job on the fast path (fast_estimate_s), M6 24 GB, fitted to the 24 forwards of four clips on 2026-12-24: a forward
 # of N rows takes 1.88 + 9.456e-4 N + 1.3032e-7 N^2 (1,032 rows 2.7-4.1, 7,137 17.2, 15,462 48.7, 30,037 141.5, 33,037 168.3).
 # The rest grows with the pixels, from 24.5 at MEASURED["pixel_frames"]; above the 480P area (True: up to it) the decode has the
-# exact decode's tiles. 720P, 5 s: 427.0 and 439.5 s measured, 449 from here. 720P, 10 s has 64,237 rows, more than were ever timed there.
+# exact decode's tiles. 720P, 5 s: 427.0 and 439.5 s measured, 449 from here. 720P, 10 s has 64,237 rows:
+# 1,475 s against 1,380 from here, once, at low priority beside another job (2026-12-27, peak 18.9 GB), so the fit stays as it is.
 FAST_FORWARD_S = (1.88, 9.456e-4, 1.3032e-7)
 FAST_REST_S = {True: 24.5, False: 36.4}
-FAST_TIMED_ROWS = 32560  # 720P, 5 s: the largest picture timed on a 24 GB Mac (tokens_for); a longer clip there comes with a warning
+FAST_TIMED_ROWS = 32560  # 720P, 5 s: the largest picture in the fit (tokens_for); a longer clip on a small Mac comes with a warning
 # one int8 GEMM tile for the fast path's W8A8 projections (engine --w8a8-tile, same output bits): M6, fox fast path,
 # interleaved: 95.8 s median -> 92.6 s, mp4 259629a7 / wav 4255ecff unchanged. Not for pictures: a 2K picture
 # was slower with it (8.84 -> 9.6 s per forward).
@@ -1925,8 +1926,8 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
         warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：" + (f"這台 Mac 只量過這種大小的時間與記憶體（{peak}）" if peak else
                         "這麼大的片段沒有在這種 Mac 上量過，時間是推算的，記憶體不知道夠不夠") + "，成品畫質只在 480P／5 秒驗證過，做好先看一下")
     if fast and tokens_for(width, height, seconds) > FAST_TIMED_ROWS and not A.big_mac(sys.modules[__name__]):
-        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：成品看過，但 24 GB 的 Mac 只量到 720P／5 秒（峰值 11.7 GB）；"
-                        "這一段的時間是推算的，記憶體沒有量過")
+        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：720P 10 秒在 24 GB 的 M6 上記憶體峰值 18.9 GB（5 秒 11.7 GB），先關掉其他吃記憶體的程式；"
+                        "時間是推算的，10 秒的只量過一次，約 25 分鐘，當時還有別的工作在跑")
     if job.get("intensity", "off") != "off":
         warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
                         "這一段照 off 生成")
@@ -2437,7 +2438,7 @@ def check(args=None, quiet=False):
         out.append(f"❌ {mem_line}：至少要 24 GB 統一記憶體")
         ok = False
     elif free is not None and free < 12:
-        out.append(f"⚠️ {mem_line}：生成時記憶體峰值 480P 約 10 GB、720P 約 12 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
+        out.append(f"⚠️ {mem_line}：生成時記憶體峰值 480P 約 10 GB、720P 5 秒約 12 GB、10 秒約 19 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
     else:
         out.append(f"✅ {mem_line}")
     out.append(("✅" if disk > 5 else "⚠️") + f" 硬碟剩 {disk:.0f} GB" + ("" if disk > 5 else "（成品要空間）"))
