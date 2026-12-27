@@ -135,6 +135,7 @@ Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所�
 sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh <skill>/scripts/h3mac.sh caps                   # 這台會做哪些類型（JSON，給代理或前面的服務看）
 sh <skill>/scripts/h3mac.sh setup                  # 第一次：同意模型授權，裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
+sh <skill>/scripts/h3mac.sh setup --model v3       # 選用：再做好一組社群模型（見「社群模型組」）
 sh <skill>/scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 sh <skill>/scripts/h3mac.sh ui [--lan] [--open]    # 瀏覽器介面：http://127.0.0.1:7865/（--lan：自己的手機掃 QR code）
@@ -446,6 +447,43 @@ H="${H3MAC_HOME:-$HOME/h3}"
 | FL2V Turbo v1.3 768p（lightx2v） | 只有首格、5.5 秒以內的 preview | Turbo v4 走四步，慢約三成 | `H3MAC_PICTURE_TURBO=0` |
 
 跑 `setup` 前設好最後一欄的變數，它就不下載那一份，並說明略過了什麼。以前裝過的人再跑一次 `setup`，只會補上缺的。
+
+<a id="model-sets"></a>
+
+#### 社群模型組（選用，例如 Singularity V3）
+
+不裝也能用全部功能。想用別人調整過、公開發布的 H3 影片模型或文字編碼器時：
+
+```sh
+sh <skill>/scripts/h3mac.sh setup --model v3
+```
+
+`setup` 做完平常的步驟後，用引擎的 `scripts/convert_community_model.py` 直接從作者的頁面下載、核對 sha256，並在這台轉成引擎讀的格式。
+我們不提供權重。`v3` 這一組下載約 136 GB（不保留），做好約 64 GB，放在 `models/community/v3/`，官方模型不動。中斷了再跑一次，會接著做還沒有的部分。
+
+| `v3` 的部分 | 來源 | 換掉的是 |
+|---|---|---|
+| 影片模型 | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | 影片和配音的 DiT |
+| 文字編碼器 | [Qwen3-VL-32B Ultra Heretic for H3](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) | 影片和配音的文字編碼器 |
+| 生圖的文字編碼器 | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | P-Image-OSS 的文字編碼器；圖片模型本身不變 |
+
+Singularity V3 衍生自 MiniMax-H3，和官方模型一樣適用 MiniMax H3 Community License 與它的可接受使用政策；兩個文字編碼器是 Apache-2.0。
+換其中幾部分、或轉換別的檔案，見引擎的 `docs/community-models.zh-TW.md`。那支腳本做出來的每一組，這裡都可以用它的名稱來選。
+
+選哪一組，由近到遠看三個地方：工作裡的 `"model": "v3"`、manifest 最外層的 `"model"`、環境變數 `H3MAC_MODEL=v3`（整個安裝的預設，介面和 MCP 也看）。都沒有就是官方模型。
+裝了不只一組時，介面的表單會多一個「模型」選單。`check` 和 `caps` 列出每一組齊不齊，`results.json` 的 `model` 和 `weights` 寫明這一段實際用了什麼。
+那一組不齊時，工作會跳過並寫明少什麼，不會改用官方模型。
+
+影片模型換掉之後，和官方模型不同的地方：
+- 這種模型的四個大投影只存在它的 W8A8 區塊裡，所以 `H3MAC_FAST_PATH=0`、`H3MAC_REF_W8A8=0` 都不會關掉區塊。
+- 128 GB 以上的 Mac：純文字和首尾格的四步、八步（第一步不用小畫布的），DiT 也留在記憶體（和參考生成相同）。
+- 128 GB 以下的 Mac：配音用這個模型的 W8A8 區塊，保留 8 GB 在記憶體，不用官方模型的 4-bit 版。
+
+步數和 LoRA 與官方模型相同；LoRA 都是用官方模型訓練的，時間估計也是官方模型的數字。只有首格、5.5 秒以內的 preview 同樣走三步，有尾格的或更長的走四步，`H3MAC_PICTURE_TURBO=0` 都走四步。
+少了三步的 LoRA 時改走四步，`check`、`plan` 的 `warnings` 和 `results.json` 的 `warning` 都會說。V3 上三步和四步比過四對（M5 Ultra 256 GB，864×480 和 480×864、5 秒，兩張照片各兩個種子，各跑一次）：
+人臉和照片的相似度（SFace 餘弦，整段平均）三步 .556 .555 .720 .767，四步 .538 .556 .699 .736；清楚程度 −2% 到 +15%（三步照常加銳化）；36–41 秒對 43–44 秒。
+
+**還沒測**：V3 的畫面是否比官方模型好；V3 在 24 GB Mac 上的時間和記憶體；V3 搭配純文字兩步的快速路徑。M5 Ultra 256 GB 上，V3 的純文字 480×864、5 秒、八步跑過一次，每步 22.8 秒。
 
 ### 有人說話的片子：聲音照整段提示詞，畫面不看台詞（2026-12-25）
 

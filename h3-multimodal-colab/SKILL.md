@@ -99,6 +99,9 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   Claude Code：`claude mcp add --transport stdio --scope user h3mac -- sh <skill 完整路徑>/scripts/h3mac.sh mcp`；
   Codex：`codex mcp add h3mac -- sh <skill 完整路徑>/scripts/h3mac.sh mcp`（`tool_timeout_sec` 設 120 以上）。
   `run` 的 `accept_license`、`voice_consent`、`confirmed` 只在使用者看過、同意後才帶 true。說明在 repo 的 `docs/mcp.md`。
+- **換社群模型**（使用者指名 Singularity V3 或別的 H3 社群模型時才做，平常用官方模型）：`sh scripts/h3mac.sh setup --model v3` 會從作者的頁面下載約 136 GB、在這台轉好約 64 GB，
+  先告訴使用者這兩個數字。做好後在 manifest 最外層或工作裡寫 `"model": "v3"`；裝了哪些、齊不齊看 `caps` 的 `models`。那一組不齊時工作會 skipped，不會改用官方模型。
+  和 `model_set` 不同（那是 Colab／ComfyUI 的欄位）。和官方模型差在哪、什麼還沒測過：localguide.md 的「社群模型組」。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
 - 480P、5 秒一段 2–8 分鐘；`quality`、720P、10 秒以上、有參考影片的更久（`run` 會先印估計，長的超過 40 分鐘），比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
   ```

@@ -112,6 +112,22 @@ https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
     HF tag: apache-2.0
     licence files: none
 
+Optional community models: downloaded from their authors' pages and converted on the user's Mac, only when the user
+runs "setup --model v3" (tags read on 2026-12-27).
+
+https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3
+    used for: MiniMax-H3 Singularity V3 (Mac: clips and voice lines), revision 6a071b1c
+    HF tag: none
+    licence files: LICENSE (MiniMax text), NOTICE
+https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot
+    used for: Qwen3-VL-32B Ultra Heretic for H3 (Mac: the text encoder of clips and voice lines), revision e8967f6a
+    HF tag: apache-2.0; base model llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic
+    licence files: none
+https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic
+    used for: Qwen3-VL-4B Heretic (Mac: the text encoder of P-Image-OSS), revision d8af0c92
+    HF tag: apache-2.0; base model Qwen/Qwen3-VL-4B-Instruct
+    licence files: none
+
 P-Image-OSS's text encoder is also based on Qwen3-VL-4B by the Qwen team, whose parts are under the Apache
 License 2.0 (see the NOTICE, LICENSE and LICENSE-APACHE files in the PrunaAI repositories).
 
