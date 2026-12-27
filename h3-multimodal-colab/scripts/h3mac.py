@@ -1967,7 +1967,7 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
         elif A.big_mac(sys.modules[__name__]) and fast_parts_on():
             top = tokens_for(width, height, seconds) <= tokens_for(1280, 704, 10)
             peak = ("720P 10 秒峰值約 30 GB" if top else "") if large else "720P 5 秒或 480P 10 秒峰值約 18 GB"
-            if refs is None and set_dir("transformer"):   # its blocks can stay loaded (engine_cmd): 28.7 GB for 480P 5 s, no larger one timed
+            if refs is None and not images and set_dir("transformer"):   # its blocks stay loaded (engine_cmd): 28.7 GB for 480P 5 s, no larger one timed
                 peak = ""
         else:
             peak = "" if large else "720P 5 秒或 480P 10 秒峰值約 11 GB"

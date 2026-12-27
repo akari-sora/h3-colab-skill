@@ -221,7 +221,10 @@ class Sets(stock.StockArgv):
                             self.assertLess(four[1]["estimate_s"], eight[1]["estimate_s"])
                     self.assertEqual(made(steps=8, profile="quality", **model), made(profile="quality", **model))
                     self.assertEqual(made(steps=4, seconds=15, **model), made(seconds=15, **model))   # what such a clip takes anyway
-                    self.assertEqual(any("18 GB" in w for w in made(steps=4, seconds=10, **model)[2]), mac[1] >= 128 and not model)   # a set's blocks stay
+                    for kw, blocks_stay in (({"steps": 4}, True), ({"mode": "frames", "first": "a.png"}, False)):     # the official model's peak is not a set's
+                        cmd, _, warned = made(seconds=10, **kw, **model)
+                        self.assertEqual("--dit-resident-gb" in cmd, bool(model) and blocks_stay and mac[1] >= 128)
+                        self.assertEqual(any("18 GB" in w for w in warned), mac[1] >= 128 and "--dit-resident-gb" not in cmd)
                     self.assertEqual(made(steps=2, quick=True, **model), made(quick=True, **model))
                     self.assertEqual(made(steps=2, fast=True, **model), made(**model))
                     self.assertEqual(made(steps=4, fast=True, **model), made(steps=4, **model))       # true: only not the 8 steps
