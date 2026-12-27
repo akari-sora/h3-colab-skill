@@ -136,7 +136,8 @@ CHIP_TIMES = {"Apple M6": (0.0, 1.0), "Apple M5 Ultra": (4.0, 0.178)}
 # M6 24 GB 480P 5 s 136 (222 by MEASURED_FASTER), 10 s 346 (644), 720P 5 s 427 (1002, without the W8A8 store); M5 Ultra 480P
 # 5 s 30 (45), 10 s 70 (115), 720P 5 s 85 (143). Anything else (pictures, references, longer clips) keeps the 4-NFE preview.
 # Not for a first picture: the two-step LoRA draws its own, longer and harder face instead of the picture's. Likeness to the
-# picture (cosine of face vectors, mean over the clip), four steps against two: 0.68 / 0.59, 0.66 / 0.54, 10 s 0.55 / 0.45.
+# picture (cosine of face vectors, mean over the clip) with Singularity V3, same seeds, four steps against two at 0.7: 5 s
+# 0.66 / 0.54, 10 s 0.55 / 0.45.
 # Off when the pDMD LoRA or the W8A8 store is missing (setup makes both, build_fast_weights), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_LORA_ASSET = ("pdmd/2nfe", "pdmd2026/pdmd_2NFE_lora", "3bc1bf125da77483a5d7819dae6b745b0404dadf",
@@ -2268,7 +2269,8 @@ def clip_cmd(plan, output, profile_json):
         if "--w8a8-weights" not in cmd:
             cmd += A.w8a8_args(sys.modules[__name__])
         if not plan.get("small_start") and keeps_ref_blocks():
-            # as for reference clips. A text clip of 8 forwards, 480x864, 5 s, on a set's DiT, M5 Ultra 256 GB, one run each: 25.0 -> 22.8 s a step
+            # as for reference clips. A text clip of 8 forwards, 480x864, 5 s, on a set's DiT, M5 Ultra 256 GB, one run each: 25.0 -> 22.8 s a step,
+            # together with --sdpa-serial-heads 0 (which that Mac gets here either way): how much is from the kept blocks was not measured
             keep_blocks(cmd, A.REF_W8A8_RESIDENT)
     if plan.get("small_start"):
         w, h, n = plan["small_start"]
