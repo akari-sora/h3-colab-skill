@@ -151,9 +151,11 @@ class Sets(stock.StockArgv):
                     with self.subTest(why, job=job["type"]):
                         said = self.cmd(dict(job, model=name))
                         self.assertIsInstance(said, str)
-                        for part in (why, f"模型組 {name} 不能用", f"setup --model {name}", "沒有換成官方模型"):
+                        for part in (why, f"模型組 {name} 不能用", h3mac.ONLY_KNOWN, "沒有換成官方模型"):
                             self.assertIn(part, said)
+                        self.assertNotIn(f"setup --model {name}", said)  # setup cannot make this one
             self.assertIn("沒有這一組", self.cmd(stock.text(model="nobody")))
+            self.assertIn("跑 `sh h3mac.sh setup --model v3`", h3mac.not_whole({"name": "v3", "problems": ["x"]}))
 
     def test_a_clip_from_a_picture_takes_the_official_steps(self):
         """Three forwards up to 5.5 s, four above, with a last picture and with H3MAC_PICTURE_TURBO=0; four without the LoRA, and the plan
@@ -299,6 +301,21 @@ class Sets(stock.StockArgv):
             sh.side_effect = subprocess.CalledProcessError(1, "x")
             self.assertFalse(h3mac.add_model_set("v3"))
         self.assertIn("H3MAC_MODEL=v3", said.getvalue())
+
+    def test_setup_refuses_a_set_it_cannot_make_before_it_starts(self):
+        for name, says in (("other", h3mac.ONLY_KNOWN), ("v3.1", h3mac.ONLY_KNOWN), ("../v3", h3mac.M.NAME_RULE)):
+            with self.subTest(name), mock.patch.object(sys, "argv", ["h3mac.py", "setup", "--model", name]), \
+                    mock.patch.object(h3mac, "setup") as setup, self.assertRaises(SystemExit) as e:
+                h3mac.main()
+            setup.assert_not_called()
+            self.assertIn(says, str(e.exception))
+        for name in (None, "official", "v3"):
+            argv = ["h3mac.py", "setup"] + (["--model", name] if name else [])
+            with self.subTest(name), mock.patch.object(sys, "argv", argv), mock.patch.object(h3mac, "setup") as setup, \
+                    mock.patch.object(h3mac, "add_model_set", return_value=True) as add:
+                h3mac.main()
+            setup.assert_called_once()
+            self.assertEqual([c.args for c in add.call_args_list], [("v3",)] if name == "v3" else [])
 
     def test_the_command_lines_of_a_set_are_frozen(self):
         """stock_argv_model.json: what "model": "v3" gives, per Mac and job, as stock_argv_full.json does for the official model."""

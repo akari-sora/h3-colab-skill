@@ -15,6 +15,7 @@ OFFICIAL = "official"
 FOLDER = "community"                                  # under models/
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}")       # the names the engine's script takes
 NAME_RULE = "小寫英數開頭，後面可以有 . _ -"
+KNOWN = ("v3",)                                       # what `setup --model` makes: the engine's script has their sources
 FORMAT = "minimax-h3-model-set-1"
 BLOCKS = 50                                           # of H3's video model
 PARTS = {"transformer": "影片模型", "text_encoder": "文字編碼器", "p-image": "生圖的文字編碼器"}

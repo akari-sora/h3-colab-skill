@@ -305,10 +305,16 @@ def p_image():
     return set_dir("p-image") or IMAGE_DIR
 
 
+# Said instead of `setup --model NAME` for every other name: the engine's script would refuse it, after all of setup had run.
+ONLY_KNOWN = f"setup 會做的模型組只有 {'、'.join(M.KNOWN)}，自己的模型組要直接用引擎的 scripts/convert_community_model.py 做"
+
+
 def not_whole(s, job=True):
     """Why no job runs on this set, for a person. job: said of a job, else of the install (check)."""
+    how = (f"要做好這一組，跑 `sh h3mac.sh setup --model {s['name']}`（做好的部分不會重做）" if s["name"] in M.KNOWN else
+           f"{ONLY_KNOWN}，請先確認名稱")
     return (f"模型組 {s['name']} 不能用：{'；'.join(s['problems'])}。" + ("這一段沒有生成，也沒有換成官方模型。" if job else "")
-            + f"要做好這一組，跑 `sh h3mac.sh setup --model {s['name']}`（做好的部分不會重做）；要用官方模型，寫 \"model\": \"official\"。")
+            + f"{how}；要用官方模型，寫 \"model\": \"official\"。")
 
 
 def fast_parts_on():
@@ -1927,7 +1933,7 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
                         "這麼大的片段沒有在這種 Mac 上量過，時間是推算的，記憶體不知道夠不夠") + "，成品畫質只在 480P／5 秒驗證過，做好先看一下")
     if fast and tokens_for(width, height, seconds) > FAST_TIMED_ROWS and not A.big_mac(sys.modules[__name__]):
         warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：720P 10 秒在 24 GB 的 M6 上記憶體峰值 18.9 GB（5 秒 11.7 GB），先關掉其他吃記憶體的程式；"
-                        "時間是推算的，10 秒的只量過一次，約 25 分鐘，當時還有別的工作在跑")
+                        "時間是推算的，720P 10 秒的只量過一次，約 25 分鐘，當時還有別的工作在跑")
     if job.get("intensity", "off") != "off":
         warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
                         "這一段照 off 生成")
@@ -3534,6 +3540,8 @@ def main():
     extra = args.model if args.cmd == "setup" and args.model != M.OFFICIAL else None
     if extra and not M.NAME.fullmatch(extra):
         sys.exit(f"❌ --model {extra}：模型組的名稱要{M.NAME_RULE}")
+    if extra and extra not in M.KNOWN:
+        sys.exit(f"❌ --model {extra}：{ONLY_KNOWN}（見 localguide.md 的「社群模型組」）")
     try:
         {"setup": setup, "run": run}[args.cmd](args)
         if extra and not add_model_set(extra):
