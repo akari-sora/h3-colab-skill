@@ -1395,7 +1395,7 @@ class Interrupt(unittest.TestCase):
         """An agent's tool timeout or a closed terminal sends SIGTERM: the engine must not keep running orphaned."""
         d = Path(tempfile.mkdtemp(prefix="h3mac-int-"))
         (d / "manifest.json").write_text(json.dumps({"jobs": [text_job()]}), encoding="utf-8")
-        marker = "301.7311"
+        marker = f"301.{os.getpid():07}"   # its own: another suite may run at the same time
         driver = d / "driver.py"
         driver.write_text(f"""
 import os, sys, argparse
