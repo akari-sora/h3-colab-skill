@@ -1840,7 +1840,19 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         plan = plan_for_m6(job, profile, rng, base, batch_ids)
         if "estimate_s" in plan and job.get("type") != "image":
             plan["estimate_s"] = here_s(plan["estimate_s"])
+        if "skip" not in plan:
+            plan["warnings"] += no_effect(job)
     return dict(plan, model=ours["name"]) if ours and "skip" not in plan else plan
+
+
+def no_effect(job):
+    """What to say about "quick" and "from_clip" in a job where they do nothing. A video job says itself why it is not quick."""
+    if job.get("type") != "video":
+        asked = "／".join(k for k in ("quick", "from_clip") if job.get(k))
+        return [f"{asked} 只對影片有作用，這一個照平常的做法"] if asked else []
+    if job.get("from_clip") and not (job.get("mode") in ("frames", "first_last") and job.get("first")):
+        return ["from_clip: true 只用在有首格（first）的 frames 片段：這一段照平常的做法"]
+    return []
 
 
 def plan_for_m6(job, profile, rng, base, batch_ids):

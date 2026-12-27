@@ -1930,6 +1930,23 @@ class FastPath(unittest.TestCase):
             h3mac.fast_path_ready, h3mac.ENGINE = orig, engine
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_a_switch_that_does_nothing_is_said(self):
+        """quick and from_clip on a voice line, a picture or a clip without a first picture: a warning, the plan stays the same."""
+        voice = dict(id="v", type="tts", prompt="[Shot 1] <Subject 1> (S1) says, <d>[English] Hello there.</d>", seed=1)
+        picture = dict(id="p", type="image", prompt="a cat", seed=1)
+        with unittest.mock.patch.multiple(h3mac, ref_ready=lambda: True, image_ready=lambda: True):
+            for job, field, says in ((voice, "quick", "quick 只對影片有作用"), (voice, "from_clip", "from_clip 只對影片有作用"),
+                                     (picture, "quick", "quick 只對影片有作用"), (text_job(), "from_clip", "from_clip: true 只用在有首格")):
+                with self.subTest(field, type=job["type"]), tempfile.TemporaryDirectory() as d:
+                    plain, asked = (h3mac.plan_job(j, "preview", base=d) for j in (job, dict(job, **{field: True})))
+                    self.assertEqual(len(asked["warnings"]), len(plain["warnings"]) + 1)
+                    self.assertIn(says, asked["warnings"][-1])
+                    self.assertEqual(dict(asked, warnings=0), dict(plain, warnings=0))
+                    self.assertEqual(h3mac.plan_job(dict(job, **{field: False}), "preview", base=d), plain)
+        first = dict(text_job(), mode="frames", first="a.png", from_clip=True)
+        self.assertEqual(h3mac.no_effect(first), [])
+        self.assertEqual(len(h3mac.no_effect(dict(text_job(), mode="frames", last="a.png", from_clip=True))), 1)
+
     def test_the_sound_comes_first_with_the_4_step_adapter(self):
         """The two-step adapter draws the picture, the 4-step one makes the sound; an engine that cannot do that keeps the
         extra forward for the sound. Never both, and never on a clip off the fast path."""
