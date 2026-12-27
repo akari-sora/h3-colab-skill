@@ -12,6 +12,7 @@ The batch is run in the background on the VM (start.py) and polled with short `c
 a long-lived exec can drop its websocket; short ones do not. Results land in <manifest folder>/out/.
 """
 import argparse
+import difflib
 import json
 import os
 import re
@@ -30,6 +31,11 @@ SKILL = HERE.parent
 REMOTE = SKILL / "remote"
 GPUS = ("L4", "G4", "A100", "H100")   # colab-cli turns an unknown name into A100 without a word: only these pass
 TYPES = ("image", "video", "tts")
+# every field of a job that some part of the skill reads (references/manifest.md); any other name is a mistake
+FIELDS = ("id", "type", "prompt", "inputs", "aspect", "size", "mode", "first", "last", "from_clip", "extend", "extend_from", "drive_audio",
+          "seconds", "resolution", "intensity", "fast", "model_set", "voices", "lead_in", "pronounce", "seed", "timeout")
+# the same for the manifest itself; name: a label for people, nothing reads it
+TOP = ("jobs", "gpu", "stop_on_error", "model_set", "install_pictures", "name")
 PREFIX = "h3skill-"
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
@@ -148,6 +154,14 @@ def watchdog(session):
 
 
 # ---------------------------------------------------------------- manifest
+def strangers(d, known, where):
+    """A line for every name in d that nothing reads: "extends" for "extend" would quietly make another clip."""
+    for k in d:
+        if k not in known and not k.startswith("_"):
+            near = difflib.get_close_matches(k, known, 1, 0.75)
+            yield f"{where}：不認得欄位 {k}" + (f"，是不是 {near[0]}？" if near else "（自己的註記用 _ 開頭）")
+
+
 def load_manifest(path):
     path = Path(path).resolve()
     m = json.loads(path.read_text(encoding="utf-8"))
@@ -156,7 +170,7 @@ def load_manifest(path):
     for j in m.get("jobs") or []:
         if j.get("type") == "video" and ms and "model_set" not in j:
             j["model_set"] = ms
-    jobs, seen, problems = m.get("jobs") or [], set(), []
+    jobs, seen, problems = m.get("jobs") or [], set(), list(strangers(m, TOP, "manifest"))
     if not jobs:
         problems.append("jobs 是空的")
     for j in jobs:
@@ -169,6 +183,7 @@ def load_manifest(path):
             problems.append(f"{jid}：model_set 只能是 default 或 official")
         if j.get("type") not in TYPES:
             problems.append(f"{jid}：type 要是 {TYPES}")
+        problems += strangers(j, FIELDS, jid)
         if not str(j.get("prompt", "")).strip():
             problems.append(f"{jid}：沒有 prompt")
         files = list(j.get("inputs", [])) + list(j.get("voices", [])) + [j[k] for k in ("first", "last", "drive_audio") if j.get(k)]
@@ -243,6 +258,8 @@ def skip_finished(m, base, force):
         for k in ("first", "last", "extend", "drive_audio"):
             if k in j:
                 j[k] = swap(j[k])
+        if j.get("extend") in done:   # extend also takes a plain job id
+            j["extend"] = done[j["extend"]]
         jobs.append(j)
     if not jobs:
         sys.exit("這一批全部都做好了（out/ 裡都有檔案）。要重做加 --force")

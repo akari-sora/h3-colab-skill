@@ -14,6 +14,7 @@ and the final join are made here with ffmpeg. TTS posts the 32x32 H3 graph (soun
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +36,7 @@ OUT = JOB / "out"
 WORK = JOB / "work"
 STATUS = JOB / "status.json"
 COMFY = Path(os.environ.get("H3JOB_COMFY", "/content/ComfyUI"))
-MARK = Path("/content/.h3skill_setup_v1")
+MARK = Path("/content/.h3skill_setup_v2")  # raise it when install() puts something else on the runtime
 COMFY_URL = os.environ.get("H3JOB_COMFY_URL", "http://127.0.0.1:8188")
 STATE = {"stage": "starting", "log": [], "jobs": {}, "done": False, "error": None, "started": time.time()}
 TEMPLATE_DIRS = [JOB, Path(__file__).resolve().parent.parent / "workflows"]  # uploaded copies first
@@ -95,6 +96,9 @@ NODES = {
     "ComfyUI-H3-Motion-Context": "https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context",
     "Comfyui_Minimax_h3_latent_Upscaler": "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler",  # audio lock x1.5 lift
 }
+# This pack adds required inputs from version to version, and a graph that lacks one is refused: it stays at the version
+# that h3graph.py writes for (0.9.3).
+NODE_COMMITS = {"ComfyUI-H3-Motion-Context": "a3dcceab0329ca7afcd6d2eb9ea3dcfeeeea3d76"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
@@ -121,8 +125,14 @@ def sh(args, **kw):
 
 
 # ---------------------------------------------------------------- 1 install
-def clone(url, dest):
-    if not Path(dest).exists():
+def clone(url, dest, commit=None):
+    if commit:
+        if not Path(dest).exists():
+            sh(["git", "init", "-q", str(dest)])
+            sh(["git", "-C", str(dest), "remote", "add", "origin", url])
+        sh(["git", "-C", str(dest), "fetch", "-q", "--depth", "1", "origin", commit])
+        sh(["git", "-C", str(dest), "checkout", "-q", "--detach", commit])
+    elif not Path(dest).exists():
         sh(["git", "clone", "--depth", "1", url, str(dest)])
     else:
         subprocess.run(["git", "-C", str(dest), "pull", "--ff-only"], check=False)
@@ -147,7 +157,7 @@ def install():
     sh([sys.executable, "-m", "pip", "install", "-q", "-r", str(COMFY / "requirements.txt"), "huggingface_hub", "hf_xet",
         "opencc-python-reimplemented"])  # TTS: Traditional -> Simplified
     for name, url in NODES.items():
-        clone(url, COMFY / "custom_nodes" / name)
+        clone(url, COMFY / "custom_nodes" / name, NODE_COMMITS.get(name))
     MARK.write_text(time.ctime())
     log("install: done")
 
@@ -339,8 +349,15 @@ def probe_video(path):
     return int(v["width"]), int(v["height"]), any(s.get("codec_type") == "audio" for s in streams)
 
 
+# A track's silence comes in pieces of this size: in ffmpeg 4.4 `-shortest` stops only between two pieces, and the sound of the
+# tail must end with its picture.
+TAIL_PAD = "aresample=48000,apad=packet_size=1024"
+FPS_FROM_0 = "fps=24:start_time=0"  # from the file's first moment, also when the picture starts after the sound
+
+
 def conform(src_path, dest, width, height, has_audio, tail=None):
-    """Re-encode (the tail of) a video at 24 fps and the generation size, always with a stereo track."""
+    """Re-encode (the tail of) a video at 24 fps and the generation size, always with a stereo track. The sound is padded:
+    with a track that ends first, `-shortest` drops the last frame, and the clip would go on from the one before."""
     cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
     if tail:
         cmd += ["-sseof", f"-{tail}"]
@@ -348,19 +365,38 @@ def conform(src_path, dest, width, height, has_audio, tail=None):
     if not has_audio:
         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     cmd += ["-vf", f"fps={G.FPS},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
-            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-shortest",
+            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-af", TAIL_PAD, "-shortest",
             "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dest)]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
-def join_clips(first, second, dest):
-    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
-           "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
-           "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
-           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
-           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
-    subprocess.run(cmd, check=True, capture_output=True)
+def frames_at_24(path):
+    """How many frames a video has once it runs at 24 fps."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path), "-map", "0:v:0", "-vf", FPS_FROM_0, "-f", "null", "-"],
+                       capture_output=True, text=True, errors="replace")
+    return int((re.findall(r"frame=\s*(\d+)", r.stderr) or ["0"])[-1])
+
+
+def join_clips(first, second, dest, width, height, has_audio=True):
+    """Join a clip and its continuation, which starts on the frame after the first one's last. The first may come from
+    anywhere: it is brought to 24 fps and the size here. Each sound is cut or padded to its own picture, so every frame is
+    there once and the sound stays in place (`-shortest` and a sound that is longer than its picture drop and repeat frames).
+    A picture that starts after its sound is held from the start, as a player shows it."""
+    graph, sound = [], ["0:a:0" if has_audio else "2:a:0", "1:a:0"]
+    for k, p in enumerate((first, second)):
+        frames = frames_at_24(p)
+        if not frames:
+            raise RuntimeError(f"讀不到 {Path(p).name} 的影格數")
+        graph.append(f"[{k}:v:0]{FPS_FROM_0},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
+                     f"setsar=1[v{k}];[{sound[k]}]aresample=48000:first_pts=0,"
+                     f"aformat=channel_layouts=stereo,apad,atrim=end={frames / 24:.6f}[a{k}];")
+    silence = [] if has_audio else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), *silence, "-filter_complex",
+                    "".join(graph) + "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)],
+                   check=True, capture_output=True)
 
 
 def last_frame(src, dest):
@@ -496,12 +532,11 @@ def run_video(j):
         raise RuntimeError("ComfyUI finished but saved no video")
     clip = comfy_file(f)
     info = {"final_prompt": plan["final_prompt"], "seed": plan["seed"]}
-    if src:  # extension output = the source (conformed to the same size) joined with the new clip
+    if src:  # extension output = the source (at the same size) joined with the new clip
         WORK.mkdir(parents=True, exist_ok=True)
-        full_src, full = WORK / f"{j['id']}_src.mp4", WORK / f"{j['id']}_full.mp4"
+        full = WORK / f"{j['id']}_full.mp4"
         try:
-            conform(src["path"], full_src, plan["width"], plan["height"], src["has_audio"])
-            join_clips(full_src, clip, full)
+            join_clips(src["path"], clip, full, plan["width"], plan["height"], src["has_audio"])
             clip = full
         except (subprocess.CalledProcessError, RuntimeError) as e:
             err = e.stderr.decode("utf-8", "replace")[-400:] if getattr(e, "stderr", None) else str(e)
@@ -509,7 +544,6 @@ def run_video(j):
             log(f"{j['id']}: {info['warning']}")
         finally:
             (comfy_input() / tail).unlink(missing_ok=True)
-            full_src.unlink(missing_ok=True)
     return clip, info
 
 

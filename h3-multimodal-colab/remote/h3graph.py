@@ -391,6 +391,8 @@ def video_graph(template, plan, tail_name=None):
         wf["mc"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
             "conditioning": [N_BRIDGE, 0], "vae": [N_VAE, 0], "latent": [N_COND, 1],
             "context_length": str(EXTEND["context_length"]), "audio_context_length": int(EXTEND["audio_context_length"]),
+            # required since 0.8; "pinned" is the hold that continues from the frames of a video file
+            "hold": "pinned", "geiru_drop": False, "sound_release": 0,
             "context_frames": ["ec", 0], "audio_vae": [N_AVAE, 0], "context_audio": ["ec", 1]}}
         wf[N_SAMPLER]["inputs"]["positive"] = ["mc", 0]
         wf["mt"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
@@ -505,7 +507,8 @@ def level_curve(wav, hop_s=0.01):
     return out
 
 
-def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_lead=None, max_click=None):
+def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_lead=None, max_click=None,
+             short_lead=None):
     """End of the silence after the lead-in, from a level curve (dB per hop).
 
     The lead is the first stretch of sound lasting >= min_lead s that starts min_start–1.2 s in (a click or breath
@@ -515,6 +518,8 @@ def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_l
     in the first min_start s is the line itself starting at once (no cut). The defaults are the Colab graph's; another
     model stack times the lead differently and passes its own (scripts/h3mac.py). With max_click, a sound of at most
     that long followed by >= 0.25 s of quiet does not end the pause after the lead (a click, not the line resuming).
+    With short_lead=(length, pause), a first sound shorter than min_lead but at least ``length`` s, followed by at
+    least ``pause`` s of quiet, is the lead too (a clipped 嗯; words of a line never leave such a pause after them).
     None when there is no such pattern (the lead was eaten, or ran into the line): listen to the head."""
     if len(db) < 20:
         return None
@@ -543,6 +548,13 @@ def lead_cut(db, hop_s=0.01, min_lead=0.2, max_resume=2.0, min_start=0.15, max_l
                     and gap[1] * hop_s <= max_resume):
                 return max(0.0, gap[1] * hop_s - 0.04)
             return None
+        if (short_lead is not None and is_on and short_lead[0] <= (e0 - s0) * hop_s < min_lead
+                and s0 * hop_s >= min_start and n + 1 < len(runs) and not runs[n + 1][2]
+                and (runs[n + 1][1] - runs[n + 1][0]) * hop_s >= short_lead[1] and runs[n + 1][1] < len(on)):
+            # measured 2026-12-21: a 0.11 s 嗯 at 0.59 s, then 1.18 s of quiet before the line (one voice line of 67;
+            # every other line's first sound under 0.12 s is followed by 0.01-0.27 s at most)
+            pe = runs[n + 1][1]
+            return max(0.0, pe * hop_s - 0.04) if pe * hop_s <= max_resume else None
         if is_on and (e0 - s0) * hop_s >= min_lead and s0 * hop_s >= min_start:   # a sound already there at 0.00 s is an onset artifact
             if max_lead is not None and (e0 - s0) * hop_s > max_lead:
                 return None                            # a phrase, not the lead: the lead was eaten

@@ -3,10 +3,13 @@
 
   python3 -m unittest discover -s tests          (or: uv run --no-project --python 3.12 python -m unittest ...)
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -695,10 +698,53 @@ class Run(unittest.TestCase):
         self.assertIn("影片 1 支", line)
         self.assertIn("pic", line)
 
+    def test_a_field_nobody_reads_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            h3mac.load_manifest(self.manifest([text_job(id="a"), text_job(id="b", mode="ref", extends="a", author="me")]))
+        self.assertIn("b：不認得欄位 extends，是不是 extend？", str(e.exception))
+        self.assertIn("b：不認得欄位 author（", str(e.exception))
+        m, _ = h3mac.load_manifest(self.manifest([text_job(id="a", _note="scene 3")]))
+        self.assertEqual(m["jobs"][0]["id"], "a")
+
+    def test_a_name_nobody_reads_at_the_top_is_refused(self):
+        path = self.manifest([text_job(id="a")])
+        m = json.loads(Path(path).read_text(encoding="utf-8"))
+        Path(path).write_text(json.dumps(dict(m, modelset="official", author="me")), encoding="utf-8")
+        with self.assertRaises(SystemExit) as e:
+            h3mac.load_manifest(path)
+        self.assertIn("manifest：不認得欄位 modelset，是不是 model_set？", str(e.exception))
+        self.assertIn("manifest：不認得欄位 author（", str(e.exception))
+        top = dict(m, gpu="L4", stop_on_error=False, model_set="default", install_pictures=True, name="x", _note="scene 3")
+        Path(path).write_text(json.dumps(top), encoding="utf-8")
+        self.assertEqual(h3mac.load_manifest(path)[0]["jobs"][0]["id"], "a")
+
+    def test_every_documented_field_is_known(self):
+        import h3run
+        text = (ROOT / "h3-multimodal-colab" / "references" / "manifest.md").read_text(encoding="utf-8").split("## 欄位")[1].split("\n## ")[0]
+        names = [n for row in re.findall(r"(?m)^\| (`.*?) \|", text) for n in re.findall(r"`(\w+)`", row)]
+        self.assertGreater(len(names), 18)
+        self.assertEqual(sorted(set(names) ^ set(h3run.FIELDS)), [])
+        top = re.search(r"最外層也一樣，只認得 (.*?)。", text)[1]
+        self.assertEqual(sorted(set(re.findall(r"`(\w+)`", top)) ^ set(h3run.TOP)), [])
+
     def test_broken_manifest_is_refused_like_the_other_modes(self):
         path = self.manifest([text_job(id="bad id")])
         with self.assertRaises(SystemExit):
             h3mac.run(self.args(path))
+
+
+class Again(unittest.TestCase):
+    def test_a_continued_clip_finds_its_finished_source(self):
+        """A batch that was stopped after its first clip and is run again: the source named by its plain id, by @id, or as a file."""
+        import h3run
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "out").mkdir()
+            (Path(d) / "out" / "shot01.mp4").write_bytes(b"x")
+            for name, want in (("shot01", "out/shot01.mp4"), ("@shot01", "out/shot01.mp4"), ("other.mp4", "other.mp4"), ("shot03", "shot03")):
+                jobs = [{"id": "shot01", "type": "video"}, {"id": "shot02", "type": "video", "extend": name}]
+                with self.subTest(extend=name), contextlib.redirect_stdout(io.StringIO()):
+                    left = h3run.skip_finished({"jobs": jobs}, Path(d), False)["jobs"]
+                    self.assertEqual([(j["id"], j["extend"]) for j in left], [("shot02", want)])
 
 
 class Caps(unittest.TestCase):
