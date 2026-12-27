@@ -147,6 +147,10 @@ REF_DOWNLOAD_GB = 78  # the Ref2VA DiT and the three LoRAs, downloaded and conve
 # the worst scene found, a face had up to eight dots at 1.0 (more in 10 s than in 5 s), up to four at 0.85, none at 0.7.
 FAST_LORA_SCALE = "0.7"
 FAST_DRAFT_OLD = {(864, 480): "448x256", (480, 864): "256x448"}
+# "quick": true in a job asks for the recipe from before: the small draft, the LoRA at full strength, the sound from the two steps
+# plus one more forward of its own (the engine's --preset fast-24gb). For a first look at a scene: about a third less time (engine,
+# medians of three taken in turn: M6 24 GB 84.5 s against 131.8, M5 Ultra 19.1 against 27.7), with the dots, the rumble and the
+# subtitles described here. Only for what it was measured with, 5 s of text at 480P in 16:9 or 9:16; elsewhere a warning (plan_job).
 CARRY_NOISE = ["--draft-upsample", "dct", "--draft-carry-noise"]
 # The two-step LoRA's own sound had a rumble below 150 Hz, and in 10 s clips it added or lost words. So the 4-step LoRA makes the
 # sound first, next to a 160x96 video that is dropped, and the picture follows it. An engine without --sound-lora gives the
@@ -251,16 +255,16 @@ def fast_path_ready():
     return int8_ready() and (MODELS / FAST_LORA).is_file()
 
 
-def fast_draft(width, height):
+def fast_draft(width, height, quick=False):
     """The canvas of the fast path's first forward and how the second goes on from it, as this engine knows it."""
-    if engine_knows(CARRY_NOISE[-1:]):
+    if engine_knows(CARRY_NOISE[-1:]) and not quick:
         return ["--draft-resolution", f"{width}x{height}", *CARRY_NOISE]
     return ["--draft-resolution", FAST_DRAFT_OLD[(width, height)], "--draft-upsample", "bilinear"]
 
 
-def fast_sound():
+def fast_sound(quick=False):
     """The fast path's sound, as this engine can make it."""
-    if engine_knows([SOUND_FIRST]):
+    if engine_knows([SOUND_FIRST]) and not quick:
         return [SOUND_FIRST, str(MODELS / TURBO_LORA)]
     return ["--audio-extra-steps", "1", "--audio-extra-context", "none"]
 
@@ -324,12 +328,12 @@ def forward_s(rows):
     return a + b * rows + c * rows * rows
 
 
-def fast_estimate_s(width, height, seconds):
+def fast_estimate_s(width, height, seconds, quick=False):
     """Seconds of a job on the fast path: the sound's forwards, the picture's two, the rest."""
-    draft = [int(x) for x in fast_draft(width, height)[1].split("x")]
+    draft = [int(x) for x in fast_draft(width, height, quick)[1].split("x")]
     other = 77 + 2 * round(seconds * 40)
     rows = [tokens_for(w, h, seconds) + other for w, h in (draft, (width, height))]
-    sound = [tokens_for(*SOUND_CANVAS, seconds) + other] * SOUND_STEPS if engine_knows([SOUND_FIRST]) else [other]
+    sound = [tokens_for(*SOUND_CANVAS, seconds) + other] * SOUND_STEPS if engine_knows([SOUND_FIRST]) and not quick else [other]
     return (RUNNER_S + sum(forward_s(n) for n in (*sound, *rows))
             + FAST_REST_S[width * height <= INT8_MAX_PIXELS] * width * height * frames_for(seconds) / MEASURED["pixel_frames"])
 
@@ -1741,6 +1745,8 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         return {"skip": f"未知的 mode：{mode}"}
     if not isinstance(job.get("from_clip", False), bool):
         return {"skip": "from_clip 只能寫 true 或 false（true：首格是前一支片子的最後一格）"}
+    if not isinstance(job.get("quick", False), bool):
+        return {"skip": "quick 只能寫 true 或 false（true：比較快的試拍，臉和聲音比較粗）"}
     p = dict(PROFILES[profile])
     warnings = []
     images, task, prompt = [], "T2VA", job["prompt"]
@@ -1793,6 +1799,9 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     if abs(frames / 24 - seconds) > 0.25:
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
     fast = refs is None and not images and takes_fast_path(job, profile, p, width, height, frames)
+    quick = bool(job.get("quick")) and fast and (width, height) in FAST_DRAFT_OLD and frames == 124
+    if job.get("quick") and not quick:
+        warnings.append("quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法")
     import h3mac_audio as A
     if seconds < 5:
         warnings.append("短於 5 秒：引擎文件只寫 5–15 秒，短片沒有在這台 Mac 上驗證過")
@@ -1823,8 +1832,10 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
     if fast:
-        plan.update(fast_path=True, steps=3, estimate_s=fast_estimate_s(width, height, seconds),
-                    picture_prompt=picture_prompt(prompt, seconds))
+        plan.update(fast_path=True, steps=3, estimate_s=fast_estimate_s(width, height, seconds, quick), quick=quick,
+                    picture_prompt=None if quick else picture_prompt(prompt, seconds))
+        if quick:
+            plan["small_start"] = (*(int(x) for x in fast_draft(width, height, quick)[1].split("x")), 1)
     elif refs is None:
         plan["small_start"] = small_start(width, height, p["steps"], len(images))
         if picture_turbo(p["steps"], len(images), seconds, prompt):
@@ -2029,12 +2040,12 @@ def clip_cmd(plan, output, profile_json):
             cmd += ["--image", str(Path(path).resolve()), "--anchor", anchor]
     if plan.get("fast_path"):
         cmd[cmd.index("--turbo-lora") + 1] = str(MODELS / FAST_LORA)
-        if engine_knows(CARRY_NOISE[-1:]):
+        if engine_knows(CARRY_NOISE[-1:]) and not plan.get("quick"):
             cmd[cmd.index("--turbo-lora-scale") + 1] = FAST_LORA_SCALE
-        cmd += [*TWO_STEP, *fast_draft(plan["width"], plan["height"]),
+        cmd += [*TWO_STEP, *fast_draft(plan["width"], plan["height"], plan.get("quick")),
                 "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4",
                 *((own_sound_loudness() or LOUDNESS) if engine_knows([SOUND_FIRST]) else LOUDNESS),
-                *fast_sound(), *([PICTURE_PROMPT, plan["picture_prompt"]] if plan["picture_prompt"] else []),
+                *fast_sound(plan.get("quick")), *([PICTURE_PROMPT, plan["picture_prompt"]] if plan["picture_prompt"] else []),
                 *sized(fast_switches(small_canvas(plan)), plan)]
         return cmd + later_switches(cmd, plan) + encoder_switches(plan)
     if plan.get("kind") == "tts":
@@ -2133,7 +2144,7 @@ def forwards(plan):
     own = f"{plan['steps'] - 1} 次 DiT"
     if plan.get("small_start"):
         own += "（前 {2} 次 {0}x{1}）".format(*plan["small_start"])
-    first = plan.get("picture_prompt") or plan.get("fast_path") and engine_knows([SOUND_FIRST])
+    first = plan.get("picture_prompt") or plan.get("fast_path") and not plan.get("quick") and engine_knows([SOUND_FIRST])
     return f"聲音 {SOUND_STEPS} 次短的＋畫面 {own}" if first else own
 
 
@@ -2860,7 +2871,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
            "peak_memory_gb": peak_memory_gb(log), "weights": clip_weights(plan, cmd),
-           "path": "fast" if plan.get("fast_path") else "standard",
+           "path": "quick" if plan.get("quick") else "fast" if plan.get("fast_path") else "standard",
            "first_canvas": "{}x{}".format(*plan.get("small_start") or (plan["width"], plan["height"])),
            "first_canvas_forwards": (plan.get("small_start") or (0, 0, 0))[2],
            "audio_only_forwards": 1 if "--audio-extra-steps" in cmd else 0,

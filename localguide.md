@@ -388,7 +388,7 @@ swap 都沒有增加。第一次用這組設定要建快取，多 5～10 秒。
 | M6 24 GB | 131.8 秒 | 84.5 秒 | 427.8 秒 |
 | M5 Ultra 256 GB | 27.7 秒 | 19.1 秒 | 118.9 秒 |
 
-比之前慢，換到的是乾淨的臉和聲音（下面「品質」）。三種做法的成片都不同；同一個指令每次重跑都得到相同的檔案。
+比之前慢，換到的是乾淨的臉和聲音（下面「品質」）。只想快點看構圖時，工作裡寫 `"quick": true` 就用中間那一欄的做法（只有 480P 的 16:9 或 9:16、5 秒的純文字）。三種做法的成片都不同；同一個指令每次重跑都得到相同的檔案。
 這裡計時的是引擎程序，含載入和輸出 MP4。原始資料：[M6](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/data/m6-clean-preset.json)、
 [M5 Ultra](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/data/m5-ultra-clean-preset.json)；四步的在[狐狸影片的實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)。
 

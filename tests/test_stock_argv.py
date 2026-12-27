@@ -64,6 +64,7 @@ CASES = [
 ]
 MORE = [  # only in the full setup
     ("text_spoken", text(prompt=SPOKEN), "preview", True),
+    ("text_quick", text(quick=True), "preview", True),
     ("text_10s", text(seconds=10), "preview", True),
     ("text_720p", text(resolution="720P"), "preview", True),
     ("text_12s", text(seconds=12), "preview", True),

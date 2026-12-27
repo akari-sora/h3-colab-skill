@@ -1817,6 +1817,44 @@ class FastPath(unittest.TestCase):
             h3mac.ENGINE = engine
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_a_job_can_ask_for_the_quicker_recipe(self):
+        """"quick": true gives the fast path as it was before the sound came first and the draft filled the canvas, in the plan, the
+        command, the time and results.json. Where that was never measured it changes nothing but a warning."""
+        engine, home = h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-quick-"))
+        spoken = 'She looks up and says, <d>[English] The storm is over.</d>'
+
+        def made(job, profile="preview", text='"--draft-carry-noise" "--sound-lora" "learned" "--picture-prompt"'):
+            h3mac.ENGINE = self.engine_with(home, text)
+            plan = h3mac.plan_job(text_job(**dict(dict(seconds=5, prompt=spoken), **job)), profile, rng=random.Random(1), base=home)
+            return plan, [str(x) for x in h3mac.engine_cmd(plan, home / "o.mp4", home / "p.json")]
+        try:
+            with unittest.mock.patch.object(h3mac, "fast_path_ready", lambda: True):
+                for aspect, draft in (("16:9", "448x256"), ("9:16", "256x448")):
+                    with self.subTest(aspect=aspect):
+                        plan, cmd = made(dict(quick=True, aspect=aspect))
+                        self.assertEqual(plan["warnings"], made(dict(aspect=aspect))[0]["warnings"])
+                        for a in (["--draft-resolution", draft, "--draft-upsample", "bilinear"], ["--turbo-lora-scale", "1.0"], ["--steps", "3"],
+                                  ["--audio-extra-steps", "1", "--audio-extra-context", "none"]):
+                            self.assertEqual(cmd[cmd.index(a[0]):][:len(a)], a)
+                        for flag in ("--sound-lora", "--picture-prompt", "--draft-carry-noise"):
+                            self.assertNotIn(flag, cmd)
+                        self.assertEqual(cmd, made(dict(aspect=aspect, quick=True), text='"--sound-lora"')[1])
+                        self.assertEqual(h3mac.forwards(plan), f"2 次 DiT（前 1 次 {draft}）")
+                        # engine, median of three, M6 24 GB: 84.5 s, and 131.8 without it
+                        self.assertAlmostEqual(plan["estimate_s"], 84.5 + h3mac.RUNNER_S, delta=0.05 * 84.5)
+                for job, profile in ((dict(seconds=10), "preview"), (dict(aspect="1:1"), "preview"), (dict(resolution="720P"), "preview"), ({}, "quality")):
+                    with self.subTest(job=job, profile=profile):
+                        plan, cmd = made(dict(job, quick=True), profile)
+                        same, want = made(job, profile)
+                        self.assertEqual((cmd, plan["estimate_s"]), (want, same["estimate_s"]))
+                        self.assertEqual([w for w in plan["warnings"] if w not in same["warnings"]],
+                                         ["quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法"])
+                self.assertEqual(made(dict(quick=False)), made({}))
+                self.assertIn("quick", h3mac.plan_job(text_job(quick="yes"), "preview")["skip"])
+        finally:
+            h3mac.ENGINE = engine
+            shutil.rmtree(home, ignore_errors=True)
+
     def test_which_clips_take_the_fast_path(self):
         """With an engine that makes the sound first: text at 480P and 720P from 5 to 10 s, any shape. With an older one: 5 s of text
         at 480P. Never a clip from a picture: two steps draw another face than the picture's."""
