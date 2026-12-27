@@ -156,6 +156,10 @@ REF_DOWNLOAD_GB = 78  # the Ref2VA DiT and the three LoRAs, downloaded and conve
 # the worst scene found, a face had up to eight dots at 1.0 (more in 10 s than in 5 s), up to four at 0.85, none at 0.7.
 FAST_LORA_SCALE = "0.7"
 FAST_DRAFT_OLD = {(864, 480): "448x256", (480, 864): "256x448"}
+# "steps" in a job: how often the DiT runs over a text clip, which every text here calls steps ("steps" of a plan and of results.json
+# counts one more, "nfe" is this number). 2: the fast path; 4: the standard way, which a preview takes where the fast path is not
+# good or its weights are missing; 8: the quality level.
+STEPS = (2, 4, 8)
 QUICK_ONLY = "quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法"
 # "quick": true in a job asks for the recipe from before: the small draft, the LoRA at full strength, the sound from the two steps
 # plus one more forward of its own (the engine's --preset fast-24gb). For a first look at a scene: about a third less time (engine,
@@ -359,7 +363,23 @@ def fast_clip(width, height, frames):
 def takes_fast_path(job, profile, p, width, height, frames):
     """Whether this text clip runs on the fast path. p: its settings (PROFILES)."""
     return (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and job.get("fast") is not False
-            and fast_path_ready() and fast_clip(width, height, frames))
+            and job.get("steps") in (None, 2) and fast_path_ready() and fast_clip(width, height, frames))
+
+
+def steps_refused(job, profile):
+    """Why "steps" of this job is not done, or None. A job that says two different things is refused, not guessed at."""
+    if "steps" not in job:
+        return None
+    steps = job["steps"]
+    if type(steps) is not int or steps not in STEPS:
+        return "steps 只能寫 2、4 或 8（DiT 跑幾次）"
+    if job.get("type") != "video" or job.get("mode") != "text" or job.get("drive_audio") or job.get("extend"):
+        return "steps 只能用在純文字的影片（mode 是 text，沒有 drive_audio 和 extend）：請拿掉 steps"
+    other = ('"fast": false（8 步）' if job.get("fast") is False and steps != 8 else
+             '"fast": true（不用 8 步）' if job.get("fast") is True and steps == 8 else
+             '"quick": true（2 步）' if job.get("quick") and steps != 2 else
+             "quality（8 步）" if profile == "quality" and steps != 8 else None)
+    return f"steps: {steps} 和 {other} 互相矛盾：請只留一個" if other else None
 
 
 def picture_prompt(prompt, seconds):
@@ -1859,6 +1879,9 @@ def no_effect(job):
 def plan_for_m6(job, profile, rng, base, batch_ids):
     """plan_job with the time of a clip or a voice line as the 24 GB M6 takes it, inside using_model()."""
     t, mode = job.get("type"), job.get("mode", "ref")
+    why = steps_refused(job, profile)
+    if why:
+        return {"skip": why}
     if t == "tts":
         return plan_tts(job, base, profile, rng, batch_ids)
     if t == "image":
@@ -1925,6 +1948,10 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
     if abs(frames / 24 - seconds) > 0.25:
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
     fast = refs is None and not images and takes_fast_path(job, profile, p, width, height, frames)
+    if job.get("steps") == 2 and not fast:
+        return {"skip": "steps: 2 " + ("要用快速路徑的兩份權重（跑 setup 會準備），也不能設 H3MAC_FAST_PATH=0"
+                                       if fast_clip(width, height, frames) else "只用在 480P 或 720P、5～10 秒的純文字")
+                        + "：請拿掉 steps，或寫 4"}
     measured = mode == "text" and profile == "preview" and (width, height) in FAST_DRAFT_OLD and frames == 124
     quick = bool(job.get("quick")) and fast and measured
     if job.get("quick") and not quick:
@@ -1940,6 +1967,8 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
         elif A.big_mac(sys.modules[__name__]) and fast_parts_on():
             top = tokens_for(width, height, seconds) <= tokens_for(1280, 704, 10)
             peak = ("720P 10 秒峰值約 30 GB" if top else "") if large else "720P 5 秒或 480P 10 秒峰值約 18 GB"
+            if refs is None and set_dir("transformer"):   # its blocks can stay loaded (engine_cmd): 28.7 GB for 480P 5 s, no larger one timed
+                peak = ""
         else:
             peak = "" if large else "720P 5 秒或 480P 10 秒峰值約 11 GB"
         warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：" + (f"這台 Mac 只量過這種大小的時間與記憶體（{peak}）" if peak else
@@ -1953,9 +1982,10 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
     if "model_set" in job:
         warnings.append(f"model_set={job['model_set']}：這是 Colab／ComfyUI 版的欄位，Mac 版不看它，這一段用 "
                         f"{IN_USE['set']['title'] if IN_USE['set'] else '官方模型'}（Mac 版換模型組寫 model）")
-    if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
+    if (job.get("fast") is False or job.get("steps") == 8) and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
-        warnings.append("fast: false：這一段用 quality 的步數")
+        if job.get("fast") is False:
+            warnings.append("fast: false：這一段用 quality 的步數")
     last = any(anchor == "last" for _, anchor in images)
     est = clip_estimate_s(width, height, seconds, p["steps"], len(images), prompt, last)
     plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,

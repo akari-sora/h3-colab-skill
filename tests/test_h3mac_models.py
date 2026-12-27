@@ -189,6 +189,65 @@ class Sets(stock.StockArgv):
                         self.assertEqual(made(name, seconds=6), (four, []))    # four anyway: nothing to say
                         self.assertEqual(made(name, last="b.png"), (four, []))
 
+    def test_a_text_clip_takes_the_steps_its_job_asks_for(self):
+        """2: the default's fast path. 4: the standard way, as where the two-step LoRA is missing. 8: as with "fast": false. The same
+        for MiniMax's video model and another one."""
+
+        def made(profile="preview", **job):
+            """The command, the plan without the warnings, and the warnings."""
+            plan = h3mac.plan_job(stock.text(**job), profile, rng=random.Random(1), base=self.dir)
+            self.assertNotIn("skip", plan, plan.get("skip"))
+            with h3mac.using_model(job.get("model")):
+                cmd = [str(x) for x in h3mac.engine_cmd(plan, self.dir / "o.mp4", self.dir / "p.json")]
+                plan["says"] = h3mac.forwards(plan)
+            return cmd, dict(plan, warnings=None), plan["warnings"]
+
+        for mac in stock.MACS.values():
+            for model in ({}, {"model": "v3"}):
+                with self.everything_installed(*mac), mock.patch.object(h3mac, "fast_path_ready", lambda: True):
+                    for kw in ({}, {"aspect": "9:16"}, {"seconds": 10}, {"resolution": "720P"}, {"prompt": stock.SPOKEN}):
+                        with self.subTest(mac=mac, **model, **kw):
+                            kw = dict(model, **kw)
+                            default, two, four, eight = made(**kw), made(steps=2, **kw), made(steps=4, **kw), made(steps=8, **kw)
+                            self.assertEqual([x[1]["steps"] - 1 for x in (default, two, four, eight)], [2, 2, 4, 8])
+                            self.assertEqual(two, default)
+                            with mock.patch.object(h3mac, "fast_path_ready", lambda: False):
+                                self.assertEqual(four, made(**kw))
+                            self.assertIn("4 次 DiT", four[1]["says"])
+                            self.assertNotIn("fast_path", four[1])
+                            self.assertEqual(eight[:2], made(fast=False, **kw)[:2])
+                            self.assertFalse([w for w in eight[2] if "fast" in w])
+                            self.assertLess(default[1]["estimate_s"], four[1]["estimate_s"])
+                            self.assertLess(four[1]["estimate_s"], eight[1]["estimate_s"])
+                    self.assertEqual(made(steps=8, profile="quality", **model), made(profile="quality", **model))
+                    self.assertEqual(made(steps=4, seconds=15, **model), made(seconds=15, **model))   # what such a clip takes anyway
+                    self.assertEqual(any("18 GB" in w for w in made(steps=4, seconds=10, **model)[2]), mac[1] >= 128 and not model)   # a set's blocks stay
+                    self.assertEqual(made(steps=2, quick=True, **model), made(quick=True, **model))
+                    self.assertEqual(made(steps=2, fast=True, **model), made(**model))
+                    self.assertEqual(made(steps=4, fast=True, **model), made(steps=4, **model))       # true: only not the 8 steps
+                    self.assertEqual(made(steps=8, fast=False, **model), made(fast=False, **model))
+
+    def test_steps_that_cannot_be_are_refused_with_the_reason(self):
+        picture = {"id": "p", "type": "image", "prompt": "a cat", "steps": 4}
+        voice = {"id": "v", "type": "tts", "prompt": stock.SPOKEN, "steps": 4}
+        with self.everything_installed(*list(stock.MACS.values())[-1]), self.pictures(), mock.patch.object(h3mac, "fast_path_ready", lambda: True):
+            for model in ({}, {"model": "v3"}):
+                for profile, says, jobs in (
+                        ("preview", "只能寫 2、4 或 8", [stock.text(steps=x) for x in (0, 1, 3, 5, 9, -4, True, 4.0, "4", None, [4])]),
+                        ("preview", "只能用在純文字", [stock.text(steps=4, mode="frames", first="pic.png"), stock.text(steps=4, mode="ref"),
+                                                 {k: v for k, v in stock.text(steps=4).items() if k != "mode"},
+                                                 stock.text(steps=4, drive_audio="voice.wav"), stock.text(steps=4, extend="clip.mp4"), picture, voice]),
+                        ("preview", '"fast": false', [stock.text(steps=n, fast=False) for n in (2, 4)]),
+                        ("preview", '"fast": true', [stock.text(steps=8, fast=True)]),
+                        ("preview", '"quick": true', [stock.text(steps=n, quick=True) for n in (4, 8)]),
+                        ("quality", "quality", [stock.text(steps=n) for n in (2, 4)]),
+                        ("preview", "480P 或 720P、5～10 秒", [stock.text(steps=2, seconds=s) for s in (3, 12, 15)])):
+                    for job in jobs:
+                        with self.subTest(says, **job):
+                            self.assertIn(says, h3mac.plan_job(dict(job, **model), profile, base=self.dir)["skip"])
+            with mock.patch.object(h3mac, "fast_path_ready", lambda: False):
+                self.assertIn("setup", h3mac.plan_job(stock.text(steps=2), "preview", base=self.dir)["skip"])
+
     def test_the_4bit_voice_model_is_the_official_ones(self):
         """tts_q4_ready itself, with every file of the 4-bit DiT there: only the official video model speaks with it."""
         make_set(self.models, "words", parts=["text_encoder"])
@@ -339,11 +398,11 @@ class Around(unittest.TestCase):
             self.assertIn(says, out.getvalue())
 
     def test_the_other_routes_name_the_fields_that_only_the_mac_reads(self):
-        jobs = [stock.text(id="a", quick=True, from_clip=False), stock.text(id="b", quick=True, extend_from="latent"),
+        jobs = [stock.text(id="a", quick=True, from_clip=False), stock.text(id="b", quick=True, steps=2, extend_from="latent"),
                 {"id": "c", "type": "tts", "pronounce": {"x": "y"}}]
         with contextlib.redirect_stdout(io.StringIO()) as out:
             h3run.mac_models_only({"jobs": jobs})
-        self.assertEqual([line.split("：")[0] for line in out.getvalue().splitlines()], ["⚠️ a、b 寫了 quick", "⚠️ b 寫了 extend_from", "⚠️ c 寫了 pronounce"])
+        self.assertEqual([line.split("：")[0] for line in out.getvalue().splitlines()], ["⚠️ a、b 寫了 quick", "⚠️ b 寫了 steps", "⚠️ b 寫了 extend_from", "⚠️ c 寫了 pronounce"])
 
     def test_the_page_and_mcp_pass_the_choice_on(self):
         job = h3ui.build_job("text", {"prompt": "x", "model": "v3"}, lambda field: [])[0]

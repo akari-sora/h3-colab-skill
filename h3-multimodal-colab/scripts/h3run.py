@@ -34,7 +34,7 @@ GPUS = ("L4", "G4", "A100", "H100")   # colab-cli turns an unknown name into A10
 TYPES = ("image", "video", "tts")
 # every field of a job that some part of the skill reads (references/manifest.md); any other name is a mistake
 FIELDS = ("id", "type", "prompt", "inputs", "aspect", "size", "mode", "first", "last", "from_clip", "extend", "extend_from", "drive_audio",
-          "seconds", "resolution", "intensity", "fast", "quick", "model_set", "model", "voices", "lead_in", "pronounce", "seed", "timeout")
+          "seconds", "resolution", "intensity", "fast", "quick", "steps", "model_set", "model", "voices", "lead_in", "pronounce", "seed", "timeout")
 # the same for the manifest itself; name: a label for people, nothing reads it
 TOP = ("jobs", "gpu", "stop_on_error", "model_set", "model", "install_pictures", "name")
 PREFIX = "h3skill-"
@@ -216,7 +216,7 @@ def load_manifest(path):
     return m, base
 
 
-MAC_ONLY = ("quick", "from_clip", "extend_from", "pronounce")   # and "model", which mac_models_only names on its own
+MAC_ONLY = ("quick", "steps", "from_clip", "extend_from", "pronounce")   # and "model", which mac_models_only names on its own
 
 
 def mac_models_only(m):
