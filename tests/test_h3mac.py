@@ -1848,9 +1848,14 @@ class FastPath(unittest.TestCase):
                         same, want = made(job, profile)
                         self.assertEqual((cmd, plan["estimate_s"]), (want, same["estimate_s"]))
                         self.assertEqual([w for w in plan["warnings"] if w not in same["warnings"]],
-                                         ["quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法"])
+                                         [h3mac.QUICK_ONLY])
                 self.assertEqual(made(dict(quick=False)), made({}))
-                self.assertIn("quick", h3mac.plan_job(text_job(quick="yes"), "preview")["skip"])
+                self.assertIn("setup", " ".join(made(dict(quick=True, fast=False))[0]["warnings"]))
+                for wrong in (dict(quick="yes"), dict(quick=1, drive_audio="voice.wav")):
+                    self.assertIn("quick", h3mac.plan_job(text_job(**wrong), "preview")["skip"])
+            with unittest.mock.patch.object(h3mac, "fast_path_ready", lambda: False):   # the right size, but no weights: another reason
+                said = made(dict(quick=True))[0]["warnings"]
+                self.assertTrue([w for w in said if "setup" in w] and h3mac.QUICK_ONLY not in said, said)
         finally:
             h3mac.ENGINE = engine
             shutil.rmtree(home, ignore_errors=True)

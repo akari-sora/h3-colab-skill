@@ -147,6 +147,7 @@ REF_DOWNLOAD_GB = 78  # the Ref2VA DiT and the three LoRAs, downloaded and conve
 # the worst scene found, a face had up to eight dots at 1.0 (more in 10 s than in 5 s), up to four at 0.85, none at 0.7.
 FAST_LORA_SCALE = "0.7"
 FAST_DRAFT_OLD = {(864, 480): "448x256", (480, 864): "256x448"}
+QUICK_ONLY = "quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法"
 # "quick": true in a job asks for the recipe from before: the small draft, the LoRA at full strength, the sound from the two steps
 # plus one more forward of its own (the engine's --preset fast-24gb). For a first look at a scene: about a third less time (engine,
 # medians of three taken in turn: M6 24 GB 84.5 s against 131.8, M5 Ultra 19.1 against 27.7), with the dots, the rumble and the
@@ -1739,14 +1740,14 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         return plan_image(job, base, rng, batch_ids)
     if t != "video":
         return {"skip": SKIP[t]}
+    if not isinstance(job.get("quick", False), bool):
+        return {"skip": "quick 只能寫 true 或 false（true：比較快的試拍，臉和聲音比較粗）"}
     if job.get("drive_audio"):
         return plan_drive_job(job, profile, rng, base, batch_ids)
     if mode not in ("text", "frames", "first_last", "ref"):
         return {"skip": f"未知的 mode：{mode}"}
     if not isinstance(job.get("from_clip", False), bool):
         return {"skip": "from_clip 只能寫 true 或 false（true：首格是前一支片子的最後一格）"}
-    if not isinstance(job.get("quick", False), bool):
-        return {"skip": "quick 只能寫 true 或 false（true：比較快的試拍，臉和聲音比較粗）"}
     p = dict(PROFILES[profile])
     warnings = []
     images, task, prompt = [], "T2VA", job["prompt"]
@@ -1799,9 +1800,11 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     if abs(frames / 24 - seconds) > 0.25:
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
     fast = refs is None and not images and takes_fast_path(job, profile, p, width, height, frames)
-    quick = bool(job.get("quick")) and fast and (width, height) in FAST_DRAFT_OLD and frames == 124
+    measured = mode == "text" and profile == "preview" and (width, height) in FAST_DRAFT_OLD and frames == 124
+    quick = bool(job.get("quick")) and fast and measured
     if job.get("quick") and not quick:
-        warnings.append("quick: true 只用在純文字、480P 的 16:9 或 9:16、5 秒的 preview：這一段照平常的做法")
+        warnings.append("quick: true 要用快速路徑的兩份權重（跑 setup 會準備），也不能設 H3MAC_FAST_PATH=0 或 fast: false：這一段照平常的做法"
+                        if measured else QUICK_ONLY)
     import h3mac_audio as A
     if seconds < 5:
         warnings.append("短於 5 秒：引擎文件只寫 5–15 秒，短片沒有在這台 Mac 上驗證過")
@@ -1945,6 +1948,8 @@ def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
         warnings.append("inputs 裡沒有用 @ 點名的素材沒有用到：" + "、".join(g["unused_inputs"]))
     if job.get("intensity", "off") != "off":
         warnings.append(f"intensity={job['intensity']}：動作 LoRA 只有 ComfyUI 版有，這一段照 off 生成")
+    if job.get("quick"):
+        warnings.append(QUICK_ONLY)
     if g["drive_seconds"] and g["drive_seconds"] > seconds + 0.05:
         warnings.append(f"錄音 {g['drive_seconds']:.2f} 秒，這一段只用前 {seconds:g} 秒（最長 {G.DRIVE_MAX_SECONDS:g} 秒）")
     if not re.search(r"<Audio \d+>", g["final_prompt"]):
