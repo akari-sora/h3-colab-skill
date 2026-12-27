@@ -3,14 +3,17 @@
 
   python3 -m unittest discover -s tests          (or: uv run --no-project --python 3.12 python -m unittest ...)
 """
+import array
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,9 +24,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TMP_HOME = tempfile.mkdtemp(prefix="h3mac-home-")
+os.environ.pop("H3MAC_PROFILE", None)
 os.environ["H3MAC_HOME"] = TMP_HOME  # before the import: run() takes its lock there, never in the real ~/h3
 sys.path.insert(0, str(ROOT / "h3-multimodal-colab" / "scripts"))
 import h3mac  # noqa: E402
+sys.path.insert(0, str(ROOT / "h3-multimodal-colab" / "remote"))
+import remote_job  # noqa: E402
 
 PROMPT = "A lighthouse keeper climbs a spiral staircase at dusk, warm lamp light, slow push-in, waves outside."
 
@@ -31,6 +37,29 @@ PROMPT = "A lighthouse keeper climbs a spiral staircase at dusk, warm lamp light
 def text_job(**kw):
     return dict({"id": "shot01", "type": "video", "mode": "text", "prompt": PROMPT, "seconds": 5,
                  "aspect": "16:9", "resolution": "480P", "seed": 7}, **kw)
+
+
+def without(cmd, *flags):
+    """The command without these flags and their values."""
+    out = list(cmd)
+    for flag in flags:
+        while flag in out:
+            del out[out.index(flag):out.index(flag) + 2]
+    return out
+
+
+def write_adapter(folder):
+    """A converted LoRA of two small files, with the parts of its manifest that the skill reads."""
+    shutil.rmtree(folder, ignore_errors=True)
+    (folder / "shards").mkdir(parents=True)
+    shards = []
+    for i in range(2):
+        data = str(i).encode() * 10
+        (folder / "shards" / str(i)).write_bytes(data)
+        shards.append({"file": f"shards/{i}", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    (folder / "adapter.safetensors.index.json").write_text(json.dumps({"weight_map": {f"w{i}": f"shards/{i}" for i in range(2)}}))
+    (folder / "conversion_manifest.json").write_text(json.dumps({"output": {
+        "streaming_index": "adapter.safetensors.index.json", "streaming_shards": shards}}))
 
 
 class Plan(unittest.TestCase):
@@ -100,7 +129,7 @@ class Plan(unittest.TestCase):
 
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
 class Reference(unittest.TestCase):
-    """mode ref (Ref2VA) and extend, with the weights check stubbed (no 68 GB on a test machine)."""
+    """mode ref (Ref2VA) and extend, with the weights check stubbed (no 70 GB on a test machine)."""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="h3mac-ref-"))
@@ -235,13 +264,299 @@ class Reference(unittest.TestCase):
         self.assertNotIn("deferred", p)
         self.assertEqual(p["extend_src"]["path"], str(out / "shot00.mp4"))
 
+    def extend_run(self, extend, name, knows=True, canvas=(480, 864), extend_from="latent"):
+        """One extend job with a stand-in engine that writes its clip and its tail; returns (its arguments, the result)."""
+        engine = self.dir / "engine" / "minimax_h3_mlx" / "generate_cli.py"
+        engine.parent.mkdir(parents=True, exist_ok=True)
+        engine.write_text('parser.add_argument("--hold-tail")' if knows else "", encoding="utf-8")
+        head = json.dumps({"__metadata__": {"format": "h3-clip-tail-1"}, "video": {"dtype": "F32", "data_offsets": [4, 8],
+                           "shape": [1, 24, 7, canvas[1] // 16, canvas[0] // 16]}, "audio": {"dtype": "F32",
+                           "data_offsets": [0, 4], "shape": [2, 32, 37]}}).encode()
+        (self.dir / "new.tail").write_bytes(len(head).to_bytes(8, "little") + head + b"\0" * 8)
+        fake = self.dir / "fake.py"
+        fake.write_text("import json, shutil, sys\na = sys.argv\njson.dump(a, open(a[1], 'w'))\n"
+                        "shutil.copy(a[2], a[a.index('--output') + 1])\n"
+                        "if '--save-tail' in a: shutil.copy(a[3], a[a.index('--save-tail') + 1])\n", encoding="utf-8")
+        job = self.ref_job(id=name, inputs=["lin.png"], prompt="@圖片1 keeps walking.", **({"extend": extend} if extend else {}),
+                           **({"extend_from": extend_from} if extend and extend_from else {}))
+        work, out, seen = self.dir / ".h3mac", self.dir / "out", self.dir / "argv.json"
+        out.mkdir(exist_ok=True)
+        real, old = h3mac.engine_cmd, h3mac.ENGINE
+        h3mac.ENGINE = self.dir / "engine"
+        plan = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=["shot00", "shot01", name])
+        plan["profile_name"] = "preview"
+        h3mac.engine_cmd = lambda *a: [sys.executable, "-I", str(fake), str(seen), str(self.dir / "prev.mp4"),
+                                       str(self.dir / "new.tail")] + real(*a)[2:]
+        try:
+            with unittest.mock.patch.object(h3mac, "join_jumps", lambda *a: False):   # the stand-in goes on with any picture
+                res = h3mac.run_job(job, plan, work, out, 0.0)
+        finally:
+            h3mac.engine_cmd, h3mac.ENGINE = real, old
+        self.assertEqual(res["status"], "done", res)
+        return json.loads(seen.read_text(encoding="utf-8")), res
+
+    def test_an_extension_continues_from_the_latent_of_a_clip_made_here(self):
+        argv, res = self.extend_run(None, "shot00")
+        self.assertIn("--save-tail", argv)
+        self.assertNotIn("continued_from", res)
+        first = self.dir / "out" / "shot00.mp4"
+        tails = self.dir / ".h3mac" / "tails"
+        kept = tails / f"{h3mac.sha256_file(first)}.safetensors"
+        self.assertEqual([t.name for t in tails.iterdir()], [kept.name])
+        for name, source in (("shot01", "shot00"), ("shot02", "shot01")):  # and a chain: from the joined clip's own end
+            argv, res = self.extend_run(source, name)
+            made = self.dir / "out" / f"{source}.mp4"
+            self.assertEqual(argv[argv.index("--hold-tail") + 1],
+                             str((tails / f"{h3mac.sha256_file(made)}.safetensors").resolve()))
+            self.assertNotIn("--context-video", argv)
+            self.assertEqual(res["continued_from"], "latent")
+            self.assertIn("--sdpa-out-concat", argv)
+            for made in (f"{name}.mp4", f"{name}_part.mp4"):
+                self.assertTrue((tails / f"{h3mac.sha256_file(self.dir / 'out' / made)}.safetensors").is_file(), made)
+        self.assertEqual(list((self.dir / ".h3mac").glob("*.tail.safetensors")), [])
+
+    def test_without_a_fitting_latent_the_frames_are_pinned_as_before(self):
+        self.extend_run(None, "shot00")
+        edited = self.dir / "edited.mp4"
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-i", str(self.dir / "out/shot00.mp4"), "-c", "copy", "-t", "4",
+                        str(edited)], check=True)
+        def pinned(argv, res):
+            self.assertIn("--context-video", argv)
+            self.assertNotIn("--hold-tail", argv)
+            self.assertEqual(res["continued_from"], "pixels")
+            self.assertIn("--sdpa-out-concat", argv)   # the same-output switches, like every Ref2VA clip
+        pinned(*self.extend_run("edited.mp4", "shot01"))
+        pinned(*self.extend_run("shot00", "shot01", extend_from=None))     # the default
+        with unittest.mock.patch.dict(os.environ, {"H3MAC_EXTEND": "latent"}):
+            pinned(*self.extend_run("shot00", "shot01", extend_from="pixels"))   # what the job says comes first
+            self.assertEqual(self.extend_run("shot00", "shot01", extend_from=None)[1]["continued_from"], "latent")
+        wrong = h3mac.plan_job(self.ref_job(extend="out/shot00.mp4", extend_from="latnet"), "preview", base=self.dir)
+        self.assertIn("extend_from", wrong["skip"])
+        argv, res = self.extend_run("shot00", "shot01", knows=False)  # an engine from before the switch
+        pinned(argv, res)
+        self.assertNotIn("--save-tail", argv)
+        self.extend_run(None, "shot00", canvas=(864, 480))
+        pinned(*self.extend_run("shot00", "shot01"))  # another size
+        tail = self.dir / ".h3mac" / "tails" / f"{h3mac.sha256_file(self.dir / 'out/shot00.mp4')}.safetensors"
+        whole = tail.read_bytes()
+        self.assertIsNotNone(h3mac.tail_canvas(tail))
+        deep = b"[" * 60000
+        for damaged in (b"", b"\x05\0\0\0\0\0\0\0[1,2]", b"\xff" * 40, whole[:-1], whole + b"x",
+                        whole[:-4] + b"\xff" * 4,   # a value that is no number: the engine would refuse it
+                        whole.replace(b"h3-clip-tail-1", b"h3-clip-tail-2"), len(deep).to_bytes(8, "little") + deep):
+            tail.write_bytes(damaged)
+            self.assertIsNone(h3mac.tail_canvas(tail), damaged[:40])
+
+    def test_a_tail_that_cannot_be_kept_costs_no_clip(self):
+        (self.dir / ".h3mac").mkdir(exist_ok=True)
+        (self.dir / ".h3mac" / "tails").write_text("a file where the folder should be", encoding="utf-8")
+        _, res = self.extend_run(None, "shot00")   # extend_run asserts that it is done
+        self.assertIn("結尾資料沒有存好", res["warning"])
+        self.assertTrue((self.dir / "out" / "shot00.mp4").is_file())
+
+    def test_a_full_disk_leaves_no_part_of_a_tail(self):
+        def full(src, dst):
+            Path(dst).write_bytes(b"part")
+            raise OSError(28, "No space left on device")
+        with unittest.mock.patch.object(h3mac.shutil, "copy", full):
+            tail, clip = self.dir / "a.tail.safetensors", self.dir / "a.mp4"
+            clip.write_bytes(b"clip")
+            tail.write_bytes(b"a tail")
+            with unittest.mock.patch.object(h3mac, "tail_canvas", lambda p: (480, 864)):
+                self.assertIn("No space left", h3mac.keep_tail(tail, self.dir / ".h3mac", [clip]))
+        self.assertEqual(list((self.dir / ".h3mac" / "tails").iterdir()), [])
+        self.assertFalse(tail.exists())
+        tail.write_bytes(b"\x40\0\0\0\0\0\0\0{")   # the engine could only write half of it
+        self.assertIn("檔案不完整", h3mac.keep_tail(tail, self.dir / ".h3mac", [clip]))
+        self.assertEqual(list((self.dir / ".h3mac" / "tails").iterdir()), [])
+
+    def test_a_latent_that_was_asked_for_and_is_not_there_is_said(self):
+        self.extend_run(None, "shot00", canvas=(864, 480))
+        said = {}
+        with unittest.mock.patch.object(h3mac, "engine_holds_tails", lambda: True):
+            for want in ("latent", "pixels", None):
+                job = self.ref_job(inputs=["lin.png"], extend="out/shot00.mp4", prompt="@圖片1 walks on.", **({"extend_from": want} if want else {}))
+                said[want] = [w for w in h3mac.plan_job(job, "preview", base=self.dir)["warnings"] if "extend_from" in w]
+        self.assertEqual({k: len(v) for k, v in said.items()}, {"latent": 1, "pixels": 0, None: 0})
+
+    def test_a_clip_that_was_remade_after_planning_is_planned_again(self):
+        self.extend_run(None, "shot00")
+        made, engine = self.dir / "out" / "shot00.mp4", h3mac.ENGINE
+        h3mac.ENGINE = self.dir / "engine"
+        try:
+            plan = h3mac.plan_job(self.ref_job(inputs=["lin.png"], extend="out/shot00.mp4", extend_from="latent",
+                                               prompt="@圖片1 keeps walking."), "preview", base=self.dir)
+            self.assertTrue(plan["hold_tail"])
+            self.assertFalse(h3mac.tail_changed(plan, self.dir / ".h3mac"))
+            subprocess.run([h3mac.ffmpeg_exe(), "-y", "-v", "error", "-i", str(self.dir / "prev.mp4"), "-t", "3", str(made)],
+                           check=True)
+            self.assertTrue(h3mac.tail_changed(plan, self.dir / ".h3mac"))
+            self.assertFalse(h3mac.tail_changed({"skip": "x"}, self.dir / ".h3mac"))
+        finally:
+            h3mac.ENGINE = engine
+
+    def test_a_clip_that_jumps_at_the_join_is_filmed_once_more_from_the_last_frames(self):
+        ff = h3mac.ffmpeg_exe()
+        self.extend_run(None, "shot00")
+        other = self.dir / "other.mp4"
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=white:size=480x864:rate=24:duration=2", "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=32000:duration=2", "-c:v", "libx264", "-c:a", "aac", str(other)], check=True)
+        source, still = self.dir / "out" / "shot00.mp4", self.dir / "still.mp4"
+        self.assertTrue(h3mac.join_jumps(source, other))
+        self.assertFalse(h3mac.join_jumps(other, other))              # a shot that stands still, goes on standing still
+        self.assertIsNone(h3mac.join_jumps(source, self.dir / "lin.png"))
+        subprocess.run([ff, "-v", "error", "-i", str(source), "-vf", "reverse", "-an", str(still)], check=True)
+        self.assertFalse(h3mac.join_jumps(source, still))             # goes on from the very same frame
+        for frames, jumps in ((7, True), (20, False)):                # another picture 7 frames later; a cut of its own much later
+            cut = self.dir / f"cut{frames}.mp4"
+            subprocess.run([ff, "-v", "error", "-i", str(still), "-i", str(other), "-filter_complex",
+                            f"[0:v]trim=end_frame={frames},setpts=PTS-STARTPTS[a];[1:v]trim=end_frame=30,setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1[v]",
+                            "-map", "[v]", str(cut)], check=True)
+            self.assertEqual(h3mac.join_jumps(source, cut), jumps)
+        tail = f"[0:v]trim=end_frame=30,setpts=PTS-STARTPTS"
+        for name, picture, jumps in (("flash", f"{tail},drawbox=color=white:t=fill:enable='eq(n,5)'[v]", False),   # one white frame
+                                     ("light", f"{tail},eq=brightness='min(0.4,n*0.02)':eval=frame[v]", False)):         # slowly brighter
+            clip = self.dir / f"{name}.mp4"
+            subprocess.run([ff, "-v", "error", "-i", str(still), "-filter_complex", picture, "-map", "[v]", str(clip)], check=True)
+            self.assertEqual(h3mac.join_jumps(source, clip), jumps, name)
+        dark = []
+        for k, clip in enumerate((source, self.dir / "cut7.mp4")):     # the same cut at a third of the light
+            dark.append(self.dir / f"dark{k}.mp4")
+            subprocess.run([ff, "-v", "error", "-i", str(clip), "-vf", "lutyuv=y=16+(val-16)/3", "-an", str(dark[-1])], check=True)
+        self.assertTrue(h3mac.join_jumps(*dark))
+        (self.dir / "engine" / "scripts").mkdir()
+        (self.dir / "engine" / "scripts" / "generate.py").write_text(
+            f"import json, os, shutil, sys\na = sys.argv\nopen({str(self.dir / 'runs.jsonl')!r}, 'a').write(json.dumps(a) + '\\n')\n"
+            f"if '--context-video' in a and os.path.exists({str(self.dir / 'broken')!r}): sys.exit(3)\n"
+            f"shutil.copy({str(other)!r} if '--hold-tail' in a else {str(self.dir / 'prev.mp4')!r}, a[a.index('--output') + 1])\n"
+            f"shutil.copy({str(self.dir / 'new.tail')!r}, a[a.index('--save-tail') + 1])\n", encoding="utf-8")
+        jobs = [self.ref_job(id=name, inputs=["lin.png"], extend=src, extend_from="latent", prompt="@圖片1 keeps walking.")
+                for name, src in (("shot01", "out/shot00.mp4"), ("shot02", "shot01"))]
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+
+        def batch(plan_job=h3mac.plan_job):
+            (self.dir / "runs.jsonl").unlink(missing_ok=True)
+            with unittest.mock.patch.object(h3mac, "ENGINE", self.dir / "engine"), unittest.mock.patch.object(h3mac, "check", lambda *a, **k: True), \
+                    unittest.mock.patch.object(h3mac, "PY", Path(sys.executable)), unittest.mock.patch.object(h3mac, "plan_job", plan_job):
+                h3mac.run(type("A", (), {"manifest": str(self.dir / "manifest.json"), "force": True, "confirmed": True, "profile": "preview"})())
+            runs = [json.loads(line) for line in (self.dir / "runs.jsonl").read_text().splitlines()]
+            res = json.loads((self.dir / "out" / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual([res[n]["status"] for n in ("shot01", "shot02")], ["done"] * 2)
+            self.assertTrue(res["shot01"]["join_jumped"])
+            return res, ["latent" if "--hold-tail" in r else "pixels" for r in runs]
+        res, runs = batch()
+        self.assertEqual(runs, ["latent", "pixels"] * 2)
+        self.assertEqual([res[n]["continued_from"] for n in ("shot01", "shot02")], ["pixels"] * 2)
+        (self.dir / "broken").touch()                                 # the second take fails: the first one is delivered
+        res, runs = batch()
+        self.assertEqual(runs, ["latent", "pixels", "latent"])        # shot02 goes on from the white picture, no jump
+        self.assertEqual([res[n]["continued_from"] for n in ("shot01", "shot02")], ["latent"] * 2)
+        self.assertIn("沒有重拍成功", res["shot01"]["warning"])
+        self.assertNotIn("join_jumped", res["shot02"])
+        def full(*a, **k):
+            raise subprocess.CalledProcessError(1, "ffmpeg")
+        with unittest.mock.patch.object(h3mac, "conform", full):      # or the source's last frames cannot be cut
+            res, runs = batch()
+        self.assertEqual(runs, ["latent"] * 2)
+        self.assertIn("沒有重拍成功", res["shot01"]["warning"])
+        real = h3mac.plan_job                                         # or it does not fit: more rows than the first
+        res, runs = batch(lambda j, *a, **k: {"skip": "too big"} if j["id"] in h3mac.RUN_STATE["pixels"] else real(j, *a, **k))
+        self.assertEqual(runs, ["latent"] * 2)
+        self.assertIn("沒有重拍成功", res["shot01"]["warning"])
+        self.assertEqual(h3mac.RUN_STATE["pixels"], set())
+        self.assertEqual(list((self.dir / ".h3mac").glob("*.tail.safetensors")), [])
+
+    def grey_clip(self, name, frames, first, sound, rate=24, size="64x64"):
+        """Frame n is grey level 40 + first + n (per 1/24 s); the sound is a tone of `sound` seconds, None: no track."""
+        ff, out = h3mac.ffmpeg_exe(), self.dir / name
+        track = [] if sound is None else ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=32000:duration={sound:.6f}"]
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+                        f"color=black:size={size}:rate={rate}:duration={frames / rate:.6f},format=yuv420p,"
+                        f"geq=lum='{40 + first}+floor(N*24/{rate})':cb=128:cr=128", *track,
+                        "-c:v", "libx264", "-qp", "0", "-c:a", "aac", str(out)], check=True)
+        return out
+
+    def greys(self, path):
+        return subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-i", str(path), "-vf", "scale=1:1,format=gray", "-f",
+                               "rawvideo", "-"], capture_output=True, check=True).stdout
+
+    def shown_at(self, path):
+        """When each frame is shown, in seconds, off the packets."""
+        out = subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f", "framecrc",
+                              "-"], capture_output=True, text=True, check=True).stdout
+        base = next(line.split()[-1] for line in out.splitlines() if line.startswith("#tb 0")).split("/")
+        return sorted(int(line.split(",")[2]) * int(base[0]) / int(base[1]) for line in out.splitlines() if line[0] != "#")
+
+    def test_joining_a_continued_clip_loses_and_repeats_no_frame_and_keeps_the_sound_in_place(self):
+        # the sound a little shorter or longer than the picture (the engine's own clips), much longer, much shorter, none
+        cases = ((124, 124 / 24 - 0.012), (124, 124 / 24 + 0.0083), (56, 56 / 24 - 0.04), (96, 96 / 24 + 0.9), (96, 1.0),
+                 (60, None))
+        for mac, (frames, sound) in itertools.product((h3mac, remote_job), cases):     # this Mac and the Colab job
+            with self.subTest(mode=mac.__name__, frames=frames, sound=sound):
+                first, out = self.grey_clip("a.mp4", frames, 0, sound), self.dir / "ab.mp4"
+                second = self.grey_clip("b.mp4", 34, frames, 34 / 24 + 0.0083)
+                mac.join_clips(first, second, out, 64, 64, sound is not None)
+                grey = self.greys(out)
+                self.assertEqual(len(grey), frames + 34)
+                steps = [b - a for a, b in zip(grey, grey[1:])]
+                self.assertTrue(all(1 <= d <= 2 for d in steps), steps)   # video levels: 255 / 219 per frame, none twice
+                self.assertAlmostEqual(grey[-1] - grey[0], (frames + 33) * 255 / 219, delta=1.5)
+                at = self.shown_at(out)                                   # no frame stands still at the join
+                self.assertLess(max(b - a for a, b in zip(at, at[1:])), 1.5 / 24)
+                self.assertEqual(len(at), frames + 34)
+                pcm = subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-i", str(out), "-f", "s16le", "-ac", "1", "-ar",
+                                      "48000", "-"], capture_output=True, check=True).stdout
+                self.assertAlmostEqual(len(pcm) / 2 / 48000, (frames + 34) / 24, delta=0.03)
+
+    def test_a_source_from_elsewhere_is_joined_at_the_clips_size_and_rate(self):
+        first = self.grey_clip("phone30.mp4", 90, 0, 3.2, rate=30, size="200x120")   # 3 s: 72 frames at 24 fps
+        second, out = self.grey_clip("b.mp4", 34, 72, 34 / 24), self.dir / "ab.mp4"
+        self.assertEqual(h3mac.frames_at_24(first), 72)
+        h3mac.join_clips(first, second, out, 64, 64)
+        self.assertEqual(h3mac.probe(out)[0], (64, 64))
+        self.assertEqual(h3mac.frames_at_24(out), 72 + 34)
+        self.assertGreaterEqual(self.greys(out)[72] - self.greys(out)[71], 1)
+
+    def test_a_picture_that_starts_after_its_sound_stays_in_time(self):
+        """As `ffmpeg -ss 2.5 -c copy` leaves a clip: the sound from 0, the picture later. A tone starts with grey level 60."""
+        ff, src, out = h3mac.ffmpeg_exe(), self.dir / "late.mp4", self.dir / "ab.mp4"
+        second = self.grey_clip("b.mp4", 34, 72, 34 / 24)
+        for mac, late in itertools.product((h3mac, remote_job), (0.0, 0.25, 1.0)):
+            with self.subTest(mode=mac.__name__, late=late):
+                tone = late + 20 / 24
+                subprocess.run([ff, "-y", "-v", "error", "-itsoffset", str(late), "-i", str(self.grey_clip("a.mp4", 72, 0, None)), "-f",
+                                "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={late + 3:.6f},"
+                                f"volume='gte(t,{tone:.6f})':eval=frame", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+                                str(src)], check=True)
+                mac.join_clips(src, second, out, 64, 64)
+                grey = self.greys(out)
+                self.assertEqual(len(grey), round(late * 24) + 72 + 34)
+                pcm = array.array("h", subprocess.run([ff, "-v", "error", "-i", str(out), "-f", "s16le", "-ac", "1", "-ar", "48000",
+                                                       "-"], capture_output=True, check=True).stdout)
+                heard = next(i for i, x in enumerate(pcm) if abs(x) > 1000) / 48000
+                shown = next(i for i, x in enumerate(grey) if x - grey[0] > 19.5 * 255 / 219) / 24
+                self.assertAlmostEqual(heard, shown, delta=0.06)
+
+    def test_the_tail_ends_on_the_sources_last_frame(self):
+        # the sound of a clip made here ends just before or after its last frame
+        for mac, sound in itertools.product((h3mac, remote_job), (124 / 24 - 0.012, 124 / 24, 124 / 24 + 0.0083, 1.0)):
+            with self.subTest(mode=mac.__name__, sound=sound):
+                src, tail = self.grey_clip("a.mp4", 124, 0, sound), self.dir / "tail.mp4"
+                mac.conform(src, tail, 64, 64, True, tail=3.0)
+                a, b = self.greys(src), self.greys(tail)
+                self.assertGreaterEqual(len(b), 22)               # one frame off is 1.16 levels in every frame
+                pcm = subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-i", str(tail), "-f", "s16le", "-ac", "1", "-ar", "48000",
+                                      "-"], capture_output=True, check=True).stdout   # the model takes the last second of the sound
+                self.assertAlmostEqual(len(pcm) / 2 / 48000, len(b) / 24, delta=0.045)
+                self.assertLess(sum(abs(x - y) for x, y in zip(a[-22:], b[-22:])) / 22, 0.5)
+
     def test_conform_and_join_make_one_longer_clip(self):
         tail, full = self.dir / "tail.mp4", self.dir / "full.mp4"
         h3mac.conform(self.dir / "prev.mp4", tail, 480, 864, True, tail=3.0)
         info, err = h3mac.media_check(tail)
         self.assertIsNone(err)
         self.assertAlmostEqual(info["duration"], 3.0, delta=0.15)
-        h3mac.join_clips(self.dir / "prev.mp4", tail, full)
+        h3mac.join_clips(self.dir / "prev.mp4", tail, full, 480, 864)
         info, err = h3mac.media_check(full)
         self.assertIsNone(err)
         self.assertAlmostEqual(info["duration"], 8.0, delta=0.2)
@@ -277,6 +592,21 @@ class TTS(unittest.TestCase):
 
     def job(self, **kw):
         return dict({"id": "line01", "type": "tts", "prompt": TTS_PROMPT, "seed": 5}, **kw)
+
+    def test_a_jobs_pronunciations_reach_only_the_spoken_text(self):
+        line = TTS_PROMPT.replace("今天的天氣很好，我們一起去公園散步吧。", "犇鑫科技幫你省錢。")
+        said = {"犇": "奔", "犇鑫": "奔新", "省钱": "省前"}
+        h3mac.tw2s_batch = lambda texts: [t.replace("幫", "帮").replace("錢", "钱") for t in texts]
+        plain = h3mac.plan_job(self.job(prompt=line), "preview", base=self.dir)
+        self.assertIn("犇鑫科技帮你省钱。", plain["prompt"])
+        p = h3mac.plan_job(self.job(prompt=line, pronounce=said), "preview", base=self.dir)
+        self.assertIn("奔新科技帮你省前。", p["prompt"])                 # after the conversion, the longest name first
+        self.assertEqual(p["prompt"].split("detailed_description")[0], plain["prompt"].split("detailed_description")[0])
+        self.assertEqual(p["seconds"], plain["seconds"])
+        h3mac.tw2s_batch = lambda texts: None                           # without OpenCC too
+        self.assertIn("奔新科技幫你省錢。", h3mac.plan_job(self.job(prompt=line, pronounce=said), "preview", base=self.dir)["prompt"])
+        for wrong in (["犇"], {"犇": 1}, "奔"):
+            self.assertIn("skip", h3mac.plan_job(self.job(prompt=line, pronounce=wrong), "preview", base=self.dir))
 
     def test_a_line_is_the_colab_prompt_on_a_32x32_sound_only_run(self):
         p = h3mac.plan_job(self.job(), "preview", base=self.dir)
@@ -416,6 +746,13 @@ class TTS(unittest.TestCase):
         self.assertAlmostEqual(h3mac.G.lead_cut(word, **h3mac.TTS_LEAD_CUT), 1.28, places=6)
         close = [q] * 50 + [l] * 38 + [q] * 44 + [l] * 3 + [q] * 20 + [l] * 150 + [q] * 50
         self.assertAlmostEqual(h3mac.G.lead_cut(close, **h3mac.TTS_LEAD_CUT), 1.28, places=6)
+        # a clipped 嗯 (0.11 s at 0.59 s, then 1.18 s of quiet, as measured): still the lead; a short first word
+        # followed by an ordinary pause (0.27 s) is not, and without short_lead nothing changes
+        short = [q] * 59 + [l] * 11 + [q] * 118 + [l] * 150 + [q] * 50
+        self.assertAlmostEqual(h3mac.G.lead_cut(short, **h3mac.TTS_LEAD_CUT), 1.84, places=6)
+        self.assertIsNone(h3mac.G.lead_cut(short, **{k: v for k, v in h3mac.TTS_LEAD_CUT.items() if k != "short_lead"}))
+        word = [q] * 59 + [l] * 11 + [q] * 27 + [l] * 150 + [q] * 50
+        self.assertIsNone(h3mac.G.lead_cut(word, **h3mac.TTS_LEAD_CUT))
 
 
 @unittest.skipUnless(h3mac.ffmpeg_exe(), "no ffmpeg on this machine")
@@ -459,6 +796,12 @@ class Drive(unittest.TestCase):
         self.assertEqual(len([c for c in cmd if c == "--ref-image"]), 1)
         self.assertEqual(cmd[cmd.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))
         self.assertIn("--require-muxed-mp4", cmd)
+        import h3mac_audio as A
+        with unittest.mock.patch.object(h3mac, "int8_ready", lambda: True), \
+                unittest.mock.patch.object(A, "ref_w8a8_on", lambda h: True):
+            five = h3mac.plan_job(self.job(drive_audio="song.wav", seconds=5), "preview", base=self.dir)
+        self.assertEqual(five["seconds"], 5)
+        self.assertAlmostEqual(five["estimate_s"], 277, delta=12)   # M6 24 GB, W8A8 store: 277 s measured
         s = " ".join(cmd)                                          # the same-output speedups, with their caches
         self.assertIn(" ".join(h3mac.DRIVE_SAME_OUTPUT), s)
         self.assertIn(" ".join(h3mac.DRIVE_FAST_VAE), s)
@@ -481,7 +824,7 @@ class Drive(unittest.TestCase):
         self.assertNotIn("--drive-audio", plain)
         # the bit-identical switches, as above, without the 6 GB buffer cache: 10 s is over DIT_CACHE_MAX_ROWS
         self.assertIn(" ".join(h3mac.sized(h3mac.DRIVE_SAME_OUTPUT, {"dit_cache": False})), " ".join(plain))
-        for flag in ("--video-vae-w8a8", "--dit-resident-gb"):     # no W8A8 store here; blocks are kept for drive only
+        for flag in ("--video-vae-tight-tiles", "--dit-resident-gb"):  # no W8A8 store here; blocks are kept for drive only
             self.assertNotIn(flag, plain)
 
     def test_text_mode_drive_has_only_the_recording_as_reference(self):
@@ -492,6 +835,8 @@ class Drive(unittest.TestCase):
         self.assertNotIn("--ref-image", cmd)
         self.assertIn("--drive-audio", cmd)
         self.assertEqual(len([c for c in cmd if c == "--ref-audio"]), 1)
+        self.assertEqual((p["steps"], cmd[cmd.index("--steps") + 1]), (5, "5"))   # four forwards of the 4-step adapter: two spoil the face
+        self.assertFalse(any("pdmd" in str(c) for c in cmd))
 
     def test_a_voice_line_of_the_same_batch_drives_a_clip(self):
         """tts -> drive_audio in one batch: "@line01" is planned once out/line01.wav exists (deferred before)."""
@@ -624,8 +969,12 @@ class Command(unittest.TestCase):
         s = " ".join(cmd)
         self.assertEqual(cmd[2], PROMPT)  # the prompt is one argv item, never split by a shell
         for flag in ("--checkpoint", "--transformer", "--text-encoder", "--turbo-lora", "--low-memory",
-                     "--stream-blocks", "--require-muxed-mp4", "--forward-profile-json", "--ffmpeg"):
+                     "--stream-blocks", "--require-muxed-mp4", "--ffmpeg"):
             self.assertIn(flag, cmd)
+        self.assertNotIn("--forward-profile-json", cmd)         # it costs time: only for whoever measures the engine
+        with unittest.mock.patch.dict(os.environ, H3MAC_PROFILE="1"):
+            self.assertEqual(h3mac.engine_cmd(plan, Path("/x/out.mp4"), Path("/x/p.json")),
+                             cmd[:cmd.index("--output")] + ["--forward-profile-json", "/x/p.json"] + cmd[cmd.index("--output"):])
         p = h3mac.PROFILES["quality"]
         self.assertIn(f"--steps {p['steps']}", s)
         self.assertIn(f"--stream-block-group-size {p['group']}", s)
@@ -819,7 +1168,9 @@ class Caps(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", str(ROOT / "h3-multimodal-colab" / "scripts" / "h3mac.py"), "caps"],
                              capture_output=True, text=True, env=dict(os.environ, H3MAC_HOME=TMP_HOME), timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("types", json.loads(out.stdout))
+        said = json.loads(out.stdout)
+        self.assertIn("types", said)
+        self.assertIn("from_clip", said["job_fields"])   # what this version reads: an older skill refuses a field it does not know
 
 
 class Pins(unittest.TestCase):
@@ -878,6 +1229,155 @@ class Check(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("model-00001.safetensors", out.getvalue())  # the shard the index names is missing
 
+    def test_check_names_the_three_forwards_only_where_they_run(self):
+        import contextlib, io
+        engine, home = h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-chk-"))
+
+        def says(text='"--sigmas-video" "--sharpen" "--sound-lora" "--picture-prompt"', ready=True, **env):
+            h3mac.ENGINE, out = FastPath.engine_with(home, text), io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                    unittest.mock.patch.object(h3mac, "adapter_ready", lambda folder, hashes=False: ready):
+                h3mac.check()
+            self.assertEqual("⚠️ 引擎太舊，不認得 --picture-prompt" in out.getvalue(), ready and "picture-prompt" not in text)
+            return "✅ 照片開頭" in out.getvalue(), "⚠️ 照片開頭" in out.getvalue()
+        try:
+            self.assertEqual(says(), (True, False))
+            self.assertEqual(says('"--sigmas-video" "--sharpen" "--sound-lora"'), (False, False))
+            self.assertEqual(says(ready=False), (False, True))
+            for off in (dict(H3MAC_PICTURE_TURBO="0"), dict(H3MAC_FAST_PATH="0"), dict(text="")):
+                self.assertEqual(says(**off), (False, False), off)
+        finally:
+            h3mac.ENGINE = engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def setup_adapters(self, sh, prepare=lambda old, new: None):
+        """setup with everything but the two reference adapters replaced -> (models folder, messages, later steps)."""
+        import h3mac_audio
+        models, said, built = Path(tempfile.mkdtemp(prefix="h3mac-setup-")), [], []
+        self.addCleanup(shutil.rmtree, models)
+        old, new = models / "v0.1", models / "v1.0"
+        prepare(old, new)
+        source = {"repo": "r", "revision": "0", "file": "lora", "sha256": hashlib.sha256(b"lora").hexdigest()}
+        with unittest.mock.patch.multiple(
+                h3mac, MODELS=models, REF_TURBO=old, REF_TURBO_VIDEO=new, REF_TURBO_SOURCE=source,
+                REF_TURBO_VIDEO_SOURCE=source, FFMPEG=Path(__file__), sh=lambda cmd, **kw: sh([str(a) for a in cmd], models),
+                say=said.append, uv_exe=lambda: "uv", install_engine=lambda: None, licence=lambda **kw: None,
+                build_fast_weights=lambda env=None: built.append("fast"), build_tts_q4=lambda: built.append("tts"),
+                image_engine_ready=lambda: False, check=lambda *a, **k: True), \
+                unittest.mock.patch.object(h3mac_audio, "build_ref_w8a8", lambda c: built.append("w8a8")):
+            h3mac.setup(None)
+        return models, said, built
+
+    @staticmethod
+    def adapter_tools(cmd, models):
+        """The download and the converter of setup; like the real one, this converter refuses a folder with files in it."""
+        if "download" in cmd and "lora" in cmd:
+            (models / "comfy-loras").mkdir(exist_ok=True)
+            (models / "comfy-loras" / "lora").write_bytes(b"lora")
+        elif "--output-dir" in cmd:
+            out = Path(cmd[cmd.index("--output-dir") + 1])
+            if out.exists() and any(out.iterdir()):
+                raise subprocess.CalledProcessError(2, "convert")
+            write_adapter(out)
+
+    def test_a_stopped_or_incomplete_adapter_conversion_is_done_again(self):
+        def stopped(old, new):              # the converter was stopped before its manifest
+            write_adapter(old)
+            write_adapter(new)
+            (new / "conversion_manifest.json").unlink()
+
+        def missing(old, new):
+            write_adapter(old)
+            write_adapter(new)
+            (new / "shards" / "1").unlink()
+
+        def damaged(old, new):              # the right size, wrong bytes; the needed v0.1 this time
+            write_adapter(old)
+            write_adapter(new)
+            (old / "shards" / "0").write_bytes(b"X" * 10)
+
+        def leftover(old, new):             # stopped by a kill: the temporary folder is still there
+            write_adapter(old)
+            write_adapter(new.with_name("v1.0.tmp"))
+
+        def a_file(old, new):               # a file, or a link to a folder, where a folder belongs
+            write_adapter(old)
+            new.write_text("x")
+            new.with_name("v1.0.tmp").write_text("x")
+
+        def a_link(old, new):
+            write_adapter(old)
+            write_adapter(old.with_name("elsewhere"))
+            (old.with_name("elsewhere") / "shards" / "1").unlink()
+            new.symlink_to(old.with_name("elsewhere"))
+        for prepare in (stopped, missing, damaged, leftover, a_file, a_link):
+            with self.subTest(prepare.__name__):
+                models, said, built = self.setup_adapters(self.adapter_tools, prepare)
+                self.assertTrue(all(h3mac.adapter_ready(models / v, hashes=True) for v in ("v0.1", "v1.0")), said)
+                self.assertFalse((models / "v1.0.tmp").exists() or (models / "v0.1.tmp").exists())
+                self.assertEqual(sum("已經轉好了" in s for s in said), 1, said)
+                self.assertEqual(built, ["fast", "tts", "w8a8"])
+
+    def test_an_adapter_with_missing_files_is_not_ready(self):
+        with tempfile.TemporaryDirectory(prefix="h3mac-adapter-") as d:
+            a = Path(d) / "a"
+            self.assertFalse(h3mac.adapter_ready(a))
+            write_adapter(a)
+            self.assertTrue(h3mac.adapter_ready(a) and h3mac.adapter_ready(a, hashes=True))
+            (a / "shards" / "1").write_bytes(b"X" * 10)
+            self.assertTrue(h3mac.adapter_ready(a))                      # the quick check looks at names and sizes
+            self.assertFalse(h3mac.adapter_ready(a, hashes=True))
+            (a / "shards" / "1").write_bytes(b"1")
+            self.assertFalse(h3mac.adapter_ready(a))
+            write_adapter(a)
+            (a / "adapter.safetensors.index.json").unlink()
+            self.assertFalse(h3mac.adapter_ready(a))
+            for index in ("", "{}", '{"weight_map": []}', '{"weight_map": {"w0": "shards/0"}}'):   # empty, or cut short
+                write_adapter(a)
+                (a / "adapter.safetensors.index.json").write_text(index)
+                self.assertFalse(h3mac.adapter_ready(a, hashes=True))
+            write_adapter(a)
+            (a / "conversion_manifest.json").write_text("{}")
+            self.assertFalse(h3mac.adapter_ready(a))
+
+    def test_setup_goes_on_without_the_v1_reference_adapter(self):
+        """v1.0 is optional (clips then take v0.1): its failed download must not stop the steps after it."""
+        def offline(cmd, models):
+            if "download" in cmd and "lora" in cmd:
+                raise subprocess.CalledProcessError(1, "hf")
+
+        def no_file(cmd, models):           # the download reports success, the file is not there
+            pass
+        with self.assertRaises(subprocess.CalledProcessError):          # v0.1 is needed
+            self.setup_adapters(offline)
+
+        def damaged(cmd, models):
+            self.adapter_tools(cmd, models)
+            if "download" in cmd and "lora" in cmd:
+                (models / "comfy-loras" / "lora").write_bytes(b"damaged")
+        for sh in (offline, no_file, damaged):
+            with self.subTest(sh.__name__):
+                models, said, built = self.setup_adapters(sh, lambda old, new: write_adapter(old))
+                self.assertFalse((models / "comfy-loras" / "lora").exists() or (models / "v1.0").exists())
+                self.assertEqual(built, ["fast", "tts", "w8a8"])
+                self.assertTrue(any("v1.0 沒有裝好" in s for s in said), said)
+
+    def test_setup_leaves_out_an_adapter_that_is_switched_off(self):
+        said, asked = {}, {}
+        for name, value in (("", ""), ("H3MAC_REF_TURBO", "v0.1"), ("H3MAC_PICTURE_TURBO", "0"), ("H3MAC_FAST_PATH", "0")):
+            tried = asked[name] = []
+
+            def sh(cmd, models):
+                if "download" in cmd:
+                    tried.append(cmd[cmd.index("download") + 2])
+                self.adapter_tools(cmd, models)
+            with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: value} if name else {}):
+                _, said[name], _ = self.setup_adapters(sh, lambda old, new: write_adapter(old))
+        picture = h3mac.PICTURE_TURBO_SOURCE["file"]
+        self.assertEqual([("lora" in asked[n], picture in asked[n]) for n in asked], [(True, True), (False, True), (True, False), (True, False)])
+        self.assertIn("   v1.0 不準備：設了 H3MAC_REF_TURBO=v0.1", said["H3MAC_REF_TURBO"])
+        self.assertIn(f"   {h3mac.PICTURE_TURBO} 不準備：設了 H3MAC_FAST_PATH=0", said["H3MAC_FAST_PATH"])
+
 
 class Interrupt(unittest.TestCase):
     def test_sigterm_stops_the_engine_and_records_the_job(self):
@@ -928,10 +1428,15 @@ class Wait(unittest.TestCase):
         try:
             t0 = time.time()
             res = h3mac.run_job(text_job(), plan, d, d, t0)
+            self.assertLess(time.time() - t0, 3)
+            small = h3mac.run_job(text_job(), dict(plan, small_start=(576, 320, 1)), d, d, time.time())
+            told = h3mac.run_job(text_job(), dict(plan, picture_prompt="She smiles."), d, d, time.time())
         finally:
             h3mac.engine_cmd = orig
-        self.assertLess(time.time() - t0, 3)
         self.assertEqual(res["status"], "error")  # no clip was written
+        self.assertEqual((res["first_canvas"], small["first_canvas"]), ("864x480", "576x320"))
+        self.assertEqual((res["first_canvas_forwards"], small["first_canvas_forwards"]), (0, 1))
+        self.assertEqual((res.get("picture_prompt"), told["picture_prompt"]), (None, "She smiles."))
         shutil.rmtree(d)
 
 
@@ -969,6 +1474,23 @@ class Media(unittest.TestCase):
         shutil.rmtree(d)
 
 
+    def test_a_picture_is_replaced_in_one_step(self):
+        """A second run on the same manifest writes the same picture while the first one's engine may read it."""
+        with tempfile.TemporaryDirectory(prefix="h3mac-pic-") as d:
+            dst, bad = Path(d) / "a.png", Path(d) / "bad.jpg"
+            bad.write_text("no picture")
+            self.assertTrue(h3mac.write_picture(["-f", "lavfi", "-i", "testsrc=size=64x32", "-frames:v", "1"], dst))
+            self.assertEqual(h3mac.image_size(dst), (64, 32))
+            before = dst.read_bytes()
+            held = open(dst, "rb")
+            self.assertTrue(h3mac.write_picture(["-f", "lavfi", "-i", "color=red:size=96x32", "-frames:v", "1"], dst))
+            self.assertEqual(held.read(), before)                       # an open reader keeps the whole old picture
+            held.close()
+            self.assertEqual(h3mac.image_size(dst), (96, 32))
+            self.assertFalse(h3mac.write_picture(["-i", str(bad), "-frames:v", "1"], dst))
+            self.assertEqual(h3mac.image_size(dst), (96, 32))
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["a.png", "bad.jpg"])
+
 
 class FastPath(unittest.TestCase):
     def test_preview_text_480p_uses_the_fast_path(self):
@@ -1001,6 +1523,534 @@ class FastPath(unittest.TestCase):
         finally:
             h3mac.fast_path_ready = orig
 
+    def test_the_draft_follows_the_engine(self):
+        """Both forwards on the full canvas with --draft-carry-noise, on an engine that knows it; on an older one the small draft
+        it was measured with."""
+        job = {"id": "f1", "type": "video", "mode": "text", "prompt": "a fox", "seconds": 5, "resolution": "480P", "seed": 43}
+        orig, engine, home = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-draft-"))
+
+        def command(knows, aspect):
+            h3mac.ENGINE = self.engine_with(home, knows)
+            plan = h3mac.plan_job(dict(job, aspect=aspect), "preview", rng=random.Random(1))
+            return [str(c) for c in h3mac.engine_cmd(plan, Path("/x/o.mp4"), Path("/x/p.json"))]
+        try:
+            h3mac.fast_path_ready = lambda: True
+            for aspect, new, old in (("16:9", "864x480", "448x256"), ("9:16", "480x864", "256x448")):
+                with self.subTest(aspect=aspect):
+                    before, after = command("", aspect), command("--draft-carry-noise", aspect)
+                    i = before.index("--draft-resolution")
+                    self.assertEqual(before[i : i + 4], ["--draft-resolution", old, "--draft-upsample", "bilinear"])
+                    self.assertEqual(before[before.index("--turbo-lora-scale") + 1], "1.0")
+                    before[before.index("--turbo-lora-scale") + 1] = h3mac.FAST_LORA_SCALE
+                    self.assertEqual(after, before[:i] + ["--draft-resolution", new, "--draft-upsample", "dct",
+                                                          "--draft-carry-noise"] + before[i + 4:])
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE = orig, engine
+
+    def test_four_forwards_start_on_a_smaller_canvas(self):
+        """Clips of four forwards with a first or last picture: the first at 2/3 of the sides with an engine that has the
+        learned change of size. Not from text, references or a recording, not eight forwards, not an engine without it."""
+        engine, home = h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-small-"))
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1", "-frames:v", "1",
+                        str(home / "pic.png")], check=True)
+        first = dict(mode="frames", first="pic.png", prompt="The camera pushes in while the woman smiles.")
+        both = dict(first, last="pic.png")
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:rate=24", "-f", "lavfi", "-i",
+                        "sine=frequency=330:duration=5:sample_rate=48000", "-t", "5", "-pix_fmt", "yuv420p", str(home / "clip.mp4")], check=True)
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=5", str(home / "voice.wav")],
+                       check=True)
+        ref = dict(mode="ref", inputs=["pic.png"], prompt="@圖片1 waves.")
+        style = dict(mode="ref", inputs=["clip.mp4"], prompt="A scene in the style of @影片1.", aspect="9:16")
+        drive = dict(mode="ref", inputs=["pic.png"], drive_audio="voice.wav", prompt="@圖片1 says @音訊1.", aspect="9:16")
+        extend = dict(mode="ref", extend="clip.mp4", prompt="The scene goes on.", aspect="auto")
+        kinds = [  # (job, profile, canvas of the first forward)
+            (first, "preview", "576x320"), (both, "preview", "576x320"), (dict(first, seconds=15), "preview", "576x320"),
+            (dict(first, aspect="4:3"), "preview", "416x320"), (dict(first, aspect="1:1"), "preview", "320x320"),
+            (dict(first, aspect="21:9"), "preview", "736x320"), (dict(first, resolution="720P"), "preview", "864x480"),
+            (dict(first, resolution="720P", aspect="9:16"), "preview", "480x864"), (dict(both, first=None), "preview", "576x320"),
+            (dict(seconds=3), "preview", None), (dict(seconds=12, aspect="9:16"), "preview", None), (dict(seconds=5), "preview", None),
+            (ref, "preview", None), (style, "preview", None), (drive, "preview", None), (dict(drive, fast=False), "preview", None),
+            (first, "quality", None), (dict(first, fast=False), "preview", None), (extend, "preview", None), (drive, "quality", None)]
+
+        def made(job, profile, text):
+            h3mac.ENGINE = self.engine_with(home, text)
+            plan = h3mac.plan_job(text_job(**dict(dict(seconds=5), **job)), profile, rng=random.Random(1), base=home)
+            return plan, [str(c) for c in h3mac.engine_cmd(plan, home / "o.mp4", home / "p.json")]
+        old = f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST}"
+        try:
+            with unittest.mock.patch.object(h3mac, "fast_path_ready", lambda: True), \
+                    unittest.mock.patch.object(h3mac, "ref_ready", lambda: True):
+                for job, profile, canvas in kinds:
+                    with self.subTest(job=job, profile=profile):
+                        job = dict(dict(prompt=PROMPT), **job)
+                        (before, stock), (plan, cmd) = made(job, profile, old), made(job, profile, old + ' "learned"')
+                        extra = [] if canvas is None else ["--draft-resolution", canvas, "--draft-steps", "1", *h3mac.SMALL_START]
+                        if extra:
+                            i = cmd.index("--draft-resolution")
+                            self.assertEqual(cmd[i : i + len(extra)], extra)
+                            cmd[i : i + len(extra)] = []
+                            self.assertLess(plan["estimate_s"], 0.95 * before["estimate_s"])
+                            self.assertIn(f"4 次 DiT（前 1 次 {canvas}）", h3mac.forwards(plan))
+                        else:
+                            self.assertEqual(plan["estimate_s"], before["estimate_s"])
+                        self.assertEqual(cmd, stock)
+                        with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                            self.assertNotIn("--draft-steps", made(job, profile, old + ' "learned"')[1])
+                        with unittest.mock.patch.dict(os.environ, H3MAC_SMALL_START="0"):
+                            self.assertEqual(made(job, profile, old + ' "learned"')[1], stock)
+                plan, _ = made(dict(drive, fast=False), "preview", old)
+                self.assertEqual(plan["steps"], h3mac.PROFILES["quality"]["steps"])
+                self.assertTrue(any("fast: false" in w for w in plan["warnings"]))
+        finally:
+            h3mac.ENGINE = engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_only_what_somebody_says_is_left_out_of_the_picture(self):
+        """(the prompt, what is left of it for the picture or None, whether every quote was clearly spoken or clearly not)"""
+        import h3mac_speech as S
+        cases = [
+            ('She turns and says in Mandarin Chinese, "怎么会这样。" Then she smiles.', "She turns and says in Mandarin Chinese. Then she smiles.", True),
+            ("a voice, says, <d>[Mandarin] 你好。</d> She pauses, then continues: <d>[Mandarin] 再見。</d>\n\noverall_soundscape: rain", "a voice, says. She pauses, then continues.\n\noverall_soundscape: rain", True),
+            ("老船長對著鏡頭說：「今天的魚很新鮮。」他笑了。", "老船長對著鏡頭說。他笑了。", True),
+            ("她指著招牌說：「就是這裡。」", "她指著招牌說。", True),
+            ('The man asks, "Are you ready?" and she nods.', "The man asks and she nods.", True),
+            ('The host holds a card and says "Welcome back" and waves', None, False),
+            ('A neon sign says "BAR"; the girl says "let us go!"', 'A neon sign says "BAR"; the girl says.', True),
+            ('He says: “第一章。” The book is titled "Night".', 'He says. The book is titled "Night".', True),
+            ("(S1) whispers, <d>[Mandarin] 嗯……\n你是誰？</d> [Shot 2] Rain.", "(S1) whispers. [Shot 2] Rain.", True),
+            ('a wooden shop sign reading "老茶館" hangs above', None, True), ("木招牌，上面寫著「小山咖啡」四個字", None, True),
+            ('a subtitle at the bottom says "怎么会这样"', None, False), ('a neon sign that says "OPEN"', None, True), ('the letter says "come home"', None, True),
+            ("招牌上說：「全部半價」", None, True), ("字幕說：「三年後」", None, True), ("老闆知道「小山」這家店", None, True), ("他叫「阿明」，站在門口", None, True),
+            ("<Subject 1> 's voice is calm", None, True), ("She walks in the rain.", None, True), ("<d>[English] Hi.</d>", None, True), ("", None, True),
+            # written
+            ("牆上寫道「禁止吸煙」", None, True), ("街道盡頭有一家店「老張牛肉麵」", None, True), ("紀念碑上寫著「永垂不朽」", None, True), ("小說「紅樓夢」放在桌上", None, False),
+            ('She says goodbye and walks past a door marked "EXIT".', None, True), ('The sign above the old wooden door says "OPEN".', None, True),
+            ('She speaks next to a 6" screen. A sign reads "EXIT" behind her.', None, True), ('Her mug says "BOSS" in red', None, True),
+            ('The letter on the table says "come home"', None, False), ('A bottle with the word "GLOW" on it', None, True), ('On-screen text: "Sale"', None, True),
+            ("老板说：“欢迎光临。”", "老板说。", True), ("他用英語說：「Hello.」", "他用英語說。", True),
+            # spoken
+            ('She screams, "Help!"', "She screams.", True), ("他大叫：「救命！」", "他大叫。", True), ("女孩：「你好。」", None, False), ('Man: "Hi there."', None, False),
+            ('"Get out!" she shouts.', "she shouts.", True), ("「快跑！」他喊道。", "他喊道。", True), ('<Subject 1> (S1) says to <Subject 2>, "Go."', "<Subject 1> (S1) says to <Subject 2>.", True),
+            ('She says to Dr. Wu, "Help."', "She says to Dr. Wu.", True), ('The girl in the red shirt says, "Hi."', None, False), ('Both characters say, "Cheers!"', None, False),
+            ('He reads aloud, "Once upon a time."', "He reads aloud.", True), ('"Hello," she says, "how are you?"', "she says.", True), ('He reads: "Once."', None, False),
+            ('A door opens. She says "come in" and smiles.', "A door opens. She says and smiles.", True), ('He says in a low, tired voice, "Go home."', "He says in a low, tired voice.", True),
+            ('She says, <d>[English] one</d> <d>[English] two</d>', "She says.", True), ('She says <d>[English] wait</d> Then she runs. A sign reads "EXIT".', 'She says. Then she runs. A sign reads "EXIT".', True),
+            ("She says, <d>[Mandarin] 走。</d>她跑了", "She says. 她跑了", True), ("她說：<d>[Mandarin] 走。</d>她跑了", "她說。她跑了", True),
+            ('Aligned line.\n\n<d>[English] Hi.</d>', "Aligned line.\n\n", True), ('他唱「茉莉花」', None, False), ("他唱著：「好一朵。」", "他唱著。", True),
+            ('Her line: "Go."', "Her line.", True), ('He holds the note "Go"', None, True), ("她輕聲問，「你是誰？」然後轉身。", "她輕聲問。然後轉身。", True),
+        ]
+        # what stays reads like a sentence
+        cases += [
+            ("當她說「我願意」時，他哭了。", "當她說時，他哭了。", True), ("她說<d>[Mandarin] 走</d>就跑了。", "她說就跑了。", True), ('(she says, "hi")', "(she says)", True),
+            ("She says <d>[English] Go</d>/<d>[English] Now</d>.", "She says.", True), ('He says "go" — then runs.', "He says — then runs.", True),
+            ('She says, "hi"\nand waves.', "She says.\nand waves.", True), ("[Shot 1] <d>[English] Hi.</d>\n[Shot 2] She runs.", "[Shot 1]\n[Shot 2] She runs.", True),
+            ('A cake with "Happy Birthday!" She says, "Thank you."', 'A cake with "Happy Birthday!" She says.', False),
+        ]
+        for prompt, left, sure in cases:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(S.without_speech(prompt), (left, sure))
+        spoken = [
+            'A young chef in a white uniform tastes the soup, looks up and says: "Perfect!"', 'An elderly man on a park bench turns to the camera and says in Cantonese, "食咗飯未呀？"',
+            'Maria whispers, "Do not move."', "女主播對著鏡頭說：「歡迎來到直播間」", "旁白：「很久很久以前。」", "“快跑！”男孩大喊。", "老人看著窗外，低聲說：「下雨了。」",
+            'She looks at the phone, laughs and says, "He finally wrote back."', 'The two friends hug. "I missed you," the taller one says.', 'Voice-over: "In a world of silence..."',
+            "機器人說：「你好，我是小安。」", "女人轉頭問：「你聽到了嗎？」", 'He says, in the voice of @audio1, "I still draw."', 'She speaks the line of @audio1 calmly and warmly, "Every day."',
+            "男人對著鏡頭開心地說出 @音訊1 的台詞：「回家吧。」", 'He turns the violin to the light, and says: "Listen."', '"Run!" the man yells.', "小男孩大喊「媽媽！」", 'He speaks in Mandarin Chinese "走"',
+            'The kids say, "Thank you!"', 'The robot says, "Hello."', 'The chef says in Italian, "Buon appetito!"', '"Where are you?" asks the man on the phone.', '"Get down!" the soldier shouts.',
+            'The mother of the boy says, "Dinner!"', 'The woman behind the counter says, "Next!"', 'The man in front of the camera says: "Follow me."', 'He says quietly but firmly, "Leave."',
+            'She continues, "And it is free."', 'Emma says "It finally arrived!" and opens the box.', 'The young woman with red hair says "I am done."', "她拿起瓶子說：「這款真的很好用！」", "他對手機說：「喂？」", "男主角低聲道：「別動。」", "畫外音：「多年以後……」", "他用低沉的聲音說：「過來。」", "她害羞的笑著說：「好。」",
+            'The man that sits by the fire says, "Come closer."', 'The woman steps back and the man says, "Wait."', '"Who are you?" asks the old man.', "她對他說：「我等你。」", "她轉身說：「走吧。」",
+            "店裡的老闆說：「便宜賣你。」", "一個男人站在台上說：「大家好。」",
+        ]
+        written = [   # a sign, a product or a title that somebody speaks next to: never cut, whatever else is unclear
+            'The neon sign above the bar says: "OPEN LATE"', 'His hat says: "COACH"', 'Her phone says: "1 new message"', 'The cake on the table says, "Happy Birthday, Tom!"',
+            'The packaging says: "100% natural."', 'The jar on the shelf says: "COOKIES"', 'A woman speaks to the camera holding a "GLOW" bottle.', "店門口的燈箱說：「24小時營業！」",
+            'The woman speaks warmly to the camera, a bottle of "GLOW" in her hand.', 'He sings under a "HAPPY BIRTHDAY" banner.', 'She adds a "SALE" sticker to the window.',
+            'She whispers next to the "EXIT" sign.', 'He speaks in Tokyo under a red "RAMEN" lantern.', 'He tells her about the movie "Titanic".', 'She answers the door in a "NASA" hoodie.',
+            'He walks into a bar called "The Whale" and says hello.', 'He says goodbye to the "TITANIC" crew.', 'A shop window with "Yes, we are open." The clerk says hello.', 'Graffiti: "NO WAR!" A man shouts.',
+            'The dialogue box shows: "HELLO"', 'the lines on the wall: "REVOLT"', 'narration caption: "1945"', 'He says nothing at all: "SILENCE"', 'The flag on the ship says: "FREEDOM!"',
+            "門上的牌子說「營業中」", "手機螢幕說「電量不足」", "包裝上說「純天然」", "公司理念「誠信」", "法律顧問「陳律師」", "圖說：「台北一〇一」", "他邊走邊說，「老茶館」的招牌在他身後亮著。", "漫畫對白：「砰」",
+            "蛋糕上有「生日快樂！」", "畫面上方出現文字：「限時搶購」", "她介紹這款「水光精華」", "男人穿著印有「冠軍」的外套說話", "手機收到簡訊說：「我到了。」", "電視上說「颱風警報」",
+            # a person right before the verb who is not the one that says it
+            'The poster behind the man says "COMING SOON"', 'The T-shirt on the boy says "I LOVE NY"', 'The note from his mother says "Dinner is in the fridge."', 'The sign he holds says "FREE HUGS"',
+            'The cardboard he holds up says, "Need a ride."', 'The sign next to the woman says: "CLOSED"', "他舉著的牌子說：「我們要加薪！」", "他的衣服上說「冠軍」", "她身後的霓虹燈說「酒吧」", "他看著牌子，上面說：「請勿進入！」",
+            "他的蛋糕說「生日快樂」", "女孩手臂的刺青說：「永不放棄」", "店門口的人形立牌說「買一送一」", "蛋糕說「生日快樂」",
+            'He walks past a truck that says "Fresh fish daily!"', 'The woman looks up at the wall, which says "No entry!"', 'She opens the letter, and it says: "You are hired."',
+            'The chef apron says "Bon appetit!"', 'She walks in and the sign behind the man says "CLOSED"', 'The boy laughs, and the T-shirt on the girl says "I LOVE NY"',
+            'She laughs while the poster beside the man says "No smoking!"', '"Welcome home!" says the banner he painted.', "他走出門，對面招牌說「營業中」", "她手機對話框說「在嗎？」",
+            "轉角咖啡店說「歡迎光臨」", "他外套背後說「冠軍」", "女孩翻開卡片，裡面說：「生日快樂！」", "男人走近，車身說「宅急便」", "店員身後價目表說「珍奶50元」", "他拿起雜誌，封面說：「年度人物」", "她翻過卡片，正面說：「生日快樂！」",
+            # something else happens before the colon, or the verb's object is written
+            'She says goodbye, and the marquee lights up: "TONIGHT ONLY!"', 'He asks for help, then a popup appears: "Access denied."', 'He speaks under a banner: "Welcome home!"',
+            'She adds "SALE" to the board.', 'He adds "Happy Birthday!" to the cake.', 'The teacher explains "Photosynthesis" to the class.', 'She adds "SALE" stickers to the window.', 'She sings "Moonlight" with the kids.', 'The host announces "Best Actor" and opens the envelope.',
+            'Marquee says: "TONIGHT ONLY!"', 'Chalkboard says: "Today\'s special!"', 'The bottle turns and says: "Drink me."', 'The mannequin of a man in red says "Buy now!"', 'Lumen says, "GLOW"', 'She says "GLOW" bottles sell best.', 'The bottle in his hand turns and says: "Drink me."',
+            'The tall lamp over the way glows and says: "Open!"', '"NO WAR!" The boy shouts.',
+            'The tall neon sign over the entrance of the little noodle shop at the end of the wet and narrow street, and says: "Open!"',
+        ]
+        for prompt in spoken + written:
+            with self.subTest(prompt=prompt):
+                left, sure = S.without_speech(prompt)
+                self.assertEqual(left is None, prompt in written, left)
+                self.assertTrue(sure or prompt in written)
+        long = "She " + "walks slowly through the quiet old house, " * 5 + 'looks up and says: "Hello."'
+        self.assertTrue(long.startswith(S.without_speech(long)[0][:-1]))   # a sentence of more than 200 characters
+        started = __import__("time").process_time()
+        for run in (" ", "\t", ", ", '"', "a ", "says ", "she says a, ", "「", "and ", "the ", "他說"):   # a long run of anything is no trap
+            for tail in ("b", '"b"'):
+                S.without_speech("a" + run * 4000 + tail)
+        self.assertLess(__import__("time").process_time() - started, 5)
+        for prompt, want in (
+                ("No subtitles, no captions, no logos and no readable text anywhere.", False), ("zero overlaid text, captions, or watermarks", False),
+                ("The clip has no logo, watermark or subtitle.", False), ("Do not add captions.", False), ("不要字幕。", False), ("畫面乾淨，沒有字幕", False),
+                ("無字幕", False), ("a subtitle-free picture", False), ("She walks in the rain.", False), ("<d>[English] I hate subtitles.</d>", False), ("", False),
+                ("White Chinese subtitles at the bottom show each line.", True), ("畫面下方有白色字幕。", True), ("No logo. Burnt-in captions in English.", True),
+                ("The film is subtitled in Japanese", True), ("No music, English subtitles at the bottom.", True), ("不要音樂，畫面下方有白色字幕。", True),
+                ("特別大的白色字幕在下方", True), ("她不停地說話，下方有字幕", True), ("沒有配樂，但要有字幕", True), ("Without music but with English subtitles.", True),
+                ("She doesn't move, yellow subtitles appear below", True), ("No logo, no watermark, subtitles", False), ("Avoid: watermark, logo, subtitles", False),
+                ("Subtitles: none.", False), ("字幕：無", False), ("Subtitles are not allowed.", False), ("不要出現水印、字幕", False), ("The picture isn't covered by captions", False),
+                ("Do not show any logos, watermarks, or English subtitles.", False), ("No logos, English captions, or black bars", False), ("Avoid text, large captions, logos", False),
+                ("去除水印、中文字幕", False), ("禁止出現：水印、logo、中文字幕", False), ("不要logo，不要水印，字幕也不要", False), ("Remove all subtitles", False), ("Hide subtitles", False),
+                ("Negative prompt: watermark, text, English subtitles", False), ("Do not add music, but show English subtitles.", True), ("請勿加音樂，要有中文字幕", True), ("Don't move the camera, English subtitles at the bottom.", True), ("請勿晃動鏡頭，下方白色字幕", True),
+                ("No text or subtitles at the bottom.", False), ("No voice-over, large yellow captions show each word.", True),
+                ("不要旁白，下方配英文字幕", True), ("She is not sad, and a caption reads her name", True)):
+            with self.subTest(prompt=prompt):
+                self.assertIs(S.subtitles_wanted(prompt), want)
+
+    def test_a_preview_from_a_picture_runs_in_three_forwards(self):
+        """With the converted FL2V LoRA and an engine that takes noise levels: that LoRA, --steps 4 and the levels, on every shape,
+        for a first picture, a last one or both. Nothing else changes, and nothing at all without one of the two or with the switch off."""
+        engine, home = h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-three-"))
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1", "-frames:v", "1",
+                        str(home / "pic.png")], check=True)
+        first = dict(mode="frames", first="pic.png", prompt=PROMPT)
+        kinds = [(first, "preview", True), (dict(first, last="pic.png"), "preview", True), (dict(first, first=None, last="pic.png"), "preview", True),
+                 (dict(first, seconds=5.5), "preview", True), (dict(first, seconds=6), "preview", False),
+                 (dict(first, seconds=12), "preview", False), (dict(first, resolution="720P", aspect="9:16"), "preview", True),
+                 (dict(prompt=PROMPT, seconds=12), "preview", False), (first, "quality", False), (dict(first, fast=False), "preview", False),
+                 (dict(mode="ref", inputs=["pic.png"], prompt="@圖片1 waves."), "preview", False)]
+        lora = str(h3mac.MODELS / h3mac.PICTURE_TURBO)
+
+        def made(job, profile, text='"--draft-carry-noise" "--sound-lora" "learned" "--sigmas-video" "--sharpen" "--picture-prompt"', ready=True, **env):
+            h3mac.ENGINE = self.engine_with(home, text)
+            with unittest.mock.patch.dict(os.environ, env), \
+                    unittest.mock.patch.object(h3mac, "adapter_ready", lambda folder, hashes=False: ready or Path(folder).name != h3mac.PICTURE_TURBO):
+                plan = h3mac.plan_job(text_job(**dict(dict(seconds=5), **job)), profile, rng=random.Random(1), base=home)
+                return plan, [str(x) for x in h3mac.engine_cmd(plan, home / "o.mp4", home / "p.json")]
+
+        try:
+            with unittest.mock.patch.object(h3mac, "fast_path_ready", lambda: True), unittest.mock.patch.object(h3mac, "ref_ready", lambda: True):
+                for job, profile, three in kinds:
+                    with self.subTest(job=job, profile=profile):
+                        plan, cmd = made(job, profile)
+                        old_plan, old = made(job, profile, H3MAC_PICTURE_TURBO="0")
+                        self.assertEqual(old, made(job, profile, ready=False)[1])
+                        if not three:
+                            self.assertEqual((cmd, plan["estimate_s"]), (old, old_plan["estimate_s"]))
+                            self.assertNotIn(lora, cmd)
+                            continue
+                        self.assertEqual((plan["steps"], old_plan["steps"]), (4, 5))
+                        self.assertIn("3 次 DiT（前 1 次", h3mac.forwards(plan))
+                        self.assertLess(plan["estimate_s"], 0.85 * old_plan["estimate_s"])
+                        self.assertEqual(cmd[cmd.index("--turbo-lora") + 1], lora)
+                        i = cmd.index("--sigmas-video")
+                        self.assertEqual(cmd[i + 1 : i + 4], ["1,0.973,0.75", "--sharpen", "0.15"])
+                        del cmd[i : i + 4]
+                        cmd[cmd.index("--turbo-lora") + 1], cmd[cmd.index("--steps") + 1] = old[old.index("--turbo-lora") + 1], "5"
+                        self.assertEqual(cmd, old)
+                        self.assertIn("FL2V Turbo 4-step v1.3", h3mac.standard_weights([lora]))
+                        self.assertNotIn("Turbo v4", h3mac.standard_weights(["--w8a8-weights", lora]))
+                        self.assertNotIn("--sigmas-video", made(job, profile, '"--draft-carry-noise" "--sound-lora" "learned"')[1])
+                        for engine_text in ('"--sigmas-video"', '"--sigmas-video" "--sharpen"'):   # it cannot leave the spoken words out
+                            self.assertNotIn("--sigmas-video", made(job, profile, '"--draft-carry-noise" "--sound-lora" "learned" ' + engine_text)[1])
+                        self.assertNotIn("--sigmas-video", made(job, profile, H3MAC_FAST_PATH="0")[1])
+                for seconds, given in ((5.5, True), (5.6, False)):   # a longer picture makes letters up when it does not get the words
+                    self.assertEqual(h3mac.picture_prompt("He says, <d>[English] Hi.</d>", seconds) is not None, given)
+                spoken = dict(first, prompt='She looks up and says, <d>[English] Not the "EXIT" sign!</d> A sign reads "EXIT".')
+                plan, cmd = made(spoken, "preview")   # somebody speaks: the sound first, the picture without the words
+                self.assertEqual(cmd[2], plan["prompt"])
+                self.assertIn("Not the", cmd[2])
+                i = cmd.index("--sound-lora")
+                self.assertEqual(cmd[i : i + 4], ["--sound-lora", str(h3mac.MODELS / h3mac.TURBO_LORA), "--picture-prompt",
+                                                  plan["prompt"].replace(', <d>[English] Not the "EXIT" sign!</d>', ".")])
+                self.assertIn("聲音 4 次短的＋畫面 3 次 DiT（前 1 次", h3mac.forwards(plan))
+                quiet_plan, quiet = made(first, "preview")
+                self.assertEqual(cmd[3:i] + cmd[i + 4:], quiet[3:])
+                more = plan["estimate_s"] - quiet_plan["estimate_s"]
+                self.assertTrue(12 < more < 16, more)   # measured on the M6: 14.5 s
+                self.assertIn("+ Turbo v4 step600 EMA (sound)", h3mac.clip_weights(plan, cmd))
+                self.assertNotIn("(sound)", h3mac.clip_weights(quiet_plan, quiet))
+                both = [made(dict(j, last="pic.png"), "preview")[0]["estimate_s"] for j in (spoken, first)]
+                self.assertGreater(both[0] - both[1], more)   # two pictures: more rows beside the sound
+                self.assertLess(plan["estimate_s"], made(spoken, "preview", H3MAC_PICTURE_TURBO="0")[0]["estimate_s"])
+                for other in (dict(spoken, seconds=6), dict(spoken, fast=False)):
+                    self.assertNotIn("--picture-prompt", made(other, "preview")[1])
+                self.assertIn("--picture-prompt", made(dict(first, prompt="He says, <d>[Mandarin] 你好。</d>"), "preview")[1])
+                # Text clips of the fast path have the sound first anyway: only the picture's prompt is new, and only with speech.
+                text = dict(prompt=spoken["prompt"])
+                plan, cmd = made(text, "preview")
+                i = cmd.index("--picture-prompt")
+                self.assertTrue(plan["fast_path"])
+                self.assertEqual(cmd[i + 1], plan["prompt"].replace(', <d>[English] Not the "EXIT" sign!</d>', "."))
+                self.assertIn("Not the", plan["prompt"])
+                self.assertIn(h3mac.FAST_WEIGHTS, h3mac.clip_weights(plan, cmd))
+                old_plan, old = made(text, "preview", '"--draft-carry-noise" "--sound-lora" "learned"')
+                self.assertEqual((cmd[:i] + cmd[i + 2:], plan["estimate_s"]), (old, old_plan["estimate_s"]))
+                self.assertNotIn("--picture-prompt", made(dict(prompt=PROMPT), "preview")[1])
+                for longer in (6, 10, 12):
+                    self.assertNotIn("--picture-prompt", made(dict(text, seconds=longer), "preview")[1])
+                # Subtitles are wanted: the picture gets the words, and from a picture the four forwards that write them well.
+                wants = dict(spoken, prompt=spoken["prompt"] + " English subtitles at the bottom.")
+                self.assertNotIn("--picture-prompt", made(dict(prompt=wants["prompt"]), "preview")[1])
+                (plan, cmd), (old_plan, old) = made(wants, "preview"), made(wants, "preview", H3MAC_PICTURE_TURBO="0")
+                self.assertEqual((cmd, plan["estimate_s"]), (old, old_plan["estimate_s"]))
+                # Nobody can tell whether this is spoken: four forwards as well.
+                unclear = dict(first, prompt='Man: "Hi there."')
+                (plan, cmd), (old_plan, old) = made(unclear, "preview"), made(unclear, "preview", H3MAC_PICTURE_TURBO="0")
+                self.assertEqual((cmd, plan["estimate_s"]), (old, old_plan["estimate_s"]))
+                quiet = dict(first, prompt=PROMPT + " English subtitles at the bottom.")   # nobody speaks: nothing to write down
+                self.assertIn("--sigmas-video", made(quiet, "preview")[1])
+                for said, much in ((True, "0.3"), (False, "0.15")):   # a picture that is the last frame of an earlier clip
+                    cmd = made(dict(first, from_clip=said), "preview")[1]
+                    self.assertEqual(cmd[cmd.index("--sharpen") + 1], much)
+                self.assertEqual(made(dict(first, from_clip=True, seconds=6), "preview")[1], made(dict(first, seconds=6), "preview")[1])
+                for wrong in (dict(first, from_clip="yes"), dict(first, from_clip=1), dict(from_clip="yes"), dict(first, first="@later", from_clip=0)):
+                    self.assertIn("from_clip", h3mac.plan_job(text_job(seconds=5, **wrong), "preview", base=home, batch_ids=("later",))["skip"])
+        finally:
+            h3mac.ENGINE = engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_which_clips_take_the_fast_path(self):
+        """With an engine that makes the sound first: text at 480P and 720P from 5 to 10 s, any shape. With an older one: 5 s of text
+        at 480P. Never a clip from a picture: two steps draw another face than the picture's."""
+        orig, engine, home = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-kinds-"))
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1", "-frames:v", "1",
+                        str(home / "pic.png")], check=True)
+        first, last = dict(mode="frames", first="pic.png"), dict(mode="frames", last="pic.png")
+        carry, sound = h3mac.CARRY_NOISE[-1], h3mac.SOUND_FIRST
+        kinds = [  # (job, an engine without --sound-lora, one that makes the sound first)
+            (dict(), True, True), (dict(aspect="9:16"), True, True), (dict(aspect="1:1"), False, True),
+            (dict(aspect="4:3"), False, True), (dict(aspect="21:9", seconds=10), False, True),
+            (dict(resolution="720P", aspect="3:4"), False, True),
+            (dict(seconds=3), False, False), (dict(seconds=8), False, True), (dict(seconds=10), False, True),
+            (dict(seconds=12), False, False), (dict(seconds=15), False, False),
+            (dict(resolution="720P"), False, True), (dict(resolution="720P", aspect="9:16"), False, True),
+            (dict(resolution="720P", seconds=10), False, True), (dict(resolution="720P", seconds=12), False, False),
+            (first, False, False), (dict(first, last="pic.png", aspect="9:16"), False, False), (last, False, False),
+            (dict(first, resolution="720P"), False, False), (dict(first, seconds=10), False, False)]
+        try:
+            h3mac.fast_path_ready = lambda: True
+            for n, text in ((0, ""), (0, carry), (1, f"{carry} {sound}")):
+                h3mac.ENGINE = self.engine_with(home, text)
+                for kw, *want in kinds:
+                    with self.subTest(engine=text, **kw):
+                        plan = h3mac.plan_job(text_job(**kw), "preview", rng=random.Random(1), base=home)
+                        self.assertNotIn("skip", plan, plan.get("skip"))
+                        self.assertEqual(plan.get("fast_path", False), want[n])
+                        self.assertFalse(h3mac.plan_job(text_job(**kw), "quality", rng=random.Random(1), base=home).get("fast_path"))
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE = orig, engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_the_sound_comes_first_with_the_4_step_adapter(self):
+        """The two-step adapter draws the picture, the 4-step one makes the sound; an engine that cannot do that keeps the
+        extra forward for the sound. Never both, and never on a clip off the fast path."""
+        orig, engine, home = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-sound-"))
+        turbo, two = str(h3mac.MODELS / h3mac.TURBO_LORA), str(h3mac.MODELS / h3mac.FAST_LORA)
+        try:
+            h3mac.fast_path_ready = lambda: True
+            limit = " ".join(h3mac.LOUDNESS_MAX_GAIN)
+            for text in ("", h3mac.CARRY_NOISE[-1], f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST}",
+                         f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST} {limit}"):
+                h3mac.ENGINE = self.engine_with(home, text)
+                for profile, fast in (("preview", True), ("quality", False)):
+                    with self.subTest(engine=text, profile=profile):
+                        plan = h3mac.plan_job(text_job(), profile, rng=random.Random(1), base=home)
+                        cmd = [str(c) for c in h3mac.engine_cmd(plan, home / "o.mp4", home / "p.json")]
+                        first = fast and h3mac.SOUND_FIRST in text
+                        self.assertEqual(cmd[cmd.index("--turbo-lora") + 1], two if fast else turbo)
+                        self.assertEqual(cmd.count(h3mac.SOUND_FIRST), int(first))
+                        self.assertEqual(cmd.count("--audio-extra-steps"), int(fast and not first))
+                        if first:
+                            self.assertEqual(cmd[cmd.index(h3mac.SOUND_FIRST) + 1], turbo)
+                        # one loudness, and the 4-step adapter's sound gets at most 20 dB of gain, on either route
+                        self.assertEqual(cmd.count(h3mac.LOUDNESS[0]), int(fast or limit in text))
+                        self.assertEqual(cmd.count(h3mac.LOUDNESS_MAX_GAIN[0]), int(limit in text))
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE = orig, engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_a_long_or_large_clip_gets_the_large_buffer_cache_on_a_big_mac(self):
+        """Above DIT_CACHE_MAX_ROWS, on a Mac with 128 GB or more: 32 GB of buffers under a 64 GB limit, on both routes; the
+        small clips and the small Macs keep what they had, and so does H3MAC_FAST_PATH=0."""
+        orig, engine, home, memory = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-cache-")), h3mac.total_memory_gb
+        try:
+            h3mac.fast_path_ready = lambda: True
+            h3mac.ENGINE = self.engine_with(home, f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST}")
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1", "-frames:v", "1",
+                            str(home / "pic.png")], check=True)
+
+            def memory_switches(total, profile="preview", **kw):
+                h3mac.total_memory_gb = lambda: total
+                cmd = h3mac.engine_cmd(h3mac.plan_job(text_job(**kw), profile, rng=random.Random(1), base=home), home / "o", home / "p")
+                self.assertLessEqual(cmd.count("--dit-cache-mb"), 1)
+                self.assertEqual(cmd.count("--memory-limit-gb"), 1)
+                return (cmd[cmd.index("--memory-limit-gb") + 1], cmd[cmd.index("--dit-cache-mb") + 1] if "--dit-cache-mb" in cmd else None)
+            for profile in ("preview", "quality"):
+                for kw in (dict(seconds=10), dict(resolution="720P")):
+                    with self.subTest(profile=profile, **kw):
+                        self.assertEqual(memory_switches(256, profile, **kw), ("64", "32768"))
+                        self.assertEqual(memory_switches(128, profile, **kw), ("64", "32768"))
+                        for total in (96, 24, None):
+                            self.assertEqual(memory_switches(total, profile, **kw), ("16", None))
+                        with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                            self.assertEqual(memory_switches(256, profile, **kw), ("16", None))
+                self.assertEqual(memory_switches(256, profile), memory_switches(24, profile))
+                picture = dict(mode="frames", first="pic.png")           # its vision rows do not count: 5 s at 480P stay below
+                self.assertEqual(memory_switches(256, profile, **picture), memory_switches(24, profile, **picture))
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE, h3mac.total_memory_gb = orig, engine, memory
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_a_long_720p_clip_warns_on_a_small_mac_only(self):
+        """720P above 5 s on the fast path: looked at, but never run on a 24 GB Mac."""
+        orig, engine, home, memory = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-long-")), h3mac.total_memory_gb
+        try:
+            h3mac.fast_path_ready = lambda: True
+            h3mac.ENGINE = self.engine_with(home, f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST}")
+            for total, kw, warned in ((24, dict(resolution="720P", seconds=10), True), (24, dict(resolution="720P"), False),
+                                      (24, dict(seconds=10), False), (256, dict(resolution="720P", seconds=10), False)):
+                with self.subTest(total=total, **kw):
+                    h3mac.total_memory_gb = lambda: total
+                    plan = h3mac.plan_job(text_job(**kw), "preview", rng=random.Random(1), base=home)
+                    self.assertTrue(plan["fast_path"])
+                    self.assertEqual(any("記憶體沒有量過" in w for w in plan["warnings"]), warned)
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE, h3mac.total_memory_gb = orig, engine, memory
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_a_clip_that_waits_for_its_first_picture_is_estimated_like_the_finished_plan(self):
+        orig, engine, home = h3mac.fast_path_ready, h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-waits-"))
+        lora = unittest.mock.patch.object(h3mac, "adapter_ready", lambda folder, hashes=False: True)   # else a spoken line would change nothing
+        lora.start()
+        self.addCleanup(lora.stop)
+        ready = h3mac.int8_ready
+        try:
+            h3mac.fast_path_ready = h3mac.int8_ready = lambda: True
+            h3mac.ENGINE = self.engine_with(home, " ".join([h3mac.CARRY_NOISE[-1], h3mac.SOUND_FIRST, h3mac.PICTURE_PROMPT, *h3mac.PICTURE_SWITCHES[::2]]))
+            for profile, kw in (("preview", dict(first="@pic")), ("preview", dict(first="@pic", last="@pic")), ("preview", dict(last="@pic")),
+                                ("quality", dict(first="@pic")), ("preview", dict(first="@pic", resolution="720P")),
+                                ("preview", dict(first="@pic", prompt="She says, <d>[English] Hello there.</d>")),
+                                ("preview", dict(first="@pic", prompt='Unclear: "Hello there."')), ("preview", dict(first="@pic", fast=False))):
+                job = text_job(mode="frames", seconds=5, **kw)
+                shutil.rmtree(home / "out", ignore_errors=True)
+                waits = h3mac.plan_job(job, profile, rng=random.Random(1), base=home, batch_ids=["pic"])
+                self.assertTrue(waits.get("deferred"), waits.get("skip"))
+                (home / "out").mkdir()
+                subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={waits['width']}x{waits['height']}:duration=1",
+                                "-frames:v", "1", str(home / "out" / "pic.png")], check=True)
+                plan = h3mac.plan_job(job, profile, rng=random.Random(1), base=home, batch_ids=["pic"])
+                with self.subTest(profile=profile, **kw):
+                    self.assertFalse(plan.get("fast_path"))
+                    self.assertAlmostEqual(waits["estimate_s"], plan["estimate_s"], delta=1)
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE, h3mac.int8_ready = orig, engine, ready
+            shutil.rmtree(home, ignore_errors=True)
+
+    def shape_folder(self):
+        """An engine with the fast path and everything that makes pictures, in a folder with a.png (480x640)."""
+        home = Path(tempfile.mkdtemp(prefix="h3mac-shape-"))
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        self.addCleanup(h3mac.RUN_STATE.update, pending=set(), failed=set(), sizes={})
+        for name, value in (("fast_path_ready", lambda: True), ("int8_ready", lambda: True), ("image_ready", lambda: True),
+                            ("ENGINE", self.engine_with(home, f"{h3mac.CARRY_NOISE[-1]} {h3mac.SOUND_FIRST}"))):
+            patch = unittest.mock.patch.object(h3mac, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (home / "out").mkdir()
+        self.draw(home / "a.png", 480, 640)
+        return home
+
+    @staticmethod
+    def draw(path, width, height):
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size={width}x{height}:duration=1",
+                        "-frames:v", "1", str(path)], check=True)
+
+    def test_a_waiting_clip_is_estimated_in_the_shape_of_its_picture(self):
+        home = self.shape_folder()
+        ids = ["before", "pic"]
+        for kw, size in ((dict(aspect="1:1"), (480, 480)), (dict(aspect="3:4", size="1K"), (480, 640)),
+                         (dict(aspect="21:9"), (1152, 480)), (dict(aspect="auto"), (480, 480)),
+                         (dict(aspect="auto", inputs=["a.png"]), (480, 640)),       # an edit has the shape of its input
+                         (dict(aspect="auto", inputs=["@before"]), (864, 480))):    # not made yet: its shape is not known
+            image = {"id": "pic", "type": "image", "prompt": "@圖片1 at dusk" if "inputs" in kw else "a lamp at dusk", **kw}
+            h3mac.RUN_STATE.update(pending=set(ids), sizes={})
+            h3mac.note_picture_size(image, h3mac.plan_job(image, "preview", rng=random.Random(1), base=home, batch_ids=ids))
+            job = text_job(mode="frames", seconds=5, first="@pic", aspect="auto")
+            waits = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=ids)
+            self.draw(home / "out/pic.png", *h3mac.RUN_STATE["sizes"].get("pic", (1280, 720)))
+            h3mac.RUN_STATE["pending"] = set()
+            plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=ids)
+            with self.subTest(**kw):
+                self.assertTrue(waits.get("deferred"), waits.get("skip"))
+                self.assertEqual([(p["width"], p["height"]) for p in (waits, plan)], [size] * 2)
+                self.assertAlmostEqual(waits["estimate_s"], plan["estimate_s"], delta=1)
+
+    def test_a_clip_that_waits_for_its_last_picture_has_the_shape_of_the_first(self):
+        home = self.shape_folder()
+        self.draw(home / "out/done.png", 640, 640)
+        for first, size in (("a.png", (480, 640)), ("@done", (480, 480))):
+            for batch in (["pic"], ["done", "pic"]):   # @done: of an earlier run, or finished in this one
+                h3mac.RUN_STATE.update(pending={"pic"}, sizes={"pic": (1280, 720), "done": (640, 640)})
+                job = text_job(mode="frames", seconds=5, first=first, last="@pic", aspect="auto")
+                waits = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=batch)
+                with self.subTest(first=first, batch=batch):
+                    self.assertTrue(waits.get("deferred"), waits.get("skip"))
+                    self.assertEqual((waits["width"], waits["height"]), size)
+
+    def test_a_photo_taken_upright_is_not_estimated_on_its_side(self):
+        home = self.shape_folder()
+        self.draw(home / "b.jpg", 640, 480)
+        plain = (home / "b.jpg").read_bytes()   # EXIF orientation 6: stored on its side, shown 480x640
+        exif = b"Exif\0\0MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, 6, 0, 0)
+        (home / "b.jpg").write_bytes(plain[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + plain[2:])
+        h3mac.RUN_STATE.update(pending={"pic"}, sizes={"pic": (1280, 720)})
+        job = text_job(mode="frames", seconds=5, first="b.jpg", last="@pic", aspect="auto")
+        waits = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=["pic"])
+        self.assertEqual((waits["width"], waits["height"]), (480, 640))
+        self.draw(home / "out/pic.png", 1280, 720)
+        h3mac.RUN_STATE["pending"] = set()
+        plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=["pic"])
+        self.assertEqual((plan["width"], plan["height"]), (480, 640))
+
+    def test_a_picture_too_wide_for_720p_stops_the_clip_before_it_is_made(self):
+        home = self.shape_folder()
+        h3mac.RUN_STATE.update(pending={"pic"}, sizes={"pic": (2048, 864)})
+        for resolution, refused in (("480P", False), ("720P", True)):
+            job = text_job(mode="frames", seconds=5, first="@pic", aspect="auto", resolution=resolution)
+            plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=home, batch_ids=["pic"])
+            self.assertEqual("超過 H3 的畫布上限" in plan.get("skip", ""), refused, plan)
+
+    def the_table_and_the_plans_agree(self):
+        home = self.shape_folder()
+        table, lengths = h3mac.seconds_table(), list(h3mac.SECONDS_TABLE_LENGTHS)
+        self.assertEqual({p: {r: set(a) for r, a in rows.items()} for p, rows in table.items()},
+                         {p: {"480P": set(h3mac.G.ASPECTS), "720P": set(h3mac.G.ASPECTS) - {"21:9"}} for p in ("preview", "quality")})
+        for profile, resolution, aspect, seconds, kw in (
+                ("preview", "480P", "16:9", 5, {}), ("preview", "480P", "21:9", 8, {}), ("preview", "720P", "4:3", 10, {}),
+                ("preview", "480P", "16:9", 4, {}), ("preview", "480P", "16:9", 11, {}), ("quality", "480P", "1:1", 5, {}),
+                ("preview", "480P", "9:16", 5, dict(first="a.png")), ("preview", "720P", "3:4", 6, dict(first="a.png", last="a.png")),
+                ("quality", "720P", "16:9", 15, dict(last="a.png"))):
+            job = text_job(aspect=aspect, resolution=resolution, seconds=seconds, mode="frames" if kw else "text", **kw)
+            plan = h3mac.plan_job(job, profile, rng=random.Random(1), base=home)
+            name = ("text", "first", "first_last")[len(kw)]
+            with self.subTest(profile=profile, resolution=resolution, aspect=aspect, seconds=seconds, kind=name):
+                self.assertEqual(table[profile][resolution][aspect][name][lengths.index(seconds)], round(plan["estimate_s"]))
+
+    def test_the_line_that_announces_a_clip_counts_its_forwards(self):
+        with unittest.mock.patch.object(h3mac, "engine_knows", lambda flags: True):
+            self.assertEqual(h3mac.forwards({"steps": 3, "fast_path": True}), "聲音 4 次短的＋畫面 2 次 DiT")
+            self.assertEqual(h3mac.forwards({"steps": 5}), "4 次 DiT")
+        with unittest.mock.patch.object(h3mac, "engine_knows", lambda flags: False):
+            self.assertEqual(h3mac.forwards({"steps": 3, "fast_path": True}), "2 次 DiT")
+
     @staticmethod
     def engine_with(d, text):
         """An installed engine whose command line has this text."""
@@ -1020,9 +2070,9 @@ class FastPath(unittest.TestCase):
             "yuv420p", "-c:a", "aac", str(d / "clip.mp4"))
 
     def test_every_route_gets_its_switches_and_its_loudness(self):
-        """Clips off the 2-NFE path: the bit-identical switches always, the int8 parts (W8A8 store of the FL2VA DiT, int8
-        video VAE decode) up to the 480P area where the store is built. One gain to -16 LUFS, at most 20 dB, on every
-        clip that makes its own sound; none on a locked recording, an extension or a voice line."""
+        """Clips off the 2-NFE path: the bit-identical switches and the int8 video VAE decode always; where the store is built also
+        the W8A8 store of the FL2VA DiT, and up to the 480P area the decode's tighter tiles. One gain to -16 LUFS, at most 20 dB,
+        on every clip that makes its own sound; none on a locked recording, an extension or a voice line."""
         import h3mac_audio as A
         d = Path(tempfile.mkdtemp(prefix="h3mac-routes-"))
         saved = h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE
@@ -1030,7 +2080,7 @@ class FastPath(unittest.TestCase):
         same = [f for f in h3mac.DRIVE_SAME_OUTPUT if f.startswith("--") and f != "--dit-cache-mb"]
         frames = dict(mode="frames", first="pic.png")
         pics = dict(mode="ref", inputs=["pic.png", "voice.wav"], prompt="@圖片1 says hello in the voice of @音訊1.")
-        routes = [  # (job, takes the switches, uses the FL2VA store, gets the gain)
+        routes = [  # (job, takes the tighter tiles up to the 480P area, uses the FL2VA store, gets the gain)
             (dict(mode="text"), True, True, True), (dict(mode="text", seconds=10), True, True, True),
             (frames, True, True, True), (dict(frames, last="pic.png"), True, True, True), (pics, True, False, True),
             (dict(mode="ref", inputs=["clip.mp4"], prompt="A scene in the style of @影片1."), False, False, True),
@@ -1044,7 +2094,7 @@ class FastPath(unittest.TestCase):
             for on in (True, False):
                 h3mac.int8_ready = lambda: on
                 for profile, size in (("preview", "480P"), ("quality", "480P"), ("preview", "720P")):
-                    for kw, switches, fl2va, gain in routes:
+                    for kw, small_int8, fl2va, gain in routes:
                         if size == "720P" and kw.get("inputs") == ["clip.mp4"]:
                             continue  # the planner refuses it: over REF_VIDEO_MAX_ROWS
                         job = text_job(aspect="9:16", resolution=size, **kw)
@@ -1061,18 +2111,153 @@ class FastPath(unittest.TestCase):
                                 self.assertNotIn(flag, cmd)
                             for flag in same + ["--adaln-disk-cache", "--video-vae-param-cache", "--w8a8-weights"]:
                                 self.assertLessEqual(cmd.count(flag), 1)
-                            if switches and kw.get("type") != "tts" and not kw.get("drive_audio"):
+                            if kw.get("type") != "tts" and not kw.get("drive_audio"):
                                 # the 6 GB buffer cache only up to the clip size it was measured with
-                                small = size == "480P" and kw.get("seconds", 5) == 5
+                                small = plan["dit_rows"] <= h3mac.DIT_CACHE_MAX_ROWS
+                                self.assertEqual(small, size == "480P" and kw.get("seconds", 5) == 5
+                                                 and "clip.mp4" not in (kw.get("extend"), *kw.get("inputs", ())))
                                 self.assertEqual("--dit-cache-mb" in cmd, small)
                             if kw.get("type") == "tts" or kw.get("drive_audio"):
                                 continue  # their switches have tests of their own
-                            int8 = on and switches and size == "480P"
-                            self.assertEqual(all(f in cmd for f in same), switches)
-                            self.assertEqual("--video-vae-w8a8" in cmd, int8)
-                            self.assertEqual(store in cmd, int8 and fl2va)
+                            tight = on and small_int8 and size == "480P"
+                            self.assertEqual([f for f in same if f not in cmd], [])
+                            self.assertEqual([cmd.count(f) for f in h3mac.INT8_DECODE[:3]], [1, 1, 1])
+                            self.assertEqual("--video-vae-tight-tiles" in cmd, tight)
+                            self.assertEqual(store in cmd, on and fl2va)
         finally:
             h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE = saved
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_estimate_of_an_extension_is_close_to_the_measured_one(self):
+        """M6 24 GB, 480x864, 5 s, two pictures and the 22 frames, four forwards: the engine took 356 s on a quiet host, 10.5 of
+        them to encode the frames; the same clip took 6 % longer on a busy one. With convolutions the encode is 55.2 s."""
+        import h3mac_audio as A
+        saved = h3mac.int8_ready, A.ref_w8a8_on, h3mac.ENGINE
+        home = Path(tempfile.mkdtemp(prefix="h3mac-estimate-"))
+        try:
+            h3mac.ENGINE = self.engine_with(home, h3mac.ENCODE_MATMUL[0])
+            h3mac.int8_ready, A.ref_w8a8_on = lambda: True, lambda h: True
+            rows = 2 * 17 * 23 + 2 * 405 + 7 * 405 + 80                          # both pictures, the 22 frames, 1 s of sound
+            est = lambda *a: h3mac.faster_estimate_s(480, 864, 5, 5, 2, True, rows, *a) - h3mac.RUNNER_S  # noqa: E731
+            self.assertGreater(est(22, True), 356.0)
+            self.assertLess(est(22, True), 1.06 * 1.06 * 356.0)
+            self.assertAlmostEqual(est(22, True) - est(0, True), 10.5, delta=0.1)
+            self.assertGreater(est(22, True) - est(22, False), 10)               # the fast path's tighter tiles
+            h3mac.ENGINE = home / "none"
+            self.assertAlmostEqual(est(22, True) - est(0, True), 55.2, delta=0.1)
+        finally:
+            h3mac.int8_ready, A.ref_w8a8_on, h3mac.ENGINE = saved
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_later_engine_switches_go_only_where_they_were_checked(self):
+        """The switches of engine v0.3.0 (h3mac.later_switches): none with an older engine or with H3MAC_FAST_PATH=0; with it,
+        each only on its kinds of job and chips, once, and nothing the job had before changes."""
+        import h3mac_audio as A
+        d = Path(tempfile.mkdtemp(prefix="h3mac-later-"))
+        saved = h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE, h3mac.fast_path_ready
+        groups = {"dit": h3mac.LATER_DIT, "w8a8": h3mac.LATER_W8A8, "decode": h3mac.LATER_DECODE, "sound": h3mac.LATER_SOUND,
+                  "mux": h3mac.LATER_MUX, "gpu": h3mac.LATER_GPU_POST}
+        own = [f for flags in h3mac.LATER_CHIP_DECODER.values() for f in flags if f.startswith("--")]
+        every = " ".join(dict.fromkeys([f for g in groups.values() for f in g if f.startswith("--")] + own))
+        clip = {"dit", "w8a8", "decode", "sound", "mux", "gpu"}
+        jobs = {  # what the finished command has, on a chip the frames-to-uint8 kernel was measured on
+            "fast": (dict(mode="text"), clip), "text": (dict(mode="text", seconds=10), clip),
+            "text 720P": (dict(mode="text", resolution="720P"), clip),
+            "frames": (dict(mode="frames", first="pic.png"), clip),
+            "pictures": (dict(mode="ref", inputs=["pic.png", "voice.wav"], prompt="@圖片1 says hello like @音訊1."), clip),
+            "video": (dict(mode="ref", inputs=["clip.mp4"], prompt="Like @影片1."), clip),
+            "extend": (dict(mode="ref", extend="clip.mp4", inputs=["pic.png"], prompt="@圖片1 waves."), clip - {"mux"}),
+            "drive": (dict(mode="ref", inputs=["pic.png"], drive_audio="voice.wav", prompt="@圖片1 speaks @音訊1."),
+                      {"dit", "w8a8", "decode", "gpu"}),
+            "drive + video": (dict(mode="ref", inputs=["clip.mp4"], drive_audio="voice.wav", prompt="@影片1 speaks @音訊1."),
+                              {"dit", "w8a8", "decode", "gpu"}),
+            "line": (dict(type="tts", prompt=TTS_PROMPT), {"sound"})}
+
+        def planned(kw):
+            job = text_job(aspect="9:16", **{"resolution": "480P", **kw})
+            plan = h3mac.plan_job(job, "preview", rng=random.Random(1), base=d, batch_ids=[job["id"]])
+            self.assertNotIn("skip", plan, plan.get("skip"))
+            return plan
+
+        def command(plan, chip, engine):
+            h3mac.ENGINE = self.engine_with(d, engine)
+            with unittest.mock.patch.object(h3mac, "chip_name", lambda: chip):
+                return [str(c) for c in h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")]
+        try:
+            self.inputs(d)
+            h3mac.int8_ready = h3mac.ref_ready = h3mac.fast_path_ready = lambda: True
+            A.ref_w8a8_ready = lambda h: True
+            for name, (kw, has) in jobs.items():
+                plan = planned(kw)
+                self.assertEqual(plan.get("fast_path", False), name == "fast")
+                with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                    stock = planned(kw)
+                    self.assertEqual(command(stock, "Apple M5 Ultra", every), command(stock, "Apple M5 Ultra", ""))
+                for chip in ("Apple M5 Ultra", "Apple M3 Ultra", "Apple M6", "Apple M5 Max", "Apple M6 Pro", ""):
+                    with self.subTest(chip=chip, job=name):
+                        before = command(plan, chip, "")
+                        for missing in every.split():                        # one switch short: an engine in between
+                            older = " ".join(f for f in every.split() if f != missing)
+                            self.assertEqual(command(plan, chip, older), before)
+                        cmd = command(plan, chip, every)
+                        self.assertEqual(cmd[:len(before)], before)
+                        added = [c for c in cmd[len(before):] if c.startswith("--")]
+                        self.assertEqual([f for f in added if cmd.count(f) != 1], [])
+                        for group, flags in groups.items():
+                            there = group in has and (group != "gpu" or chip in h3mac.LATER_CHIP_DECODER)
+                            self.assertEqual(" ".join(flags) in " ".join(cmd) or all(f in cmd for f in flags), there, group)
+                            self.assertFalse(not there and set(flags) & set(added), group)    # and no part of it either
+                        mine = h3mac.LATER_CHIP_DECODER.get(chip, []) if name == "fast" else []
+                        self.assertEqual([f for f in own if f in cmd and f not in mine], [])
+                        if mine:
+                            self.assertIn(" ".join(mine), " ".join(cmd))
+                        if name in ("fast", "text", "text 720P", "frames"):   # Ref2VA: test_a_big_mac_keeps_the_blocks
+                            self.assertEqual("--sdpa-serial-heads" in cmd, chip == "Apple M5 Ultra")
+        finally:
+            h3mac.int8_ready, h3mac.ref_ready, A.ref_w8a8_ready, h3mac.ENGINE, h3mac.fast_path_ready = saved
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_one_attention_call_counts_every_row_of_a_text_or_keyframe_clip(self):
+        """480x864: 405 rows a latent frame. 11 s has 82 of them + 2 x 462 rows of sound, 10 s has 72 + 2 x 405; each keyframe
+        adds 405 rows and 405 vision tokens; the prompt fills it up to the limit: one call there, none with one byte more."""
+        d = Path(tempfile.mkdtemp(prefix="h3mac-onecall-"))
+        ready, engine = h3mac.fast_path_ready, h3mac.ENGINE
+        every = [h3mac.LATER_DIT, h3mac.LATER_W8A8, h3mac.LATER_DECODE, h3mac.LATER_SOUND, h3mac.LATER_MUX,
+                 h3mac.LATER_GPU_POST, *h3mac.LATER_CHIP_DECODER.values()]
+        try:
+            h3mac.fast_path_ready = lambda: False
+            h3mac.ENGINE = self.engine_with(d, " ".join(f for group in every for f in group))
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=480x864:duration=1",
+                            "-frames:v", "1", str(d / "pic.png")], check=True)
+
+            def planned(prompt, **kw):
+                plan = h3mac.plan_job(text_job(aspect="9:16", resolution="480P", prompt=prompt, **kw), "preview", base=d)
+                self.assertNotIn("skip", plan, plan.get("skip"))
+                self.assertEqual((plan["width"], plan["height"], plan["prompt"][-1]), (480, 864, prompt[-1]))
+                return plan
+
+            def one_call(prompt, chip="Apple M5 Ultra", **kw):
+                plan = planned(prompt, **kw)
+                with unittest.mock.patch.object(h3mac, "chip_name", lambda: chip):
+                    cmd = h3mac.engine_cmd(plan, d / "o.mp4", d / "p.json")
+                self.assertIn("--stream-mux", cmd)
+                return "--sdpa-serial-heads" in cmd
+            first, both = dict(mode="frames", first="pic.png"), dict(mode="frames", first="pic.png", last="pic.png")
+            for kw, seconds, rows in ((dict(mode="text"), 11, 82 * 405 + 2 * 462), (first, 11, 82 * 405 + 2 * 462 + 825),
+                                      (both, 10, 72 * 405 + 2 * 405 + 2 * 825)):
+                with self.subTest(**kw):
+                    head = planned("x", seconds=seconds, **kw)["prompt"][:-1]     # the planner's line about the keyframes
+                    left = 36000 - rows - len(head.encode("utf-8"))
+                    self.assertTrue(one_call("x" * left, seconds=seconds, **kw))
+                    self.assertFalse(one_call("x" * (left + 1), seconds=seconds, **kw))
+                    self.assertTrue(one_call("字" * (left // 3), seconds=seconds, **kw))
+                    self.assertFalse(one_call("字" * (left // 3 + 1), seconds=seconds, **kw))
+                    self.assertFalse(one_call("x" * left, "Apple M3 Ultra", seconds=seconds, **kw))
+                    # 12 s: 35,235 rows of picture alone, over the limit with the sound
+                    self.assertLess(planned("x", seconds=12, **kw)["dit_rows"], 36000)
+                    self.assertFalse(one_call("x", seconds=12, **kw))
+        finally:
+            h3mac.fast_path_ready, h3mac.ENGINE = ready, engine
             shutil.rmtree(d, ignore_errors=True)
 
     def test_the_6_gb_cache_stops_at_the_measured_number_of_rows(self):
@@ -1101,11 +2286,18 @@ class FastPath(unittest.TestCase):
         saved = h3mac.int8_ready, A.ref_w8a8_on
         rows = [((864, 480, 5, 9), 415.0), ((864, 480, 5, 5, 1), 243.7), ((864, 480, 5, 5, 2), 266.4),  # M6 24 GB, engine
                 ((480, 864, 5, 5, 1, True), 267.0), ((480, 864, 5, 5, 9, True), 483.7), ((864, 480, 10, 5), 644.2),
-                ((1280, 704, 5, 5), 1002.2)]
+                ((1280, 704, 5, 5), 4 * 168.3 + 79.1)]                # see MEASURED_LARGE_INT8
+        fast = [((864, 480, 5), 136.4), ((864, 480, 10), 345.6), ((1280, 704, 5), 427.0)]
         try:
             h3mac.int8_ready, A.ref_w8a8_on = lambda: True, lambda h: True
             for args, measured in rows:
                 self.assertAlmostEqual(h3mac.faster_estimate_s(*args), measured + h3mac.RUNNER_S, delta=0.02 * measured)
+            for args, start, measured in (((864, 480, 5, 5, 1), (576, 320, 1), 203.1), ((864, 480, 10, 5, 1), (576, 320, 1), 543.7),
+                                         ((1280, 704, 5, 5, 1), (864, 480, 1), 690.5)):
+                self.assertAlmostEqual(h3mac.faster_estimate_s(*args, start=start), measured + h3mac.RUNNER_S, delta=0.05 * measured)
+            with unittest.mock.patch.object(h3mac, "engine_knows", lambda flags: True):
+                for args, measured in fast:
+                    self.assertAlmostEqual(h3mac.fast_estimate_s(*args), measured + h3mac.RUNNER_S, delta=0.05 * measured)
             quality = h3mac.plan_job(text_job(), "quality")
             self.assertEqual(quality["estimate_s"], h3mac.faster_estimate_s(864, 480, 5, 9))
             with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):  # the numbers from before
@@ -1115,6 +2307,26 @@ class FastPath(unittest.TestCase):
             self.assertIsNone(h3mac.faster_estimate_s(480, 864, 5, 5, 1, True))
         finally:
             h3mac.int8_ready, A.ref_w8a8_on = saved
+
+    def test_the_estimate_of_a_reference_job_whose_picture_is_not_made_yet(self):
+        import h3mac_audio as A
+        saved = h3mac.int8_ready, A.ref_w8a8_on, h3mac.ref_ready
+        d = Path(tempfile.mkdtemp(prefix="h3mac-later-"))
+        try:
+            h3mac.int8_ready, A.ref_w8a8_on, h3mac.ref_ready = lambda: True, lambda h: True, lambda: True
+            for name, src in (("voice.wav", "sine=duration=3"), ("dance.mp4", "testsrc=size=480x864:rate=24:duration=2")):
+                subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", src, str(d / name)], check=True)
+            for inputs, pictures in ((["@pic"], 1), (["@pic", "voice.wav"], 1), (["@pic", "@pic2"], 2), (["@pic", "dance.mp4"], None)):
+                job = text_job(mode="ref", aspect="9:16", inputs=inputs, prompt="@圖片1 waves.")
+                p = h3mac.plan_job(job, "preview", base=d, batch_ids=["pic", "pic2", job["id"]])
+                self.assertTrue(p.get("deferred"), p)
+                if pictures:
+                    self.assertEqual(p["estimate_s"], h3mac.faster_estimate_s(480, 864, 5, 5, pictures, True))
+                else:   # the reference video on disk is counted: its rows and its encode
+                    self.assertGreater(p["estimate_s"], h3mac.faster_estimate_s(480, 864, 5, 5, 1, True) + 100)
+        finally:
+            h3mac.int8_ready, A.ref_w8a8_on, h3mac.ref_ready = saved
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_the_loudness_off_the_fast_path_waits_for_an_engine_with_the_limit(self):
         d = Path(tempfile.mkdtemp(prefix="h3mac-loud-"))
@@ -1408,6 +2620,9 @@ class Picture(unittest.TestCase):
         self.assertIn("找不到", p["skip"])
         jobs = [self.job(id="edit01", inputs=["@img02"]), self.job(id="img02")]
         self.assertIn("排在這一段後面", h3mac.deferred_reason(jobs[0], jobs))
+        for wants in ({"voices": ["@line02"]}, {"drive_audio": "@line02"}):  # a sound of the batch is named too
+            clip = self.job(id="clip01", type="video", **wants)
+            self.assertIn("@line02 排在這一段後面", h3mac.deferred_reason(clip, [clip, self.job(id="line02", type="tts")]))
 
     def test_an_engine_without_the_image_path_skips_with_its_own_reason(self):
         h3mac.image_ready = self._ready[0]
@@ -1463,7 +2678,7 @@ class Picture(unittest.TestCase):
         res, seen = self.run_batch(jobs, {"img01": "hat.png", "edit01": "cat.png"})
         self.assertEqual((res["img01"]["status"], res["edit01"]["status"]), ("done", "done"))
         self.assertEqual(h3mac.image_size(seen["edit01"]["images"][0]), (300, 600))  # the picture img01 made
-        self.assertEqual(h3mac.RUN_STATE, {"pending": set(), "failed": set()})
+        self.assertEqual(h3mac.RUN_STATE, {"pending": set(), "failed": set(), "pixels": set(), "sizes": {}})
 
     def test_run_skips_an_edit_whose_picture_failed(self):
         jobs = [self.job(), self.job(id="edit01", inputs=["@img01"], prompt="Make it night.")]
@@ -1606,7 +2821,7 @@ class FastWeightsSetup(unittest.TestCase):
             MODELS=self.t, FAST_W8A8_MANIFEST=manifest, FAST_LORA_SHA256=hashlib.sha256(b"lora").hexdigest(),
             say=self.said.append, licence=lambda **k: self.ran.append("licence"), sh=self.sh).items()]
         self.p.append(mock.patch.object(h3mac.shutil, "disk_usage", lambda p: mock.Mock(free=self.free)))
-        self.free, self.fail, self.damage = 100e9, set(), False
+        self.free, self.fail, self.damage = 110e9, set(), False
         for p in self.p:
             p.start()
             self.addCleanup(p.stop)
@@ -1845,6 +3060,8 @@ class RefW8A8(unittest.TestCase):
                         str(self.dir / "rec.wav")], check=True)
         subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=1",
                         "-frames:v", "1", str(self.dir / "face.png")], check=True)
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=96x160:rate=24:duration=2",
+                        "-pix_fmt", "yuv420p", str(self.dir / "clip.mp4")], check=True)
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -1874,12 +3091,357 @@ class RefW8A8(unittest.TestCase):
         for c in (ref, drive, tts):
             self.assertEqual(c[c.index("--w8a8-weights") + 1], store)
             self.assertIn("--w8a8-prefetch", c)
-        self.assertEqual(ref[:ref.index("--w8a8-weights")], off[0])          # a plain ref job: only the store added
+        # a plain ref job: the store added, its blocks kept, and with them the buffer cache of this 10 s clip
+        self.assertEqual(without(ref[:ref.index("--w8a8-weights")], "--dit-resident-gb", "--sdpa-serial-heads", "--memory-limit-gb",
+                                 "--dit-cache-mb"),
+                         without(off[0], "--memory-limit-gb", "--dit-cache-mb"))
+        self.assertEqual(ref[ref.index("--dit-resident-gb") + 1], "24")
+        self.assertEqual(ref[ref.index("--memory-limit-gb") + 1], str(h3mac.BIG_CACHE_LIMIT_GB))   # 10 s: the large cache
         self.assertEqual(drive[drive.index("--dit-resident-gb") + 1], "24")
         self.assertEqual(drive[drive.index("--memory-limit-gb") + 1], "32")
         self.assertEqual(tts[tts.index("--transformer") + 1], str(h3mac.REF_TRANSFORMER))   # not the 4-bit DiT
         self.assertEqual(tts[tts.index("--dit-resident-gb") + 1], "24")
         self.assertEqual(tts.count("--dit-resident-gb"), 1)
+
+    def test_a_big_mac_keeps_the_blocks_of_a_reference_clip(self):
+        def ref(total, **kw):
+            h3mac.total_memory_gb = lambda: total
+            job = dict({"id": "r", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "720P", "seed": 1,
+                        "seconds": 5, "inputs": ["face.png"], "prompt": "@圖片1 waves."}, **kw)
+            return h3mac.engine_cmd(h3mac.plan_job(job, "preview", base=self.dir), Path("/x/o"), Path("/x/p.json"))
+        drive = {"drive_audio": "rec.wav", "prompt": "@圖片1 sings @音訊1.", "resolution": "480P"}
+        for chip, one_call in (("Apple M5 Ultra", True), ("Apple M3 Ultra", False), ("Apple M5 Max", False)):
+            with unittest.mock.patch.object(h3mac, "chip_name", lambda: chip):
+                for cmd, big in ((ref(256), True), (ref(256, resolution="480P"), False), (ref(256, **drive), False),
+                                 (ref(256, **dict(drive, resolution="720P")), True)):
+                    self.assertEqual(cmd[cmd.index("--memory-limit-gb") + 1], str(h3mac.BIG_CACHE_LIMIT_GB if big else 32))
+                    self.assertEqual(cmd[cmd.index("--dit-cache-mb") + 1], str(h3mac.BIG_CACHE_MB if big else 6144))
+                    self.assertEqual(cmd[cmd.index("--dit-resident-gb") + 1], "24")
+                    self.assertEqual(cmd.count("--dit-resident-gb"), 1)
+                    self.assertEqual(cmd.count("--sdpa-serial-heads"), int(one_call))
+                    if one_call:
+                        self.assertEqual(cmd[cmd.index("--sdpa-serial-heads") + 1], "0")
+            with unittest.mock.patch.dict(os.environ, H3MAC_REF_W8A8="0"):       # its blocks are not kept, the cache is there
+                self.assertEqual(ref(256)[ref(256).index("--memory-limit-gb") + 1], str(h3mac.BIG_CACHE_LIMIT_GB))
+        with unittest.mock.patch.object(h3mac, "chip_name", lambda: "Apple M5 Ultra"):
+            long = ref(256, seconds=10)                                          # above the measured size
+            self.assertIn("--dit-resident-gb", long)
+            self.assertNotIn("--sdpa-serial-heads", long)
+            self.assertIn("--dit-resident-gb", ref(128))
+            video = dict(inputs=["clip.mp4"], prompt="@影片1 again.")
+            walk = dict(resolution="480P", aspect="auto", extend="clip.mp4", inputs=[], prompt="She walks on.")
+            sung = dict(drive, inputs=["clip.mp4"], prompt="@影片1 sings @音訊1.")
+            for kw in (video, walk, sung):                                       # a reference video, an extension: the same
+                self.assertIn("--dit-resident-gb", ref(256, **kw))
+            for kw in (dict(video, resolution="480P"), walk, dict(sung, resolution="480P")):
+                cmd = ref(256, **kw)
+                self.assertIn("--sdpa-serial-heads", cmd)                        # few enough rows for one call
+                self.assertIn("--dit-cache-mb", cmd)                             # and for the buffer cache on this Mac
+            self.assertNotIn("--dit-cache-mb", ref(24, **walk))                  # over DIT_CACHE_MAX_ROWS
+            same = [ref(24), ref(None), ref(127), ref(24, **drive), ref(24, **video), ref(24, **walk)]   # not the memory
+            with unittest.mock.patch.dict(os.environ, H3MAC_REF_W8A8="0"):       # the BF16 DiT: not measured
+                same.append(ref(256, resolution="480P"))
+            with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):      # off: the commands of before
+                same += [ref(256), ref(256, **dict(drive, resolution="720P"))]
+                self.assertNotIn("--sdpa-serial-heads", ref(256, **drive))
+            for cmd in same:
+                self.assertNotIn("--dit-resident-gb", cmd)
+                self.assertNotIn("--sdpa-serial-heads", cmd)
+                self.assertNotIn(cmd[cmd.index("--memory-limit-gb") + 1], ("32", str(h3mac.BIG_CACHE_LIMIT_GB)))
+
+    def test_a_long_720p_lip_sync_clip_is_above_the_measured_size(self):
+        """10 s of recording at 720P: more rows than one attention call was measured at, so one head per call; the pictures
+        are rows too."""
+        h3mac.total_memory_gb = lambda: 256
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=10",
+                        str(self.dir / "ten.wav")], check=True)
+
+        def plan(**kw):
+            return h3mac.plan_job(dict({"id": "d", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "720P",
+                                        "seed": 1, "inputs": ["face.png"], "drive_audio": "ten.wav",
+                                        "prompt": "@圖片1 sings @音訊1."}, **kw), "preview", base=self.dir)
+        with unittest.mock.patch.object(h3mac, "chip_name", lambda: "Apple M5 Ultra"):
+            long, short = plan(), plan(drive_audio="rec.wav")
+            self.assertEqual((long["kind"], long["seconds"]), ("drive", 10))
+            self.assertGreater(long["dit_rows"], h3mac.REF_ONE_CALL_MAX_ROWS)
+            self.assertLessEqual(short["dit_rows"], h3mac.REF_ONE_CALL_MAX_ROWS)
+            for p, one_call in ((long, False), (short, True)):
+                cmd = h3mac.engine_cmd(p, Path("/x/o"), Path("/x/p.json"))
+                self.assertIn("--dit-resident-gb", cmd)                          # its blocks stay loaded either way
+                self.assertEqual("--sdpa-serial-heads" in cmd, one_call)
+        for name in ("two.png", "three.png"):
+            shutil.copy(self.dir / "face.png", self.dir / name)
+        rows = [plan(inputs=names, prompt=prompt)["dit_rows"] for names, prompt in (
+            ([], "A singer sings @音訊1."), (["face.png"], "@圖片1 sings @音訊1."),
+            (["face.png", "two.png", "three.png"], "@圖片1, @圖片2 and @圖片3 sing @音訊1."))]
+        picture = rows[1] - rows[0]
+        self.assertGreater(picture, 0)
+        self.assertGreater(rows[2] - rows[1], picture)                           # two more pictures
+        video = plan(inputs=["clip.mp4"], prompt="@影片1 sings @音訊1.", drive_audio="rec.wav", resolution="480P")
+        alone = plan(inputs=[], prompt="A singer sings @音訊1.", drive_audio="rec.wav", resolution="480P")
+        self.assertEqual(video["dit_rows"] - alone["dit_rows"], h3mac.ref_video_rows(96, 160, 2.0, False, 480, 864,
+                                                                                     video["seconds"]))
+
+    def test_a_clip_that_waits_for_a_picture_is_estimated_like_the_finished_plan(self):
+        """A reference video or a recording that is on disk already is counted before the picture is."""
+        h3mac.total_memory_gb = lambda: 24
+        shutil.copy(self.dir / "face.png", self.dir / "a.png")
+        base = {"id": "b", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 1}
+        for kw in (dict(inputs=["@a", "clip.mp4"], prompt="@圖片1 does what @影片1 shows.", seconds=5),
+                   dict(inputs=["@a"], drive_audio="rec.wav", prompt="@圖片1 sings @音訊1.")):
+            before = h3mac.plan_job(dict(base, **kw), "preview", base=self.dir, batch_ids=["a", "b"])
+            after = h3mac.plan_job(dict(base, **dict(kw, inputs=["a.png", *kw["inputs"][1:]])), "preview", base=self.dir)
+            self.assertTrue(before["deferred"])
+            self.assertEqual(before["seconds"], after["seconds"])
+            self.assertAlmostEqual(before["estimate_s"], after["estimate_s"], delta=0.1 * after["estimate_s"])
+            with unittest.mock.patch.object(h3mac, "int8_ready", lambda: False):
+                again = h3mac.plan_job(dict(base, **dict(kw, inputs=["a.png", *kw["inputs"][1:]])), "preview", base=self.dir)
+            self.assertEqual(again["estimate_s"], after["estimate_s"])
+
+    def test_a_waiting_clip_that_will_be_too_large_says_so_before_the_batch_starts(self):
+        for name, src in (("song.wav", "sine=frequency=220:duration=15"), ("six.mp4", "testsrc=size=480x864:rate=24:duration=6")):
+            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", src, *(["-pix_fmt", "yuv420p"] if name == "six.mp4" else []),
+                            str(self.dir / name)], check=True)
+        sung = dict(drive_audio="song.wav", prompt="@圖片1 sings @音訊1 like @影片1.")
+        for total, kw, warned in (
+                (24, sung, True), (256, sung, False), (24, dict(sung, seconds=5), False),
+                (24, dict(sung, drive_audio="@line"), False),                    # its length is not known yet
+                (24, dict(prompt="@圖片1 does what @影片1 shows.", seconds=5), False),
+                (24, dict(prompt="@圖片1 does what @影片1 shows.", seconds=5, resolution="720P"), True)):
+            h3mac.total_memory_gb = lambda: total
+            p = h3mac.plan_job(dict({"id": "b", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 1,
+                                     "inputs": ["@a", "six.mp4"]}, **kw), "preview", base=self.dir, batch_ids=["a", "b", "line"])
+            with self.subTest(total=total, **kw):
+                self.assertTrue(p.get("deferred"), p)
+                self.assertEqual(any("可能會跳過" in w for w in p["warnings"]), warned)
+                said = h3mac.waiting_warnings([{"id": "b"}], {"b": p})
+                self.assertEqual([line.startswith("⚠️ b：") for line in said], [True] * int(warned))
+        # a run prints it before it asks for the confirmation, and starts nothing
+        jobs = [dict(id=i, type="video", mode="ref", aspect="9:16", resolution="720P", seed=1, seconds=5, inputs=[pic, "six.mp4"],
+                     prompt="@圖片1 does what @影片1 shows.") for i, pic in (("b", "@a"), ("c", "@a"))]
+        jobs.insert(0, dict(id="a", type="image", size="1K", aspect="9:16", prompt="a woman"))
+        (self.dir / "manifest.json").write_text(json.dumps({"jobs": jobs}, ensure_ascii=False), encoding="utf-8")
+        h3mac.total_memory_gb = lambda: 24
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                unittest.mock.patch.object(sys, "argv", ["h3mac.py", "run", str(self.dir / "manifest.json")]):
+            h3mac.main()
+        self.assertEqual(out.getvalue().count("輪到這一段時可能會跳過"), 2)
+
+    def test_an_extension_of_a_clip_of_the_same_batch_is_estimated_like_the_finished_plan(self):
+        h3mac.total_memory_gb = lambda: 24
+        job = {"id": "b", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 1, "seconds": 5,
+               "extend": "a", "inputs": ["face.png"], "prompt": "@圖片1 walks on."}
+        before = h3mac.plan_job(job, "preview", base=self.dir, batch_ids=["a", "b"])
+        self.assertTrue(before["deferred"])
+        after = h3mac.plan_job(dict(job, extend="clip.mp4", aspect="9:16"), "preview", base=self.dir)
+        self.assertAlmostEqual(before["estimate_s"], after["estimate_s"], delta=0.25 * after["estimate_s"])
+        with unittest.mock.patch.object(h3mac, "int8_ready", lambda: False):    # its decode is the exact one: no other store
+            again = h3mac.plan_job(dict(job, extend="clip.mp4"), "preview", base=self.dir)
+        self.assertEqual(again["estimate_s"], after["estimate_s"])
+
+    def test_a_clip_with_a_reference_video_has_a_row_limit_for_this_mac(self):
+        """Also with a locked recording: more rows than the Mac was measured at is a skip that names the rows and the time."""
+        ff = [h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i"]
+        subprocess.run(ff + ["sine=frequency=220:duration=15", str(self.dir / "song.wav")], check=True)
+        subprocess.run(ff + ["testsrc=size=480x864:rate=24:duration=6", "-pix_fmt", "yuv420p", str(self.dir / "six.mp4")],
+                       check=True)
+        shutil.copy(self.dir / "six.mp4", self.dir / "two.mp4")
+        one = dict(inputs=["six.mp4"], prompt="@影片1 again.", seconds=5)
+        two = dict(inputs=["six.mp4", "two.mp4"], prompt="@影片1, then @影片2.", seconds=5)
+        sung = dict(drive_audio="song.wav", seconds=5)
+
+        def plan(total, **kw):
+            h3mac.total_memory_gb = lambda: total
+            return h3mac.plan_job(dict({"id": "v", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P",
+                                        "seed": 1}, **kw), "preview", base=self.dir)
+        both = dict(sung, inputs=two["inputs"], prompt="@影片1 and @影片2 sing @音訊1.")
+        for total, kw, runs in (
+                (24, one, True), (24, two, False), (256, two, True), (24, dict(one, resolution="720P"), False),
+                (256, dict(one, resolution="720P"), True), (24, dict(sung, inputs=["six.mp4"], prompt="@影片1 sings @音訊1."), True),
+                (24, both, False), (256, both, True), (24, dict(both, seconds=15, resolution="720P"), False),
+                (256, dict(both, seconds=15, resolution="720P"), False)):
+            with self.subTest(total=total, **kw):
+                why = plan(total, **kw).get("skip")
+                if runs:
+                    self.assertIsNone(why)
+                    continue
+                limit = h3mac.REF_VIDEO_MAX_ROWS if total == 24 else h3mac.REF_VIDEO_MAX_ROWS_BIG
+                self.assertIn(f"上限（{limit:,} 列）", why)
+                self.assertIn("分鐘", why)
+                self.assertEqual("GB" in why, total == 24)                       # the estimate is of streamed blocks
+        sung = dict(both, seconds=10, drive_audio="song.wav", inputs=["six.mp4"], prompt="@影片1 sings @音訊1.")
+        self.assertIn("skip", plan(24, **sung))
+        for off in ({"H3MAC_FAST_PATH": "0"}, {"H3MAC_REF_W8A8": "0"}):          # the memory decides, not the switches
+            with unittest.mock.patch.dict(os.environ, off):
+                self.assertNotIn("skip", plan(256, **sung))
+        # a recording alone has no such limit
+        self.assertNotIn("skip", plan(24, drive_audio="song.wav", seconds=15, resolution="720P", inputs=["face.png"],
+                                      prompt="@圖片1 sings @音訊1."))
+
+    def test_a_lip_sync_clip_takes_the_6_gb_cache_only_up_to_the_measured_size(self):
+        subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=10",
+                        str(self.dir / "ten.wav")], check=True)
+        big = str(h3mac.BIG_CACHE_MB)
+        for total, size, sound, cached in ((24, "480P", "rec.wav", "6144"), (24, "720P", "ten.wav", "6144"),
+                                           (256, "480P", "rec.wav", "6144"), (256, "720P", "rec.wav", big), (256, "720P", "ten.wav", big)):
+            with self.subTest(total=total, size=size, sound=sound):
+                h3mac.total_memory_gb = lambda: total
+                p = h3mac.plan_job({"id": "d", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": size, "seed": 1,
+                                    "inputs": ["face.png"], "drive_audio": sound, "prompt": "@圖片1 sings @音訊1."}, "preview",
+                                   base=self.dir)
+                cmd = h3mac.engine_cmd(p, Path("/x/o"), Path("/x/p.json"))
+                self.assertEqual(cmd[cmd.index("--dit-cache-mb") + 1], cached)
+                self.assertIn("--lora-fused-swiglu", cmd)                        # the other switches at every size
+                with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):  # off: as before, at every size
+                    q = h3mac.plan_job({"id": "d", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": size,
+                                        "seed": 1, "inputs": ["face.png"], "drive_audio": sound,
+                                        "prompt": "@圖片1 sings @音訊1."}, "preview", base=self.dir)
+                    self.assertIn(" ".join(h3mac.DRIVE_SAME_OUTPUT), " ".join(h3mac.engine_cmd(q, Path("/x/o"), Path("/x/p.json"))))
+
+    def test_the_video_encoder_switches(self):
+        """--video-vae-encode-cache-mb for every clip that encodes something on a Mac with the memory; --video-vae-encode-matmul
+        for the ones that encode frames of a video on every Mac, with a small cache on the others. Only with an engine that
+        knows them, not with H3MAC_FAST_PATH=0, not for a clip without pictures or videos, nor for a voice line."""
+        cache, matmul, saved = h3mac.ENCODE_CACHE[0], h3mac.ENCODE_MATMUL[0], h3mac.ENGINE
+        pictures = {"pictures": dict(inputs=["face.png"], prompt="@圖片1 waves."),
+                    "drive": dict(inputs=["face.png"], drive_audio="rec.wav", prompt="@圖片1 sings @音訊1."),
+                    "frames": dict(mode="frames", inputs=[], first="face.png", prompt="a fox")}
+        videos = {"video": dict(inputs=["clip.mp4"], prompt="@影片1 again."),
+                  "extend": dict(aspect="auto", extend="clip.mp4", inputs=[], prompt="She walks on."),
+                  "drive + video": dict(inputs=["clip.mp4"], drive_audio="rec.wav", prompt="@影片1 sings @音訊1.")}
+        none = {"text": dict(mode="text", inputs=[], prompt="a fox"), "sung": dict(inputs=[], drive_audio="rec.wav", prompt="A singer sings @音訊1."),
+                "line": dict(type="tts", inputs=[], prompt=TTS_PROMPT)}
+
+        def command(total, kw, engine, **more):
+            h3mac.total_memory_gb = lambda: total
+            h3mac.ENGINE = FastPath.engine_with(self.dir, engine)
+            job = dict({"id": "r", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 1}, **kw)
+            plan = h3mac.plan_job(job, "preview", base=self.dir)
+            self.assertNotIn("skip", plan, plan.get("skip"))
+            cmd = [str(c) for c in h3mac.engine_cmd(dict(plan, **more), Path("/x/o"), Path("/x/p.json"))]
+            return cmd[:-2] if cmd[-2:] == ["--dit-cache-mb", str(h3mac.BIG_CACHE_MB)] else cmd     # big_cache comes last
+        try:
+            for total, big in ((256, True), (128, True), (96, False), (24, False), (None, False)):
+                for name, kw in {**pictures, **videos, **none}.items():
+                    with self.subTest(total=total, job=name):
+                        before = command(total, kw, "")
+                        kept = h3mac.ENCODE_CACHE if big and name not in none else []
+                        self.assertEqual(command(total, kw, cache), before + kept)
+                        fast = h3mac.ENCODE_MATMUL if name in videos else []
+                        self.assertEqual(command(total, kw, matmul), before + fast)
+                        small = [] if big or not fast else h3mac.ENCODE_CACHE_SMALL
+                        self.assertEqual(command(total, kw, f"{cache} {matmul}"), before + (kept or small) + fast)
+                        with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                            self.assertFalse({cache, matmul} & set(command(total, kw, f"{cache} {matmul}")))
+            # an extension from the saved latent encodes no frames
+            self.assertNotIn(matmul, command(24, videos["extend"], f"{cache} {matmul}", hold_tail="/x/tail.safetensors"))
+        finally:
+            h3mac.ENGINE = saved
+
+    def test_clips_with_a_video_take_the_int8_decoder_with_the_exact_tiles(self):
+        """Reference videos, extensions and clips above the 480P area: the int8 decoder, but not the fast path's tighter tiles."""
+        tiles = {"--video-vae-decode-overlap", "--video-vae-tight-tiles"}
+        for kw, tight in ((dict(inputs=["clip.mp4"], prompt="@影片1 again."), False),
+                          (dict(aspect="auto", extend="clip.mp4", inputs=[], prompt="She walks on."), False),
+                          (dict(inputs=["face.png"], prompt="@圖片1 waves.", resolution="720P"), False),
+                          (dict(inputs=["face.png"], prompt="@圖片1 waves."), True)):
+            with self.subTest(job=kw), unittest.mock.patch.object(h3mac, "int8_ready", lambda: True):
+                job = dict({"id": "r", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "480P", "seed": 1}, **kw)
+
+                def command():
+                    return [str(c) for c in h3mac.engine_cmd(h3mac.plan_job(job, "preview", base=self.dir), Path("/x/o"), Path("/x/p.json"))]
+                cmd = command()
+                self.assertIn(" ".join(h3mac.INT8_DECODE[-2:]), " ".join(cmd))
+                self.assertTrue(set(h3mac.INT8_DECODE) <= set(cmd))
+                self.assertEqual(tiles <= set(cmd), tight)
+                self.assertEqual(bool(tiles & set(cmd)), tight)
+                with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                    self.assertNotIn("--video-vae-w8a8", command())
+
+    def test_an_extension_from_the_frames_takes_the_tone_of_the_source(self):
+        """--context-match-tone: only next to --context-video, only with an engine that knows it, not with H3MAC_FAST_PATH=0."""
+        flag, saved = h3mac.MATCH_TONE[0], h3mac.ENGINE
+
+        def command(engine, **more):
+            h3mac.ENGINE = FastPath.engine_with(self.dir, engine)
+            plan = h3mac.plan_job({"id": "e", "type": "video", "mode": "ref", "aspect": "auto", "resolution": "480P", "seed": 1,
+                                   "extend": "clip.mp4", "inputs": [], "prompt": "She walks on."}, "preview", base=self.dir)
+            self.assertNotIn("skip", plan, plan.get("skip"))
+            return [str(c) for c in h3mac.engine_cmd(dict(plan, **more), Path("/x/o"), Path("/x/p.json"))]
+        try:
+            tail = dict(tail="/x/tail.mp4")                            # run_job cuts it, then builds the command
+            old, new = command("", **tail), command(flag, **tail)
+            self.assertIn("--context-video", old)
+            self.assertNotIn(flag, old)
+            at = new.index(flag)
+            self.assertEqual(new[:at] + new[at + 1:], old)             # nothing else changes
+            self.assertNotIn(flag, command(flag, tail="/x/tail.mp4", hold_tail="/x/t.safetensors"))
+            with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                self.assertNotIn(flag, command(flag, **tail))
+            # and what it loses of the finest detail: the same rules
+            sharp = command('"--sharpen"', **tail)
+            at = sharp.index("--sharpen")
+            self.assertEqual((sharp[:at] + sharp[at + 2:], sharp[at + 1]), (old, "0.3"))
+            self.assertNotIn("--sharpen", command('"--sharpen"', tail="/x/tail.mp4", hold_tail="/x/t.safetensors"))
+            with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):
+                self.assertNotIn("--sharpen", command('"--sharpen"', **tail))
+        finally:
+            h3mac.ENGINE = saved
+
+    def test_the_36_gb_warning_is_for_clips_that_keep_their_blocks(self):
+        def warned(total, env=None, **kw):
+            h3mac.total_memory_gb = lambda: total
+            job = dict({"id": "r", "type": "video", "mode": "ref", "aspect": "9:16", "resolution": "720P", "seed": 1,
+                        "seconds": 5, "inputs": ["face.png"], "prompt": "@圖片1 waves."}, **kw)
+            with unittest.mock.patch.dict(os.environ, env or {}):
+                plan = h3mac.plan_job(job, "preview", base=self.dir)
+                self.assertNotIn("skip", plan, plan.get("skip"))
+                cmd = h3mac.engine_cmd(plan, Path("/x/o"), Path("/x/p.json"))
+            kept, cached = "--dit-resident-gb" in cmd, str(h3mac.BIG_CACHE_MB) in cmd
+            text = " ".join(plan["warnings"])                                    # the warning and the command agree
+            self.assertEqual([gb in text for gb in ("36 GB", "18 GB", "11 GB")], [kept, cached and not kept, not (kept or cached)])
+            if plan["seconds"] == 5:                                             # twice the length: never timed on a small Mac
+                long = h3mac.plan_job(dict(job, seconds=10, resolution="720P", mode="text", inputs=[], prompt="a fox"), "quality", base=self.dir)
+                said = " ".join(long["warnings"])
+                self.assertEqual(["30 GB" in said, "沒有在這種 Mac 上量過" in said], [total in (128, 256), total not in (128, 256)])
+            return "36 GB" in text
+        text, frames = dict(mode="text", inputs=[], prompt="a fox"), dict(mode="frames", inputs=[], first="face.png", prompt="a fox")
+        self.assertTrue(warned(256))
+        self.assertTrue(warned(128))
+        self.assertTrue(warned(256, resolution="480P", seconds=10))
+        video, walk = dict(inputs=["clip.mp4"], prompt="@影片1 again."), dict(aspect="auto", extend="clip.mp4", inputs=[],
+                                                                            prompt="She walks on.")
+        self.assertTrue(warned(256, resolution="480P", seconds=10, **video))
+        self.assertTrue(warned(256, **walk))
+        for total, env, kw in ((24, None, {}), (None, None, {}), (256, {"H3MAC_REF_W8A8": "0"}, {}),
+                               (256, {"H3MAC_FAST_PATH": "0"}, {}), (256, None, text), (256, None, frames),
+                               (24, None, dict(video, resolution="480P", seconds=10)), (24, None, walk)):
+            with self.subTest(total=total, env=env, **kw):
+                self.assertFalse(warned(total, env, **kw))
+
+    def test_clips_take_the_v1_adapter_and_voice_lines_keep_v0_1(self):
+        lora = lambda c: c[c.index("--turbo-lora") + 1]  # noqa: E731
+        before = self.cmds(24)
+        self.assertEqual([lora(c) for c in before], [str(h3mac.REF_TURBO)] * 3)      # v1.0 is not converted yet
+        saved, h3mac.REF_TURBO_VIDEO = h3mac.REF_TURBO_VIDEO, self.models / "v1.0"
+        try:
+            write_adapter(h3mac.REF_TURBO_VIDEO)
+            ref, drive, tts = self.cmds(24)
+            self.assertEqual([lora(c) for c in (ref, drive, tts)], [str(h3mac.REF_TURBO_VIDEO)] * 2 + [str(h3mac.REF_TURBO)])
+            for new, old in zip((ref, drive), before):                              # the adapter's path, nothing else
+                self.assertEqual([a for a, b in zip(new, old) if a != b], [str(h3mac.REF_TURBO_VIDEO)])
+            self.assertIn(h3mac.REF_TURBO_VIDEO_LABEL, h3mac.ref_weights(ref))
+            self.assertIn(h3mac.REF_TURBO_LABEL, h3mac.ref_weights(tts))
+            for value in ("v0.1", "0.1", "V0.1"):
+                with unittest.mock.patch.dict(os.environ, H3MAC_REF_TURBO=value):
+                    self.assertEqual(self.cmds(24), before)
+            with unittest.mock.patch.dict(os.environ, H3MAC_FAST_PATH="0"):         # speed only
+                self.assertEqual(lora(self.cmds(24)[0]), str(h3mac.REF_TURBO_VIDEO))
+            (h3mac.REF_TURBO_VIDEO / "shards" / "0").unlink()                       # an incomplete copy is not used
+            self.assertEqual(self.cmds(24), before)
+        finally:
+            h3mac.REF_TURBO_VIDEO = saved
 
     def test_a_24_gb_mac_keeps_the_4bit_voice_dit(self):
         ref, drive, tts = self.cmds(24)                                    # default: W8A8 for Ref2VA video only

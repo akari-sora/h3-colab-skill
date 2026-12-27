@@ -8,7 +8,7 @@ without Xcode's command line tools has no working python3 or git).
 
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
   sh h3mac.sh setup [--accept-license]      accept the model licence, then install / download what is missing
-                                            (idempotent; ~200 GB of downloads once, ~280 GB on disk)
+                                            (idempotent; ~205 GB of downloads once, ~290 GB on disk)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
   sh h3mac.sh caps                          what this install generates (JSON, file checks only)
   sh h3mac.sh plan <manifest.json> [--profile preview|quality]   what run would do (JSON; nothing is generated)
@@ -24,13 +24,17 @@ job's first / last / inputs). Nothing is silently changed: anything the engine c
 Everything lives under ~/h3 (H3MAC_HOME): engine, models, ffmpeg.
 """
 import argparse
+import array
+import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -44,7 +48,8 @@ SKILL = HERE.parent
 sys.path.insert(0, str(SKILL / "remote"))
 sys.path.insert(0, str(HERE))
 import h3graph as G                                                        # noqa: E402  sizes, seeds
-from h3run import load_manifest, skip_finished                            # noqa: E402  same schema checks
+from h3run import FIELDS, load_manifest, skip_finished                    # noqa: E402  same schema checks
+from h3mac_speech import subtitles_wanted, without_speech                 # noqa: E402  which words of a prompt are spoken
 import h3license                                                           # noqa: E402  model licence gate
 
 HOME = Path(os.environ.get("H3MAC_HOME", "~/h3")).expanduser()
@@ -101,25 +106,30 @@ PROFILES = {
 # rows^1.45 (768x448 measured 70 s, i.e. attention grows faster than linear) and the fixed part by pixels x frames.
 MEASURED = {"tokens": 37 * 15 * 27, "s_per_nfe": 92.5, "fixed_s": 120.0, "pixel_frames": 864 * 480 * 124, "power": 1.45}
 # The same for text, keyframe and reference-picture clips with the fast path's switches (faster_estimate_s): True = up to the
-# 480P area, with the int8 parts, False = larger, with the bit-identical switches only. M6 24 GB, 2026-12-22, one run each,
+# 480P area, with the int8 parts, False = larger, with the bit-identical switches and the exact decode. M6 24 GB, 2026-12-22, one run each,
 # measured engine time and the estimate without RUNNER_S: quality text 415 / 415 s, first frame 244 / 245, first + last
 # 266 / 268, one reference picture 267 / 268, nine 484 / 491, 480P text for 10 s 644 / 647, 720P text 1002 / 1002.
 MEASURED_FASTER = {True: {"s_per_nfe": 48.4, "fixed_s": 28.0, "power": 1.68},
                    False: {"s_per_nfe": 68.2, "fixed_s": 74.3, "power": 1.45}}
+# Larger text and keyframe clips since 2026-12-24, with the W8A8 store and INT8_DECODE. Not measured as a whole: put together from
+# the full forward (168.3 s) and the rest (79.1 s) of a 720P clip of 5 s on the fast path.
+MEASURED_LARGE_INT8 = {"s_per_nfe": 45.7, "fixed_s": 36.4, "power": 1.68}
+# INT8_DECODE instead of the exact decode, seconds per MEASURED["pixel_frames"] (M6, 39 frames): 37 at 480x864, 30 at 1280x704
+INT8_DECODE_SAVES_S = 32.0
 PICTURE_FIXED_S = 5.0    # each keyframe or reference picture: vision tower, float32 VAE encode
 REF_NFE_FACTOR = 1.11    # a forward of the Ref2VA DiT (W8A8 store) against the FL2VA DiT's at the same number of rows
 RUNNER_S = 7.0           # a job around the engine: planning, checks, copies (4-10 s on three jobs of a 24 GB M6)
 # Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
 # language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
 # (vision tower + float32 VAE encode before the DiT) and 405 conditioning rows per keyframe at 480P.
-# Fast path for the preview profile (measured 2026-12-20 on the M6 24 GB, 864x480 5 s, interleaved n=3: 113 s vs
-# 443 s for the 4-NFE preview, 3.91-3.93x; about 104 s with --video-vae-w8a8 fused and --dit-cache-mb 6144). The
-# two-step pDMD LoRA, the first forward on a 448x256 draft, W8A8 projections, one audio-only extra forward, and the
-# bit-identical speed switches. Only for what was measured: text jobs at 864x480 and 480x864 (480P, 16:9 and 9:16), 124
-# frames (5 s); 9:16 on 2026-12-22, M5 Ultra: 116 -> 24.5 s, against the same LoRA without the draft over two prompts and
-# two seeds sharpness 0.82-2.00x, flicker 0.55-1.09x, DNSMOS OVRL not lower, every word spoken.
-# Anything else (keyframes, references, other sizes, longer clips) keeps the 4-NFE preview. Off when the pDMD LoRA or the
-# W8A8 store is missing (setup makes both, build_fast_weights), or with H3MAC_FAST_PATH=0.
+# Fast path for the preview profile: the sound first with the 4-step LoRA (fast_sound), then the picture with the two-step pDMD
+# LoRA, both forwards on the full canvas; W8A8 projections and the bit-identical speed switches. Only for what was looked at
+# (fast_clip): text up to the 720P area, any shape. Seconds of the engine, 2026-12-24, against 4 NFE with the same switches:
+# M6 24 GB 480P 5 s 136 (222 by MEASURED_FASTER), 10 s 346 (644), 720P 5 s 427 (1002, without the W8A8 store); M5 Ultra 480P
+# 5 s 30 (45), 10 s 70 (115), 720P 5 s 85 (143). Anything else (pictures, references, longer clips) keeps the 4-NFE preview.
+# Not for a first picture: the two-step LoRA draws its own, longer and harder face instead of the picture's. Likeness to the
+# picture (cosine of face vectors, mean over the clip), four steps against two: 0.68 / 0.59, 0.66 / 0.54, 10 s 0.55 / 0.45.
+# Off when the pDMD LoRA or the W8A8 store is missing (setup makes both, build_fast_weights), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_LORA_ASSET = ("pdmd/2nfe", "pdmd2026/pdmd_2NFE_lora", "3bc1bf125da77483a5d7819dae6b745b0404dadf",
                    ["lora_model_0.safetensors"], ["lora_model_0.safetensors"])
@@ -127,10 +137,36 @@ FAST_LORA_SHA256 = "3179e630c3fbd96b9ad7aec3a54fe23fa0ddc63e4afb64607f10cdb3d05c
 FAST_W8A8 = "H3-W8A8-hadamard"
 FAST_W8A8_MANIFEST = MAC / "fl2va-w8a8.sha256"  # the 50 block files
 FAST_W8A8_GB = 20  # 19.3 GB, written beside the store and renamed when every file is right
-REF_DOWNLOAD_GB = 68  # the Ref2VA DiT and its LoRA, which setup downloads right after that
-FAST_DRAFT = {(864, 480): "448x256", (480, 864): "256x448"}
-FAST_FRAMES = 124
-FAST_EST_S = 100.0  # the whole job; the engine alone 91 s (480x864, M6 24 GB, 2026-12-22), 89 s (864x480)
+REF_DOWNLOAD_GB = 78  # the Ref2VA DiT and the three LoRAs, downloaded and converted, which setup makes right after that
+# The first forward runs on the full canvas like the second one, which goes on with its noise (--draft-carry-noise; the sizes are
+# the same, so nothing is made larger). Every smaller first canvas left its marks, on the same seeds that are clean without one:
+# 448x256 with new noise dark strokes and specks on faces in dark, flickering light; 576x320 with the draft's noise small black
+# dots like moles, up to ten on a face in a bright shop; at 720P 864x480 white and black dots on pillars, window frames, a jacket.
+# An engine without --draft-carry-noise keeps the old draft (fast_draft).
+# And the two-step LoRA only at part of its strength (FAST_LORA_SCALE): at full strength it draws skin too hard. In a bright shop,
+# the worst scene found, a face had up to eight dots at 1.0 (more in 10 s than in 5 s), up to four at 0.85, none at 0.7.
+FAST_LORA_SCALE = "0.7"
+FAST_DRAFT_OLD = {(864, 480): "448x256", (480, 864): "256x448"}
+CARRY_NOISE = ["--draft-upsample", "dct", "--draft-carry-noise"]
+# The two-step LoRA's own sound had a rumble below 150 Hz, and in 10 s clips it added or lost words. So the 4-step LoRA makes the
+# sound first, next to a 160x96 video that is dropped, and the picture follows it. An engine without --sound-lora gives the
+# two-step sound one more forward, as before, and takes the fast path only for 5 s of text at 480P.
+SOUND_FIRST = "--sound-lora"
+SOUND_STEPS = 4
+SOUND_CANVAS = (160, 96)
+TURBO_LORA = "MiniMax-H3-Turbo-v4-step600-EMA-MLX"
+# Which clips: frames from 5 to 10 s (in a 15 s clip a face had dark dots and strokes), the short side at least that of 480P,
+# at most the area of 720P. Every shape in between was looked at: 1:1, 4:3, 3:4, 21:9.
+FAST_FRAMES = (124, 243)
+FAST_MIN_SIDE = 480
+FAST_MAX_PIXELS = 1280 * 704
+# Seconds of a job on the fast path (fast_estimate_s), M6 24 GB, fitted to the 24 forwards of four clips on 2026-12-24: a forward
+# of N rows takes 1.88 + 9.456e-4 N + 1.3032e-7 N^2 (1,032 rows 2.7-4.1, 7,137 17.2, 15,462 48.7, 30,037 141.5, 33,037 168.3).
+# The rest grows with the pixels, from 24.5 at MEASURED["pixel_frames"]; above the 480P area (True: up to it) the decode has the
+# exact decode's tiles. 720P, 5 s: 427.0 and 439.5 s measured, 449 from here. 720P, 10 s has 64,237 rows, more than were ever timed there.
+FAST_FORWARD_S = (1.88, 9.456e-4, 1.3032e-7)
+FAST_REST_S = {True: 24.5, False: 36.4}
+FAST_TIMED_ROWS = 32560  # 720P, 5 s: the largest picture timed on a 24 GB Mac (tokens_for); a longer clip there comes with a warning
 # one int8 GEMM tile for the fast path's W8A8 projections (engine --w8a8-tile, same output bits): M6, fox fast path,
 # interleaved: 95.8 s median -> 92.6 s, mp4 259629a7 / wav 4255ecff unchanged. Not for pictures: a 2K picture
 # was slower with it (8.84 -> 9.6 s per forward).
@@ -139,7 +175,7 @@ FAST_W8A8_TILE = "128/64/4/2"
 # M6 fox fast + tile 92.15 -> 90.22 s median (n=3 interleaved; the profile shows fc2 about -1.5 s per clip, within the
 # run-to-run spread, so no new multiple is claimed), mp4 259629a7 / wav 4255ecff unchanged; M5 Ultra neutral.
 FAST_FC2_SPLIT_K = "2"
-# five engine switches that change only how the same numbers are computed (same output bits on the M6 and the M5 Ultra): the 448x256
+# five engine switches that change only how the same numbers are computed (same output bits on the M6 and the M5 Ultra): a small
 # draft forward's attention in one SDPA call (one head per call stays from 8,000 rows, where it is faster on the M6), no
 # extra sync after each video VAE decoder block, and three W8A8 fusions (the block's gated residual in the out / fc2 GEMM
 # epilogue, the LoRA SwiGLU and the AdaLN affine inside the next projection's rotate-and-quantize). Fast path, fox clip,
@@ -147,6 +183,55 @@ FAST_FC2_SPLIT_K = "2"
 FAST_EXACT_SWITCHES = ["--sdpa-serial-heads-min-rows", "8000", "--video-vae-no-block-eval", "--w8a8-fused-residual",
                        "--w8a8-fused-swiglu-quant", "--w8a8-fused-adaln-quant"]
 FAST_WEIGHTS = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + 4-bit text encoder + pDMD 2-NFE LoRA"
+# The two-step LoRA's options: two forwards, on the schedules it was made for.
+# Not for lip-sync clips (drive_audio): on the Ref2VA DiT mouths followed the recording as well as in four steps, but with a
+# picture of the person the face came out harder, darker and less like it, and without one there were garbled subtitles and
+# dark dots.
+TWO_STEP = ["--turbo-lora-alpha", "128", "--sigma-shift-video", "12", "--sigma-shift-audio", "6"]
+# Clips of four forwards with a first or last picture draw the first one on a canvas of about 2/3 of the sides (small_start).
+# What is where is decided there; the others draw the details on the clip's own canvas. The change of size is a fitted one
+# ("learned"): a latent cell holds where in its 16x16 pixels an edge runs, and resampling the cells puts thin second outlines
+# next to window frames and shelves. The table alone leaves a clip softer from second to second; the engine corrects it by the
+# clip's own first or last picture. Same LoRA, same steps, same sound. H3MAC_SMALL_START=0 turns off only this.
+# Not without such a picture: a clip from text gets a plainer composition, reference pictures and lip-sync clips a face less like
+# the person's (mean likeness .80 -> .74 and .62 -> .55).
+# Only the first forward: H3 likes to burn a spoken line in as a subtitle, it does so in the second one, and letters do not survive the enlargement.
+# With two small forwards one scene with a spoken line had a garbled second line in three seeds of seven and white strokes over the face in one, and a
+# silent one, its prompt without a word about words, a garbled subtitle in one seed of six. With one the same seeds had neither.
+SMALL_START = ["--draft-upsample", "learned", "--draft-carry-noise"]
+SMALL_START_STEPS = 1
+SMALL_START_SIDES = (2, 3)
+SMALL_START_REACH = 0.05  # how far the sides may be off that ratio: the engine's own limit (latent_resize.LEARNED_REACH)
+# Such a clip's preview runs in three forwards, with the four-step LoRA lightx2v trained for first and last pictures (v1.3, 768p;
+# setup converts it) in place of Turbo v4. The noise levels are given one by one: on the grid of its own shift, 6, a waving hand
+# turned orange-red (the first jump too long), on that of 12 the picture was 10-20 % softer (the last one too long). At .973 the
+# first forward leaves the picture as noisy as with Turbo v4. A last level below .75 is sharper but glues the fingers of a waving
+# hand together; --sharpen makes up for the 8-23 % less detail.
+# Three forwards alone are not safe for letters: one clip in six of a scene with a spoken line had it garbled across the mouth, in
+# four forwards none. So a clip in which somebody speaks makes its sound first, as the fast path does, and the picture is then
+# made from the prompt without the spoken words (h3mac_speech): it cannot write what it was never given, and the mouth follows the
+# sound. Where the prompt wants subtitles, or it is not clear whether a quote is spoken, the clip takes the four forwards.
+# Up to PICTURE_TURBO_SECONDS only: of four clips of 10 s one had a half transparent hand that comes into the picture, the same
+# seeds in four forwards none.
+# Without the LoRA, with an engine without these switches or with H3MAC_PICTURE_TURBO=0: four forwards with Turbo v4.
+PICTURE_TURBO = "MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX"
+PICTURE_TURBO_LABEL = "FL2V Turbo 4-step v1.3 768p (lightx2v, MLX)"
+PICTURE_TURBO_SOURCE = {"repo": "lightx2v/Minimax-h3-Turbo", "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+                        "file": "minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors",
+                        "sha256": "70103fd0d80a947ed4e7fe6f88915863d54ef22c5cab03bd5d2fd649385ffe1e"}
+PICTURE_SWITCHES = ["--sigmas-video", "1,0.973,0.75", "--sharpen", "0.15"]
+PICTURE_STEPS = 4  # sigma points, as everywhere: three forwards
+PICTURE_TURBO_SECONDS = 5.5
+# Another prompt for the picture's forwards, the sound from the main one. The fast path has its sound first anyway and uses it too:
+# H3 burns a spoken line in as a subtitle, now and then with wrong characters, and nothing in the prompt prevents it.
+PICTURE_PROMPT = "--picture-prompt"
+# Clean in every 5 s clip looked at; of 10 s clips with four lines to say, from text and from a picture, one each had faint letters
+# that the picture made up from the sound, worse than the subtitle with the right words.
+PICTURE_PROMPT_SECONDS = 5.5
+# A picture that is the last frame of an earlier clip ("from_clip": true in the job) gets twice the correction: H3 draws on from the
+# softness it is given, and it adds up. In two chains of three clips the second and third had 82-89 and 62-68 % of the detail
+# of the same chain in four forwards; with this much 95-102 and 87-91 %.
+FROM_CLIP_SHARPEN = "0.3"
 CACHE = HOME / "cache"
 
 
@@ -166,10 +251,93 @@ def fast_path_ready():
     return int8_ready() and (MODELS / FAST_LORA).is_file()
 
 
-def fast_switches():
-    """The fast path's video VAE decode (DRIVE_FAST_VAE: int8, not bit-identical), its two disk caches and its
-    bit-identical switches, for a command with the W8A8 store."""
-    return ["--video-vae-cache-mb", "256", *DRIVE_FAST_VAE,
+def fast_draft(width, height):
+    """The canvas of the fast path's first forward and how the second goes on from it, as this engine knows it."""
+    if engine_knows(CARRY_NOISE[-1:]):
+        return ["--draft-resolution", f"{width}x{height}", *CARRY_NOISE]
+    return ["--draft-resolution", FAST_DRAFT_OLD[(width, height)], "--draft-upsample", "bilinear"]
+
+
+def fast_sound():
+    """The fast path's sound, as this engine can make it."""
+    if engine_knows([SOUND_FIRST]):
+        return [SOUND_FIRST, str(MODELS / TURBO_LORA)]
+    return ["--audio-extra-steps", "1", "--audio-extra-context", "none"]
+
+
+def fast_clip(width, height, frames):
+    """Whether the fast path is good for a text clip of this size with this engine."""
+    if not engine_knows([CARRY_NOISE[-1], SOUND_FIRST]):
+        return (width, height) in FAST_DRAFT_OLD and frames == 124
+    return (FAST_FRAMES[0] <= frames <= FAST_FRAMES[1] and min(width, height) >= FAST_MIN_SIDE
+            and width * height <= FAST_MAX_PIXELS)
+
+
+def takes_fast_path(job, profile, p, width, height, frames):
+    """Whether this text clip runs on the fast path. p: its settings (PROFILES)."""
+    return (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and job.get("fast") is not False
+            and fast_path_ready() and fast_clip(width, height, frames))
+
+
+def picture_prompt(prompt, seconds):
+    """The prompt of the picture's forwards when it is not the clip's own: somebody speaks, and the engine takes two."""
+    if seconds > PICTURE_PROMPT_SECONDS or subtitles_wanted(prompt) or not engine_knows([SOUND_FIRST, PICTURE_PROMPT]):
+        return None
+    return without_speech(prompt)[0]
+
+
+def picture_turbo_off():
+    """The switch that keeps clips from a picture at four forwards, as text, or None."""
+    return next((f"{name}=0" for name in ("H3MAC_FAST_PATH", "H3MAC_PICTURE_TURBO") if os.environ.get(name) == "0"), None)
+
+
+def picture_turbo_wanted():
+    """Whether clips from a picture should run in three forwards here, if the LoRA is there."""
+    return not picture_turbo_off() and engine_knows([*PICTURE_SWITCHES[::2], SOUND_FIRST, PICTURE_PROMPT])
+
+
+def picture_turbo(steps, pictures, seconds, prompt=""):
+    """Whether a clip with this many first and last pictures runs in three forwards with the LoRA made for them."""
+    if not (pictures and steps == PROFILES["preview"]["steps"] and seconds <= PICTURE_TURBO_SECONDS and picture_turbo_wanted()
+            and adapter_ready(MODELS / PICTURE_TURBO)):
+        return False
+    quiet, sure = without_speech(prompt)
+    return sure and not (quiet and subtitles_wanted(prompt))
+
+
+def small_start(width, height, steps, pictures):
+    """(width, height, forwards) of the smaller first canvas of a clip with this many first and last pictures, or None: all of its
+    forwards on its own canvas."""
+    if (not pictures or steps != PROFILES["preview"]["steps"] or not fast_parts_on() or os.environ.get("H3MAC_SMALL_START", "1") == "0"
+            or not engine_knows(['"learned"'])):
+        return None
+    a, b = SMALL_START_SIDES
+    small = tuple(int(side / 32 * a / b + 0.5) * 32 for side in (width, height))
+    if any(abs(s * b / a / side - 1) > SMALL_START_REACH for s, side in zip(small, (width, height))):
+        return None
+    return (*small, SMALL_START_STEPS)
+
+
+def forward_s(rows):
+    """Seconds of one forward of this many rows with the W8A8 store (FAST_FORWARD_S)."""
+    a, b, c = FAST_FORWARD_S
+    return a + b * rows + c * rows * rows
+
+
+def fast_estimate_s(width, height, seconds):
+    """Seconds of a job on the fast path: the sound's forwards, the picture's two, the rest."""
+    draft = [int(x) for x in fast_draft(width, height)[1].split("x")]
+    other = 77 + 2 * round(seconds * 40)
+    rows = [tokens_for(w, h, seconds) + other for w, h in (draft, (width, height))]
+    sound = [tokens_for(*SOUND_CANVAS, seconds) + other] * SOUND_STEPS if engine_knows([SOUND_FIRST]) else [other]
+    return (RUNNER_S + sum(forward_s(n) for n in (*sound, *rows))
+            + FAST_REST_S[width * height <= INT8_MAX_PIXELS] * width * height * frames_for(seconds) / MEASURED["pixel_frames"])
+
+
+def fast_switches(small=True):
+    """The int8 video VAE decode (not bit-identical; small: a clip up to INT8_MAX_PIXELS, with the tighter tiles), its two disk
+    caches and the fast path's bit-identical switches, for a command with the W8A8 store."""
+    return ["--video-vae-cache-mb", "256", *(DRIVE_FAST_VAE if small else INT8_DECODE),
             "--video-vae-decoder-only", "--video-vae-param-cache", str(CACHE / "vae-param"),
             "--text-encoder-fast-stream", "--adaln-disk-cache", str(CACHE / "adaln"),
             "--lora-fused-qkv", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
@@ -177,23 +345,122 @@ def fast_switches():
             "--w8a8-fc2-split-k", FAST_FC2_SPLIT_K, *FAST_EXACT_SWITCHES]
 
 
+def engine_knows(flags):
+    """The installed engine's video command line has every one of these switches."""
+    cli = ENGINE / "minimax_h3_mlx" / "generate_cli.py"
+    text = cli.read_text(encoding="utf-8") if cli.is_file() else ""
+    return all(f in text for f in flags)
+
+
 def own_sound_loudness():
     """LOUDNESS with its limit, for a clip off the fast path; nothing while the installed engine does not know the limit."""
-    cli = ENGINE / "minimax_h3_mlx" / "generate_cli.py"
-    known = fast_parts_on() and cli.is_file() and LOUDNESS_MAX_GAIN[0] in cli.read_text(encoding="utf-8")
-    return LOUDNESS + LOUDNESS_MAX_GAIN if known else []
+    return LOUDNESS + LOUDNESS_MAX_GAIN if fast_parts_on() and engine_knows(LOUDNESS_MAX_GAIN[:1]) else []
+
+
+# More switches with the same output, from engine v0.3.0 on (later_switches: none of them with an older engine, or with
+# H3MAC_FAST_PATH=0). Checked on the M5 Ultra 256 GB: one 720P reference clip with LATER_DIT, LATER_W8A8, LATER_DECODE,
+# LATER_SOUND, --stream-mux and --video-vae-gpu-post gave the same mp4 and wav (md5) as without them; the text fast path with
+# all of its own was the engine's `--preset fast-24gb`, byte for byte, until its draft changed (fast_draft).
+LATER_DIT = ["--lora-fused-qkv"]                       # one pass for the q/k/v LoRA adds, q/k norm, rotary and layout
+LATER_W8A8 = ["--w8a8-tile", FAST_W8A8_TILE, "--w8a8-fc2-split-k", FAST_FC2_SPLIT_K, "--w8a8-fused-residual",
+              "--w8a8-fused-swiglu-quant", "--w8a8-fused-adaln-quant"]  # what the fast path passes for its W8A8 store
+LATER_DECODE = ["--video-vae-no-block-eval"]
+LATER_SOUND = ["--audio-fast-activation"]              # the audio decoder's activations as Metal kernels (self-checked)
+LATER_MUX = ["--stream-mux"]                           # ffmpeg takes each piece of the picture while the next one decodes
+LATER_GPU_POST = ["--video-vae-gpu-post"]              # frames to uint8 on the GPU: only on the chips it was measured on
+# The video decoder's own switches per chip, fast path only: checked with its decoder settings at 864x480, no others.
+LATER_CHIP_DECODER = {
+    "Apple M5 Ultra": ["--video-vae-batch-tiles", "4", "--video-vae-one-pass-kernels"],
+    "Apple M6": ["--video-vae-one-pass-kernels", "--video-vae-gemm-tile",
+                 "qkv:256/64/8/2,out:128/64/8/4,w1:256/64/8/2,w2:128/64/4/2"]}
+
+# The video encoder may keep this much freed memory for its next tile (engine --video-vae-encode-cache-mb, same output; emptied
+# before the DiT loads). A 5 s reference video at 480x864: M5 Ultra 93.4 -> 53.6 s, peak 5.4 -> 7.0 GB; one picture 1.0 ->
+# 0.7 s. On a 24 GB Mac only next to ENCODE_MATMUL: there the plain convolutions are computation (22 frames: 55.2 s without,
+# 54.0 s with 4 GB), the matrix products are not (13.7 s with 256 MB, 11.2 with 2,200).
+ENCODE_CACHE = ["--video-vae-encode-cache-mb", "16384"]
+ENCODE_CACHE_SMALL = ["--video-vae-encode-cache-mb", "2200"]
+# Reference videos and the last frames of an extended clip are encoded with matrix products instead of convolutions: 22 frames
+# at 480x864 on the M6 61 -> 12 s, peak 7.5 -> 6.1 GB. Not the same bits, but nearer to them (51 to 54 dB, three clips) than the
+# noise that the encoder adds to its own result on purpose (40 to 45 dB); against the source both are equal to 0.01 dB. Clips
+# that encode only pictures keep the exact one: it takes them a second.
+ENCODE_MATMUL = ["--video-vae-encode-matmul"]
+
+
+# An extension from the last frames: the new part starts up to 10 grey levels of 255 too bright and settles 1 to 6 below the
+# source, a flash and a step at the join. The engine eases its first 1.5 s in from the source's last frame (0.3 s of CPU). The
+# picture changes, so H3MAC_FAST_PATH=0, which gives the old commands, leaves it out. An extension from the latent stays within 2.
+MATCH_TONE = ["--context-match-tone"]
+# The new part of an extension comes out softer than the clip it goes on from: 0.52-0.57 of its detail (variance of the Laplacian)
+# right after three joins. With this much of the finest detail added once more 0.70-0.76, without halos at 1:1. An extension
+# from the saved end (--hold-tail) hardly loses any: there the engine takes over what the earlier clip was given.
+EXTEND_SHARPEN = ["--sharpen", "0.3"]
+
+
+def encodes_video(plan):
+    """The clip has frames of a video to encode: a reference video, or the end of the clip it extends."""
+    return bool(plan.get("ref_videos") or plan.get("extend_src") and not plan.get("hold_tail"))
+
+
+def encoder_switches(plan):
+    """ENCODE_MATMUL for a clip that encodes a video, and the encoder's cache: ENCODE_CACHE on a Mac with the memory, for a
+    clip that encodes anything, else the small one next to ENCODE_MATMUL. Each only with an engine that knows it."""
+    import h3mac_audio as A
+    if not fast_parts_on():
+        return []
+    matmul = ENCODE_MATMUL if encodes_video(plan) and engine_knows(ENCODE_MATMUL) else []
+    cache = []
+    if engine_knows(ENCODE_CACHE[:1]):
+        if A.big_mac(sys.modules[__name__]):
+            encodes = any(plan.get(k) for k in ("images", "ref_images", "ref_videos", "extend_src"))
+            cache = ENCODE_CACHE if encodes else []
+        elif matmul:
+            cache = ENCODE_CACHE_SMALL
+    return cache + matmul
+
+
+def later_switches(cmd, plan):
+    """The LATER_ switches this finished command can use and does not have yet; a voice line only the sound's."""
+    every = [LATER_DIT, LATER_W8A8, LATER_DECODE, LATER_SOUND, LATER_MUX, LATER_GPU_POST, *LATER_CHIP_DECODER.values()]
+    if not fast_parts_on() or not engine_knows([f for group in every for f in group if f.startswith("--")]):
+        return []
+    if "--audio-only" in cmd:
+        return list(LATER_SOUND)
+    chip, more = chip_name(), []
+    if "--lora-fused-residual" in cmd:
+        for group in (LATER_DIT, LATER_W8A8 if "--w8a8-weights" in cmd else []):
+            more += group if group and group[0] not in cmd else []
+    if LATER_DECODE[0] not in cmd:
+        more += LATER_DECODE
+    if chip in LATER_CHIP_DECODER:
+        more += LATER_GPU_POST
+    if "--drive-audio" not in cmd:                       # a locked recording is not decoded: it is the clip's sound
+        more += LATER_SOUND + ([] if plan.get("extend_src") else LATER_MUX)  # an extension's head is cut before the mux
+    if plan.get("fast_path") and small_canvas(plan):
+        more += LATER_CHIP_DECODER.get(chip, [])
+    if plan.get("task") != "Ref2VA":                     # Ref2VA clips: engine_cmd decides (their blocks must stay loaded)
+        more += ref_attention(plan)
+    return more
 
 
 # Every other clip keeps its route (Turbo v4, or the Ref2V Turbo: 4 NFE preview, 8 NFE quality) and runs it with the fast
 # path's engine switches: the bit-identical ones (DRIVE_SAME_OUTPUT) always, and with plan["int8"] also the parts that are
-# not bit-identical, only up to the 480P area, where they were compared with the clips before: the W8A8 store and the int8
-# video VAE decode; for reference pictures, which have their own W8A8 store already (H3MAC_REF_W8A8), the int8 decode.
-# H3MAC_FAST_PATH=0 turns all of it off (fast_parts_on). Reference videos and extensions keep their switches (not compared);
-# a clip with a reference video does get the loudness below.
+# not bit-identical: for text and keyframe clips the W8A8 store (reference clips have their own, H3MAC_REF_W8A8), and up to
+# the 480P area the int8 video VAE decode with tighter tiles. H3MAC_FAST_PATH=0 turns all of it off (fast_parts_on). Clips
+# with a reference video, extensions from the last frames and everything above that area take the int8 decode with the exact
+# decode's tiles (INT8_DECODE). A lip-sync clip always takes the fast path's decode, also next to a reference video.
 INT8_MAX_PIXELS = 864 * 480
+
+
+def small_canvas(plan):
+    return plan["width"] * plan["height"] <= INT8_MAX_PIXELS
+
+
 # Their 6 GB buffer cache (--dit-cache-mb) only for a clip of at most this many rows: 5 s at 480P with one reference
 # picture (15,795 rows, the largest it was measured with; M5 Ultra: peak 7.92 -> 10.79 GB with all the switches), plus a
-# 5 s voice (400 rows). Larger clips run without it, also 480x480 for 10 s (16,200 rows).
+# 5 s voice (400 rows). Larger clips run without it, also 480x480 for 10 s (16,200 rows); a Ref2VA clip whose blocks stay
+# loaded (keeps_ref_blocks) takes it up to REF_ONE_CALL_MAX_ROWS: 5 s with a 5 s reference video, 34,274 packed rows, peak
+# 34.0 -> 35.8 GB, 47 -> 38 s per step.
 DIT_CACHE_MAX_ROWS = 16195
 # One static gain on the clip's own sound to -16 LUFS, true peak at most -1 dBTP: on the fast path from the start. The
 # other routes that make their own sound can be far quieter (a quality text clip came out at -54.9 LUFS, a 720P preview at
@@ -213,32 +480,48 @@ AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 
 # ---------------------------------------------------------------- reference mode (Ref2VA) and extend
-# The Ref2VA DiT (MiniMax's own BF16 release, streamed block by block like the INT8 one) and its 4-step Turbo LoRA
-# (Comfy-Org's ref2v_turbo_4step_v0.1, converted to the engine's layout). Optional: without them `ref` jobs are
-# skipped and text / frames jobs still run.
+# The Ref2VA DiT (MiniMax's own BF16 release, streamed block by block like the INT8 one) and its 4-step Turbo LoRAs,
+# converted to the engine's layout. Optional: without the DiT and v0.1 `ref` jobs are skipped and text / frames jobs still run.
+#   REF_TURBO_VIDEO, lightx2v's v1.0 768p: every Ref2VA clip (ref, extend, drive_audio), see ref_turbo_video().
+#   REF_TURBO, Comfy-Org's v0.1: voice lines (tts), whose sound was checked with it, and clips with H3MAC_REF_TURBO=v0.1.
+# With v0.1 the camera slides although the prompt asks for a locked one, and the subject leaves the picture. 9 pairs of clips
+# with the same picture, prompt and seed (M5 Ultra, 480P, 4-5 s, 2026-12-22): largest shift 150-863 px with v0.1, 0.4-19 px
+# with v1.0; no face in 0-23 of 26-31 checked frames against 0 in every clip. Same speed and memory.
 REF_TRANSFORMER = MODELS / "MiniMax-H3" / "Ref2VA" / "transformer"
 REF_TURBO = MODELS / "MiniMax-H3-Ref2V-Turbo-4step-v0.1-MLX"
 REF_TURBO_SOURCE = {"repo": "Comfy-Org/MiniMax-H3", "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
                     "file": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
                     "sha256": "5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c"}
+REF_TURBO_VIDEO = MODELS / "MiniMax-H3-Ref2V-Turbo-4step-v1.0-768p-MLX"
+REF_TURBO_VIDEO_SOURCE = {"repo": "lightx2v/Minimax-h3-Turbo", "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+                          "file": "minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+                          "sha256": "b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d"}
 REF_ASSETS = [
     ("MiniMax-H3", H3, "12253298adb81e36757eabebb81d2ba1c0cc70cc",
      ["Ref2VA/model_index.json", "Ref2VA/transformer/*"],
      ["Ref2VA/model_index.json", "Ref2VA/transformer/config.json", "Ref2VA/transformer/model.safetensors.index.json"]),
 ]
-REF_WEIGHTS = "MiniMax-H3 Ref2VA (MiniMax, BF16 streamed) + 4-bit text encoder + Ref2V Turbo 4-step v0.1 (Comfy-Org, MLX)"
+REF_TURBO_LABEL = "Ref2V Turbo 4-step v0.1 (Comfy-Org, MLX)"
+REF_TURBO_VIDEO_LABEL = "Ref2V Turbo 4-step v1.0 768p (lightx2v, MLX)"
+REF_WEIGHTS = f"MiniMax-H3 Ref2VA (MiniMax, BF16 streamed) + 4-bit text encoder + {REF_TURBO_LABEL}"
 REF_IMAGE_SIZE = "match"  # ComfyUI's default: a reference picture is scaled down to the canvas area
 # ComfyUI puts a reference video on the 768-pixel canvas of its own aspect ratio (a phone clip: 768x1344, about 54k
 # packed rows next to a 480P 5 s clip, several times the time). Here it is scaled down to the clip's area instead,
 # like a picture: about twice the rows of the clip alone.
 REF_VIDEO_SIZE = "match"
-# A reference video's float32 VAE encode: 327 s for 124 frames at 480x864 (encoder-only, 256-pixel tiles).
-REF_VIDEO_ENCODE_S = 327.0 / (124 * 480 * 864)  # seconds per pixel-frame
+# A reference video's float32 VAE encode (encoder-only, 256-pixel tiles), M6: 55.2 s for the 22 frames of an extension at
+# 480x864; the 124 frames of a 5 s video took 327 s when the engine still encoded 136 of them. With ENCODE_MATMUL 10.5 and 53 s.
+REF_VIDEO_ENCODE_S = 55.2 / (22 * 480 * 864)  # seconds per pixel-frame
+REF_VIDEO_MATMUL_S = 10.5 / (22 * 480 * 864)
 # Measured with one picture and a 5 s 480x864 reference video next to a 480x864 5 s clip: 34,454 packed rows,
 # 316 s per DiT step, 29 min, 13.3 GB peak. Step time grows with rows^1.45 and memory ~0.35 GB per 1k rows, so a
 # reference-video job above this many rows (two such videos would be ~52k: ~50 min, ~19 GB, the MLX limit) is
 # skipped with the numbers.
 REF_VIDEO_MAX_ROWS = 40000
+# The limit of a Mac with 128 GB or more (h3mac_audio.big_mac). Measured on an M5 Ultra 256 GB with the blocks loaded and the
+# largest extension there is, 704x1280 and 15 s, 104,401 packed rows: peak 44.7 GB, 285 s per step; 5 s, 42,009 rows:
+# 34.2 GB, 54.5 s per step.
+REF_VIDEO_MAX_ROWS_BIG = 100000
 # extend (H3 Motion Context, as the Colab / local modes): the source's last 3 s at the new clip's size; its last
 # 22 frames and 1 s of sound are pinned at the head of the new clip and cut off again; the result is joined on
 EXTEND_TAIL_S = float(G.EXTEND["tail_seconds"])
@@ -257,7 +540,8 @@ EXTEND_AUDIO_FRAMES = int(G.EXTEND["audio_context_length"])
 # over 0.5 s is taken as an eaten lead: no cut (without max_lead those would have lost their first phrase).
 TTS_SIZE = (32, 32)
 TTS_STEPS = 5                      # 4 NFE: what the Ref2V turbo LoRA is made for
-TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lead": 0.5, "max_click": 0.03}
+TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lead": 0.5, "max_click": 0.03,
+                "short_lead": (0.06, 0.5)}
 # Voice lines run a 4-bit build of the Ref2VA DiT, made here by setup from the BF16 one (the engine's
 # scripts/build_stream_quant.py: attention / FFN at 4 bits, group 64, AdaLN at 8; every file checked against
 # mac/ref2va-4bit.sha256): 32x32 forwards are short, so reading the BF16 weights (35 GB per forward) was the whole
@@ -276,10 +560,14 @@ DRIVE_SAME_OUTPUT = ["--text-encoder-fast-stream", "--sdpa-out-concat", "--lora-
 # (not bit-identical: PSNR 44.5 dB / SSIM 0.988 against the exact decode, same lip sync by SyncNet)
 DRIVE_FAST_VAE = ["--video-vae-fast-qk-norm", "--video-vae-rope-cache", "--video-vae-decode-overlap", "32",
                   "--video-vae-tight-tiles", "--video-vae-w8a8", "fused"]
+# The same int8 decoder with the exact decode's own tiles, for the clips that kept the exact decode until 2026-12-24: 53 to
+# 55 dB against it, the tighter tiles 38 to 41; against the source at most 0.01 dB below the exact decode, they 0.2 to 0.65.
+# M6: 39 frames at 480x864 23.2 -> 11.6 s (tight 5.6); at 1280x704 45 -> 24.5 s, 55 to 56 dB.
+INT8_DECODE = ["--video-vae-fast-qk-norm", "--video-vae-rope-cache", "--video-vae-w8a8", "fused"]
 # drive_audio on a Mac with the memory for it: all 50 BF16 blocks (38.5 GB) stay loaded after the first forward instead of
 # being read again for every step (same output, md5 equal). M5 Ultra 256 GB, 480x864: 150 -> 80 s, 63 s with the fast
 # VAE decode, peak 48 GB; the largest case at that size (15 s with a picture, 45,268 rows) 330 s, peak 57.1 GB, no swap.
-# Only measured up to 480P: larger canvases stay streamed
+# Only measured up to 480P: larger canvases stay streamed, except with the W8A8 store (h3mac_audio.REF_W8A8_RESIDENT)
 DRIVE_RESIDENT = {"min_total_gb": 128, "resident_gb": 40, "memory_limit_gb": 64, "max_pixels": 480 * 864}
 TTS_SPARE_WARN = 1.25  # an explicit tts seconds above 1.25x the text's own need gets a warning (spare time -> garble)
 TTS_EST_S = {True: 15.5, False: 40.0}  # 4-bit / BF16, M6 24 GB, 5 s line, warm (measured 15.45 / 39.6 s)
@@ -291,15 +579,15 @@ OPENCC = "opencc"                  # imported by the engine's own Python (engine
 
 OTHER_ROUTE = "在這台 Mac 上請改用 Colab 版或有 NVIDIA 顯示卡的電腦做這種工作。"
 SKIP = {
-    "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）：跑 `sh h3mac.sh setup` 會下載。"
+    "ref": "這台 Mac 還沒有參考生成的權重（Ref2VA DiT 與它的 Turbo LoRA，約 70 GB）：跑 `sh h3mac.sh setup` 會下載。"
            "這一段沒有生成（純文字與頭尾格不受影響）。",
     "image": "這台 Mac 還沒有生圖的權重（P-Image-OSS：文字編碼器、圖片 VAE、LoRA，約 17 GB）："
              "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
     "image_engine": "裝好的 Mac 引擎還沒有生圖（scripts/generate_image.py）：更新 skill 後跑 `sh h3mac.sh setup` "
                     "換成含生圖的引擎版本。這一段沒有生成。" + OTHER_ROUTE,
-    "tts": "這台 Mac 還沒有配音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
+    "tts": "這台 Mac 還沒有配音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 70 GB）："
            "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
-    "drive_audio": "這台 Mac 還沒有鎖音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 68 GB）："
+    "drive_audio": "這台 Mac 還沒有鎖音要用的權重（和參考生成同一組：Ref2VA DiT 與它的 Turbo LoRA，約 70 GB）："
                    "跑 `sh h3mac.sh setup` 會下載。這一段沒有生成。",
 }
 
@@ -374,10 +662,11 @@ def swap_used_gb():
 
 
 # ---------------------------------------------------------------- planning (no GPU needed; unit-tested)
-def canvas(job, profile):
-    """(width, height) the way the Colab/local modes size a video (h3graph.dims), default resolution per profile."""
+def canvas(job, profile, auto_size=None):
+    """(width, height) the way the Colab/local modes size a video (h3graph.dims), default resolution per profile.
+    auto_size: what aspect "auto" follows, 16:9 without it."""
     res = job.get("resolution") or PROFILES[profile]["resolution"]
-    return G.dims(job.get("aspect", "auto"), res)
+    return G.dims(job.get("aspect", "auto"), res, auto_size)
 
 
 def frames_for(seconds):
@@ -399,18 +688,58 @@ def estimate_seconds(width, height, seconds, steps, m=MEASURED, rows=0):
     return fixed + (steps - 1) * m["s_per_nfe"] * scale
 
 
-def faster_estimate_s(width, height, seconds, steps, pictures=0, ref=False, rows=None):
-    """Seconds of a text, keyframe or reference-picture (ref) job with the fast path's switches; None when it runs without
-    them (H3MAC_FAST_PATH=0) or, for ref, without the W8A8 store. rows: what the references add, else counted from the
-    number of pictures (a keyframe: its DiT rows and as many vision tokens, like a reference picture of the canvas's shape)."""
+def faster_estimate_s(width, height, seconds, steps, pictures=0, ref=False, rows=None, frames=0, exact=False, drive=False,
+                      start=None):
+    """Seconds of a job with the fast path's switches; None when it runs without them (H3MAC_FAST_PATH=0) or, for reference
+    clips (ref), without the W8A8 store. rows: what the references add, else counted from the number of pictures (a keyframe:
+    its DiT rows and as many vision tokens, like a reference picture of the canvas's shape). frames: of reference videos and of
+    the end of an extended clip, to encode. exact: the clip keeps the exact decode's tiles. drive: a lip-sync clip. Those two
+    never use the FL2VA DiT's W8A8 store, so they do not need it. start: what small_start gave."""
     import h3mac_audio as A
     small = width * height <= INT8_MAX_PIXELS
-    if not fast_parts_on() or small and not int8_ready() or ref and not A.ref_w8a8_on(sys.modules[__name__]):
+    if not fast_parts_on() or small and not (exact or drive) and not int8_ready() or ref and not A.ref_w8a8_on(sys.modules[__name__]):
         return None
     m = dict(MEASURED_FASTER[small])
     m["s_per_nfe"] *= REF_NFE_FACTOR if ref else 1
+    if not small and not ref and int8_ready():
+        m = dict(MEASURED_LARGE_INT8)
+    elif exact or not small:
+        m["fixed_s"] = MEASURED_FASTER[False]["fixed_s"] - INT8_DECODE_SAVES_S
+    encode = REF_VIDEO_MATMUL_S if engine_knows(ENCODE_MATMUL) else REF_VIDEO_ENCODE_S
+    first = 0
+    if start:
+        *small_canvas, forwards = start
+        steps -= forwards
+        # a keyframe has its DiT rows on the small canvas and its vision tokens from the full one
+        beside = pictures * sum(ref_picture_rows(*c, *c) for c in (small_canvas, (width, height))) // 2
+        stock = 1 if small or int8_ready() else MEASURED_FASTER[False]["s_per_nfe"] / MEASURED_FASTER[True]["s_per_nfe"]
+        first = forwards * stock * forward_s(tokens_for(*small_canvas, seconds) + 77 + 2 * round(seconds * 40) + beside)
     rows = pictures * ref_picture_rows(width, height, width, height) if rows is None else rows
-    return RUNNER_S + pictures * PICTURE_FIXED_S + estimate_seconds(width, height, seconds, steps, m, rows)
+    return (RUNNER_S + pictures * PICTURE_FIXED_S + frames * width * height * encode + first
+            + estimate_seconds(width, height, seconds, steps, m, rows))
+
+
+def sound_first_s(seconds, pictures=0, width=0, height=0):
+    """Seconds of the forwards that make a clip's sound before its picture. They see its first and last picture as vision tokens."""
+    seen = pictures * ref_picture_rows(width, height, width, height) // 2 if pictures else 0
+    return SOUND_STEPS * forward_s(tokens_for(*SOUND_CANVAS, seconds) + 77 + 2 * round(seconds * 40) + seen)
+
+
+def clip_estimate_s(width, height, seconds, steps, pictures, prompt=""):
+    """Seconds of a clip from text, or from its first and last picture, that is not on the fast path."""
+    start = small_start(width, height, steps, pictures)
+    sound = 0
+    if picture_turbo(steps, pictures, seconds, prompt):
+        steps, sound = PICTURE_STEPS, sound_first_s(seconds, pictures, width, height) if picture_prompt(prompt, seconds) else 0
+    est = faster_estimate_s(width, height, seconds, steps, pictures, start=start)
+    if est:
+        return est + sound
+    first = 0
+    if start:
+        *small_canvas, forwards = start
+        steps -= forwards
+        first = estimate_seconds(*small_canvas, seconds, forwards + 1) - estimate_seconds(*small_canvas, seconds, 1)
+    return first + sound + estimate_seconds(width, height, seconds, steps) + (KEYFRAME_FIXED_S if pictures else 0)
 
 
 def image_size(path):
@@ -421,6 +750,21 @@ def image_size(path):
     head = subprocess.run([ff, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
     m = re.search(r"Video: [^\n]*?(\d{2,5})x(\d{2,5})", head)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def write_picture(args, dst):
+    """ffmpeg ARGS -> the PNG dst, in one step: `run` plans before it takes the lock, so a second run on the same
+    manifest may write the picture that the first one, or its engine, is reading."""
+    tmp = Path(dst).with_name(f"{Path(dst).stem}.{os.getpid()}.tmp.png")
+    try:
+        r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", *args, "-pix_fmt", "rgb24", str(tmp)],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not tmp.is_file():
+            return False
+        os.replace(tmp, dst)
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def keyframe_file(ref, base):
@@ -438,9 +782,7 @@ def fit_keyframe(src, dst, width, height, stretch):
     cover-cropped (packing.prepare_keyframe_image). ffmpeg's decode also applies JPEG EXIF orientation."""
     fit = (f"scale={width}:{height}:flags=lanczos" if stretch else
            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}")
-    p = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(src), "-frames:v", "1", "-vf", fit,
-                        "-pix_fmt", "rgb24", str(dst)], capture_output=True, text=True)
-    return p.returncode == 0 and Path(dst).is_file()
+    return write_picture(["-i", str(src), "-frames:v", "1", "-vf", fit], dst)
 
 
 def plan_keyframes(job, base, profile, rng, seconds):
@@ -460,9 +802,7 @@ def plan_keyframes(job, base, profile, rng, seconds):
         if path is None:
             return f"{anchor}: {ref} 找不到（@id 要指向 out/ 裡已經有的圖片，或這一批前面的 image 工作）", None
         oriented = kdir / f"{job['id']}_{anchor}_src.png"
-        p = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
-                            str(oriented)], capture_output=True, text=True)
-        size = image_size(oriented) if p.returncode == 0 else None
+        size = image_size(oriented) if write_picture(["-i", str(path), "-frames:v", "1"], oriented) else None
         if not size:
             return f"{anchor}: 讀不到 {path.name}（不是圖片？）", None
         decoded[anchor] = oriented
@@ -505,7 +845,28 @@ def probe(path):
 
 # During `run`: ids of this batch that have not finished yet, and those that finished without a file (error/skipped).
 # A reference to either waits (deferred) instead of reading a file an earlier run left in out/.
-RUN_STATE = {"pending": set(), "failed": set()}
+# pixels: clips to continue from frames, not the latent; sizes: what the batch's pictures will measure (id: (width, height))
+RUN_STATE = {"pending": set(), "failed": set(), "pixels": set(), "sizes": {}}
+
+
+def note_picture_size(job, plan):
+    """Keep what a picture of the batch will measure, for the clips that start from it. An edit that follows a picture which
+    is not made yet has no size of its own to keep."""
+    if "skip" not in plan and not (plan.get("deferred") and job.get("aspect", "auto") == "auto"):
+        RUN_STATE["sizes"][job["id"]] = plan["width"], plan["height"]
+
+
+def start_picture_size(ref, base, batch_ids):
+    """(width, height) of a first/last picture for a clip that still waits for one: of the file (decoded, because the header
+    of a photo taken upright gives the size before it is turned), or what the batch will make."""
+    if not (ref.startswith("@") and ref[1:] in batch_ids and batch_unready(ref[1:])):
+        path = keyframe_file(ref, base)
+        if path is not None:
+            said = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path), "-frames:v", "1", "-f", "null", "-"],
+                                  capture_output=True, text=True).stderr
+            size = re.search(r"Video: [^\n]*?(\d{2,5})x(\d{2,5})", said[max(0, said.find("Output #0")):])
+            return (int(size.group(1)), int(size.group(2))) if size else None
+    return RUN_STATE["sizes"].get(ref[1:])
 
 
 def batch_unready(key):
@@ -538,9 +899,7 @@ def ref_item(path, work, tag):
             "has_audio": False}
     if kind == "image":
         oriented = Path(work) / f"{tag}.png"
-        r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
-                            str(oriented)], capture_output=True, text=True)
-        size = image_size(oriented) if r.returncode == 0 else None
+        size = image_size(oriented) if write_picture(["-i", str(path), "-frames:v", "1"], oriented) else None
         if not size:
             raise ValueError(f"讀不到 {Path(path).name}（不是圖片？）")
         item.update(path=str(oriented), width=size[0], height=size[1])
@@ -578,6 +937,36 @@ def ref_video_rows(w, h, video_seconds, has_audio, width, height, seconds):
     return latent_frames * per_frame + blocks * per_frame + (2 * round(frames / 24 * 40) if has_audio else 0)
 
 
+def extend_rows(width, height):
+    """Packed rows of the end of another clip that an extension starts from: 7 latent frames and one second of sound."""
+    return 7 * (height // 32) * (width // 32) + 80
+
+
+def video_items(items):
+    """The reference videos among ref_item's media items, as the planners keep them."""
+    return [(i["path"], i["width"], i["height"], i["seconds"], i.get("has_audio", False)) for i in items
+            if i["kind"] == "video" and i["width"] and i.get("seconds")]
+
+
+def waiting_rows(job, videos, width, height, seconds):
+    """(pictures, packed rows of the references) of a Ref2VA clip that waits for a file of its batch, from what is known: the
+    reference videos on disk (video_items), and every other input that is not a sound as a picture of the clip's size, also an
+    @id not made yet."""
+    extend = bool(job.get("extend"))
+    pictures = extend + sum(1 for i in job.get("inputs") or [] if media_kind(str(i)) not in ("audio", "video"))
+    return pictures, (pictures * ref_picture_rows(width, height, width, height) + extend * extend_rows(width, height)
+                      + sum(ref_video_rows(w, h, secs, sound, width, height, seconds) for _, w, h, secs, sound in videos))
+
+
+def waiting_estimate(job, videos, width, height, seconds, steps):
+    """faster_estimate_s of a Ref2VA clip that waits for a file of its batch (waiting_rows)."""
+    extend = bool(job.get("extend"))
+    pictures, rows = waiting_rows(job, videos, width, height, seconds)
+    encoded = extend * EXTEND_FRAMES + sum(ref_video_frames(v[3], seconds) for v in videos)
+    drive = bool(job.get("drive_audio"))
+    return faster_estimate_s(width, height, seconds, steps, pictures, True, rows, encoded, encoded > 0 and not drive, drive)
+
+
 def plan_ref(job, base, profile, rng, batch_ids=()):
     """Reference mode through the skill's own planner (h3graph.plan_video): @圖片N / @音訊N -> <Picture N> /
     <Audio N> in mention order, the canvas (16:9 unless aspect says otherwise; an extension follows its source), the
@@ -600,6 +989,8 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
         except ValueError as e:
             return None, str(e)
     src = None
+    if job.get("extend_from") not in (None, *EXTEND_FROM):
+        return None, f"extend_from 只能寫 {' 或 '.join(EXTEND_FROM)}"
     if job.get("extend"):
         path, produced = batch_file(job["extend"], base, batch_ids)
         if path is None:
@@ -613,16 +1004,14 @@ def plan_ref(job, base, profile, rng, batch_ids=()):
             if not size or not secs:
                 return None, f"extend：讀不到 {path.name}"
             last = work / f"{job['id']}_last.png"
-            r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-sseof", "-1.5", "-i", str(path), "-update", "1",
-                                "-pix_fmt", "rgb24", str(last)], capture_output=True, text=True)
-            if r.returncode != 0 or not last.is_file():
+            if not write_picture(["-sseof", "-1.5", "-i", str(path), "-update", "1"], last):
                 return None, f"extend：讀不到 {path.name} 的最後一格"
             src = {"path": str(path), "width": size[0], "height": size[1], "has_audio": has_audio, "seconds": secs,
                    "last_frame": {"kind": "image", "name": last.name, "path": str(last), "width": size[0],
                                   "height": size[1], "has_audio": False}}
     if deferred:
         width, height = canvas(job, profile)
-        return {"deferred": True, "width": width, "height": height}, None
+        return {"deferred": True, "width": width, "height": height, "videos": video_items(items)}, None
     if src is None and not items:
         return None, "ref 模式沒有任何素材（inputs 是空的）"
     job = dict(job, resolution=job.get("resolution") or PROFILES[profile]["resolution"])
@@ -684,16 +1073,26 @@ def tw2s_batch(texts):
     return out if isinstance(out, list) and len(out) == len(texts) else None
 
 
-def tts_prompt(text, lead):
-    """h3graph.tts_prompt with the dialogue converted in one batch. Returns (prompt, chars, converted?)."""
+def pronounce(text, table):
+    """``text`` (spoken dialogue) with a job's "pronounce" ({"written": "spoken"}) applied, longest first: names, brands and
+    rare characters that the model reads wrong, written as common ones with the same sound."""
+    for k in sorted(filter(None, table), key=len, reverse=True):
+        text = text.replace(k, table[k])
+    return text
+
+
+def tts_prompt(text, lead, spoken=None):
+    """h3graph.tts_prompt with the dialogue converted in one batch, then the job's own pronunciations (spoken words only).
+    Returns (prompt, chars, converted?)."""
+    spoken = spoken or {}
     seen = []
     G.tts_prompt(text, lead=lead, convert=lambda t: seen.append(t) or t)   # which lines would be converted
     done = tw2s_batch(seen)
     if seen and done is None:
-        prompt, chars = G.tts_prompt(text, lead=lead, convert=None)
+        prompt, chars = G.tts_prompt(text, lead=lead, convert=lambda t: pronounce(t, spoken))
         return prompt, chars, False
     table = dict(zip(seen, done or []))
-    prompt, chars = G.tts_prompt(text, lead=lead, convert=lambda t: table.get(t, t))
+    prompt, chars = G.tts_prompt(text, lead=lead, convert=lambda t: pronounce(table.get(t, t), spoken))
     return prompt, chars, bool(seen)
 
 
@@ -721,7 +1120,10 @@ def plan_tts(job, base, profile, rng=None, batch_ids=()):
             return {"skip": f"voices 只能放聲音檔（或有聲音的影片）：{path.name}"}
         voices.append(str(path))
     lead = job.get("lead_in", True)
-    prompt, chars, converted = tts_prompt(job["prompt"], lead)
+    spoken = job.get("pronounce")
+    if spoken is not None and not (isinstance(spoken, dict) and all(isinstance(v, str) for v in spoken.values())):
+        return {"skip": "pronounce 要是 {\"寫法\": \"讀法\"} 的對照表（都是文字）"}
+    prompt, chars, converted = tts_prompt(job["prompt"], lead, spoken)
     seconds = G.tts_seconds(chars, job.get("seconds"), lead)
     width, height = TTS_SIZE
     plan = {"kind": "tts", "width": width, "height": height, "seconds": seconds, "frames": frames_for(seconds),
@@ -767,7 +1169,8 @@ def plan_drive(job, base, profile, rng=None, batch_ids=()):
         except ValueError as e:
             return None, str(e)
     if deferred:
-        return {"deferred": True}, None
+        length = path and media_kind(path) != "image" and probe(path)[1]   # None: the recording itself is not made yet
+        return {"deferred": True, "videos": video_items(items), "drive_seconds": length or None}, None
     try:
         drive = ref_item(path, work, f"{job['id']}_drive")
     except ValueError as e:
@@ -794,8 +1197,17 @@ def plan_drive(job, base, profile, rng=None, batch_ids=()):
 
 
 def pictures_only(plan):
-    """A clip from reference pictures (with or without voices): no reference video, not an extension."""
-    return bool(plan.get("ref_images")) and not plan.get("ref_videos") and not plan.get("extend_src")
+    """A clip from reference pictures (with or without voices): no reference video, and no frames pinned for an extension
+    (one that continues from a latent adds no rows)."""
+    return (bool(plan.get("ref_images")) and not plan.get("ref_videos")
+            and (not plan.get("extend_src") or bool(plan.get("hold_tail"))))
+
+
+def keeps_ref_blocks():
+    """Whether Ref2VA clips keep their W8A8 blocks loaded: a Mac with the memory, the store built, the parts on."""
+    import h3mac_audio as A
+    me = sys.modules[__name__]
+    return fast_parts_on() and A.ref_w8a8_on(me) and A.big_mac(me)
 
 
 def remove_tree(path):
@@ -804,6 +1216,31 @@ def remove_tree(path):
         path.unlink()
     else:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def adapter_ready(folder, hashes=False):
+    """A converted LoRA is complete: its manifest, an index that names the same shards, and every shard with the right
+    size (hashes=True, in setup: and the right sha256)."""
+    try:
+        out = json.loads((folder / "conversion_manifest.json").read_text(encoding="utf-8"))["output"]
+        shards = out["streaming_shards"]
+        index = json.loads((folder / out["streaming_index"]).read_text(encoding="utf-8"))["weight_map"]
+        return bool(shards) and set(index.values()) == {s["file"] for s in shards} and all(
+            (folder / s["file"]).stat().st_size == s["bytes"] for s in shards) and (
+            not hashes or all(sha256_file(folder / s["file"]) == s["sha256"] for s in shards))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def ref_turbo_wanted():
+    """H3MAC_REF_TURBO without a leading v, in lower case: "0.1", "1.0", "" when unset (anything else counts as unset)."""
+    return os.environ.get("H3MAC_REF_TURBO", "").strip().lower().removeprefix("v")
+
+
+def ref_turbo_video():
+    """The Turbo LoRA of a Ref2VA clip: v1.0 768p, or v0.1 with H3MAC_REF_TURBO=v0.1 and until setup has converted v1.0
+    (`check` says so, and results.json names the one that ran)."""
+    return REF_TURBO_VIDEO if ref_turbo_wanted() != "0.1" and adapter_ready(REF_TURBO_VIDEO) else REF_TURBO
 
 
 def ref_dit_ready():
@@ -817,7 +1254,7 @@ def ref_dit_ready():
 
 def ref_ready():
     """The Ref2VA DiT and the converted Turbo LoRA are on disk."""
-    return ref_dit_ready() and (REF_TURBO / "conversion_manifest.json").is_file()
+    return ref_dit_ready() and adapter_ready(REF_TURBO)
 
 
 # ---------------------------------------------------------------- pictures (P-Image-OSS on the H3 model)
@@ -926,6 +1363,40 @@ IMAGE_SDPA_ONE_CALL_ROWS = 8000
 def image_sdpa_heads(rows, chip=None):
     chip = chip_name() if chip is None else chip
     return "0" if rows < IMAGE_SDPA_ONE_CALL_ROWS or "Ultra" in chip else "1"
+
+
+# Reference clips with the W8A8 blocks loaded and one attention call, against streamed blocks and one head per call: M5 Ultra
+# 256 GB, 704x1280, 5 s, one picture (35,254 packed rows, dit_rows 34,276), back to back, one run each, 2026-12-24:
+# 256.0 -> 235.8 s, 51.1 -> 46.1 s per step, same mp4 and wav (md5), peak 12.6 -> 31.4 GB.
+# One call is one GPU command, whose time grows with the square of the rows; macOS ends a command that runs for seconds.
+# So longer clips keep one head per call. A reference clip is held to the limit by its dit_rows, as measured (its own sound
+# and the text are the other rows); a text or keyframe clip by packed_rows, which leaves nothing out.
+REF_ONE_CALL_MAX_ROWS = 36000
+ONE_CALL_CHIP = "Apple M5 Ultra"  # the only chip it was measured on, and the only one the engine's preset uses it on
+
+
+def packed_rows(plan):
+    """Rows the DiT gets for a text or keyframe clip, never too few: the picture, the sound (40 latents a second, two
+    channels), every keyframe twice (DiT rows, and as many vision tokens between two markers) with its label, and the prompt
+    at one row per UTF-8 byte (a token is at least one byte; English has about four to a token, Chinese three to a character)."""
+    frame = (plan["height"] // 32) * (plan["width"] // 32)
+    label = len("<Picture 1>: ") + 2
+    return (tokens_for(plan["width"], plan["height"], plan["seconds"]) + 2 * round(plan["frames"] / 24 * 40)
+            + len(plan["images"]) * (2 * frame + label) + len(plan["prompt"].encode("utf-8")))
+
+
+def ref_attention(plan):
+    """Engine switch: all heads in one attention call on ONE_CALL_CHIP, up to the size it was measured at (same output);
+    nothing on other chips. For a Ref2VA clip whose DiT blocks stay loaded, and for text and keyframe clips (later_switches):
+    M5 Ultra, fast path at 864x480, blocks streamed: 22.18 -> 20.26 s, same mp4 and wav; the M6 was slower with it."""
+    rows = plan["dit_rows"] if plan.get("task") == "Ref2VA" else packed_rows(plan)
+    return ["--sdpa-serial-heads", "0"] if chip_name() == ONE_CALL_CHIP and rows <= REF_ONE_CALL_MAX_ROWS else []
+
+
+def keep_blocks(cmd, resident):
+    """DiT blocks stay loaded after their first forward, under a higher MLX limit (resident: DRIVE_RESIDENT, REF_W8A8_RESIDENT)."""
+    cmd[cmd.index("--memory-limit-gb") + 1] = f"{resident['memory_limit_gb']:g}"
+    cmd += ["--dit-resident-gb", f"{resident['resident_gb']:g}"]
 
 
 # On a Mac with the memory, every DiT block stays loaded for the whole job (engine --stream-block-group-size 50) instead
@@ -1251,6 +1722,10 @@ def run_image_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     return finish_image(jid, plan, res, tmp, report, out_dir)
 
 
+def too_many_pixels(job, width, height):
+    return f"{job.get('resolution')} 是 {width}×{height}，超過 H3 的畫布上限（768×1344 像素），引擎不收。改用 720P 以下。"
+
+
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
     t, mode = job.get("type"), job.get("mode", "ref")
@@ -1264,6 +1739,8 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         return plan_drive_job(job, profile, rng, base, batch_ids)
     if mode not in ("text", "frames", "first_last", "ref"):
         return {"skip": f"未知的 mode：{mode}"}
+    if not isinstance(job.get("from_clip", False), bool):
+        return {"skip": "from_clip 只能寫 true 或 false（true：首格是前一支片子的最後一格）"}
     p = dict(PROFILES[profile])
     warnings = []
     images, task, prompt = [], "T2VA", job["prompt"]
@@ -1276,12 +1753,12 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
             return {"skip": why}
         if refs.get("deferred"):
             seconds = float(job.get("seconds", 10))
-            est = (not job.get("extend") and faster_estimate_s(refs["width"], refs["height"], seconds, p["steps"],
-                                                               len(job["inputs"]), ref=True)
+            est = (waiting_estimate(job, refs["videos"], refs["width"], refs["height"], seconds, p["steps"])
                    or estimate_seconds(refs["width"], refs["height"], seconds, p["steps"]) + KEYFRAME_FIXED_S)
             return {"deferred": True, "width": refs["width"], "height": refs["height"], "seconds": seconds,
                     "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "estimate_s": est,
-                    "warnings": [], "mode": mode, "task": "Ref2VA"}
+                    "warnings": waiting_too_large(job, refs["videos"], refs["width"], refs["height"], seconds, est),
+                    "mode": mode, "task": "Ref2VA"}
         width, height, seed, task, prompt = refs["width"], refs["height"], refs["seed"], "Ref2VA", refs["final_prompt"]
         if refs.get("unused_inputs"):
             warnings.append("inputs 裡沒有用 @ 點名的素材沒有用到：" + "、".join(refs["unused_inputs"]))
@@ -1294,9 +1771,13 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
                    and (batch_unready(str(job[a])[1:]) or keyframe_file(job[a], base) is None)]
         if pending:  # a picture an image job of this batch has not made yet: planned again right before it runs
             seconds = float(job.get("seconds", 10))
-            width, height = canvas(job, profile)
-            est = (faster_estimate_s(width, height, seconds, p["steps"], sum(1 for a in ("first", "last") if job.get(a)))
-                   or estimate_seconds(width, height, seconds, p["steps"]) + KEYFRAME_FIXED_S)
+            width, height = canvas(job, profile, start_picture_size(str(job.get("first") or job.get("last")), base, batch_ids))
+            if width * height > MAX_PIXELS:
+                return {"skip": too_many_pixels(job, width, height)}
+            anchors = [(None, a) for a in ("first", "last") if job.get(a)]
+            if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:   # as below, when it is planned
+                p = dict(PROFILES["quality"], resolution=p["resolution"])
+            est = clip_estimate_s(width, height, seconds, p["steps"], len(anchors), str(job.get("prompt") or ""))
             return {"deferred": True, "width": width, "height": height, "seconds": seconds,
                     "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "mode": mode, "task": "FL2VA",
                     "warnings": [], "estimate_s": est}
@@ -1306,17 +1787,29 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
         width, height, seed, task, prompt = (kplan["width"], kplan["height"], kplan["seed"], kplan["task"],
                                              kplan["final_prompt"])
     if width * height > MAX_PIXELS:
-        return {"skip": f"{job.get('resolution')} 是 {width}×{height}，超過 H3 的畫布上限（768×1344 像素），"
-                        "引擎不收。改用 720P 以下。"}
+        return {"skip": too_many_pixels(job, width, height)}
     seconds = float(job.get("seconds", 10))
     frames = frames_for(seconds)
     if abs(frames / 24 - seconds) > 0.25:
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
+    fast = refs is None and not images and takes_fast_path(job, profile, p, width, height, frames)
+    import h3mac_audio as A
     if seconds < 5:
         warnings.append("短於 5 秒：引擎文件只寫 5–15 秒，短片沒有在這台 Mac 上驗證過")
-    if seconds > 5.5 or width * height > 864 * 480:
-        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：這台 Mac 只量過這種大小的時間與記憶體"
-                        "（720P 或 10 秒峰值約 11 GB），成品畫質只在 480P／5 秒驗證過，做好先看一下")
+    if (seconds > 5.5 or width * height > 864 * 480) and not fast:
+        kept, large = refs is not None and keeps_ref_blocks(), tokens_for(width, height, seconds) > FAST_TIMED_ROWS
+        if kept:
+            peak = "參考片段峰值 5 秒約 36 GB、720P 15 秒約 45 GB"
+        elif A.big_mac(sys.modules[__name__]) and fast_parts_on():
+            top = tokens_for(width, height, seconds) <= tokens_for(1280, 704, 10)
+            peak = ("720P 10 秒峰值約 30 GB" if top else "") if large else "720P 5 秒或 480P 10 秒峰值約 18 GB"
+        else:
+            peak = "" if large else "720P 5 秒或 480P 10 秒峰值約 11 GB"
+        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：" + (f"這台 Mac 只量過這種大小的時間與記憶體（{peak}）" if peak else
+                        "這麼大的片段沒有在這種 Mac 上量過，時間是推算的，記憶體不知道夠不夠") + "，成品畫質只在 480P／5 秒驗證過，做好先看一下")
+    if fast and tokens_for(width, height, seconds) > FAST_TIMED_ROWS and not A.big_mac(sys.modules[__name__]):
+        warnings.append(f"{width}×{height}、{frames / 24:.1f} 秒：成品看過，但 24 GB 的 Mac 只量到 720P／5 秒（峰值 11.7 GB）；"
+                        "這一段的時間是推算的，記憶體沒有量過")
     if job.get("intensity", "off") != "off":
         warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
                         "這一段照 off 生成")
@@ -1325,45 +1818,86 @@ def plan_job(job, profile, rng=None, base=None, batch_ids=()):
     if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
-    est = (faster_estimate_s(width, height, seconds, p["steps"], len(images))
-           or estimate_seconds(width, height, seconds, p["steps"]) + (KEYFRAME_FIXED_S if images else 0))
+    est = clip_estimate_s(width, height, seconds, p["steps"], len(images), prompt)
     plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
-    if (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and mode == "text" and task == "T2VA"
-            and (width, height) in FAST_DRAFT and frames == FAST_FRAMES and fast_path_ready()):
-        plan.update(fast_path=True, steps=3, estimate_s=FAST_EST_S)
+    if fast:
+        plan.update(fast_path=True, steps=3, estimate_s=fast_estimate_s(width, height, seconds),
+                    picture_prompt=picture_prompt(prompt, seconds))
+    elif refs is None:
+        plan["small_start"] = small_start(width, height, p["steps"], len(images))
+        if picture_turbo(p["steps"], len(images), seconds, prompt):
+            plan.update(picture_turbo=True, steps=PICTURE_STEPS, from_clip=job.get("from_clip", False),
+                        picture_prompt=picture_prompt(prompt, seconds))
     if refs is not None:
         extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
         extra += sum(2 * round(min(seconds, probe(a)[1] or seconds) * 40) for a in refs["audios"])
         extra += sum(ref_video_rows(vw, vh, vsecs, vsound, width, height, seconds)
                      for _, vw, vh, vsecs, vsound in refs["videos"])
-        if refs["extend_src"]:
-            extra += 7 * (height // 32) * (width // 32) + 80
+        src = refs["extend_src"]
+        hold_tail = (tail_for(src["path"], Path(base or ".") / ".h3mac", width, height, job.get("extend_from"))
+                     if src and job.get("id") not in RUN_STATE["pixels"] else None)
+        if src and not hold_tail and job.get("extend_from") == "latent" and job.get("id") not in RUN_STATE["pixels"]:
+            plan["warnings"].append("extend_from 寫了 latent，但找不到原片留下的原始畫面資料（別的資料夾或別處做的、剪過，或尺寸不同）："
+                                    "改用最後幾格畫面來接")
+        if src and not hold_tail:
+            extra += extend_rows(width, height)
         base_tokens = tokens_for(width, height, seconds)
         est = (REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
                + (p["steps"] - 1) * MEASURED["s_per_nfe"] * ((base_tokens + extra) ** 1.45 - base_tokens ** 1.45)
                / MEASURED["tokens"] ** 1.45
                + sum(ref_video_frames(v[3], seconds) for v in refs["videos"]) * width * height * REF_VIDEO_ENCODE_S)
-        if refs["videos"]:
-            rows = base_tokens + 2 * round(frames / 24 * 40) + extra + 600  # + target audio and ~600 text tokens
-            if rows > REF_VIDEO_MAX_ROWS:
-                return {"skip": f"參考影片讓這一段變成約 {rows:,} 列（這台 Mac 量過 34,454 列：29 分鐘、峰值 13.3 GB），"
-                                f"估計約 {est / 60:.0f} 分鐘、記憶體約 {13.3 + (rows - 34454) * 0.35 / 1000:.0f} GB，"
-                                f"超過這台 24 GB Mac 的上限（{REF_VIDEO_MAX_ROWS:,} 列）。參考影片剪短一點或只放一支、"
-                                "這一段 480P、5 秒以內再試，或改用 Colab。"}
+        encoded = sum(ref_video_frames(v[3], seconds) for v in refs["videos"]) + (EXTEND_FRAMES if src and not hold_tail else 0)
+        est = faster_estimate_s(width, height, seconds, p["steps"], len(refs["images"]), True, extra, encoded, encoded > 0) or est
+        why = refs["videos"] and too_many_rows(base_tokens + extra, frames, est)
+        if why:
+            return {"skip": why}
         plan.update(ref_images=refs["images"], ref_audios=refs["audios"], ref_videos=[v[0] for v in refs["videos"]],
-                    extend_src=refs["extend_src"], estimate_s=est)
-        if pictures_only(plan):
-            plan["estimate_s"] = faster_estimate_s(width, height, seconds, p["steps"], len(refs["images"]), True, extra) or est
+                    extend_src=src, extend_from=job.get("extend_from"), hold_tail=hold_tail, estimate_s=est)
         if refs["extend_src"]:
             plan["warnings"].append(f"延伸：開頭 {EXTEND_FRAMES} 格（{EXTEND_FRAMES / 24:.2f} 秒）是原片結尾、會切掉，"
                                     f"新的部分約 {(frames - EXTEND_FRAMES) / 24:.1f} 秒，接回原片後放在 out/")
-    if (width * height <= INT8_MAX_PIXELS and int8_ready() and not plan.get("fast_path")
-            and (refs is None or pictures_only(plan))):
+    if int8_ready() and not plan.get("fast_path") and (refs is None or small_canvas(plan) and pictures_only(plan)):
         plan["int8"] = True
-    plan["dit_cache"] = tokens_for(width, height, seconds) + (extra if refs is not None else 0) <= DIT_CACHE_MAX_ROWS
+    plan["dit_rows"] = tokens_for(width, height, seconds) + (extra if refs is not None else 0)
+    plan["dit_cache"] = takes_dit_cache(plan)
     return plan
+
+
+def too_many_rows(rows, frames, est):
+    """Why a clip with a reference video is not run: more rows than this Mac's limit; None when it fits. rows: the clip's
+    and the references'."""
+    rows += 2 * round(frames / 24 * 40) + 600  # + its own sound and ~600 text tokens
+    import h3mac_audio as A
+    big = A.big_mac(sys.modules[__name__])
+    limit = REF_VIDEO_MAX_ROWS_BIG if big else REF_VIDEO_MAX_ROWS
+    if rows <= limit:
+        return None
+    memory = "" if big else f"、記憶體約 {13.3 + (rows - 34454) * 0.35 / 1000:.0f} GB"
+    return (f"參考影片讓這一段變成約 {rows:,} 列，估計約 {est / 60:.0f} 分鐘{memory}，超過這台 Mac 的上限（{limit:,} 列）。"
+            "參考影片剪短一點或只放一支、這一段 480P、5 秒以內再試，或改用 Colab。")
+
+
+def waiting_too_large(job, videos, width, height, seconds, est):
+    """Warnings of a clip that waits for a file of its batch: too_many_rows, said before the batch starts. Not a refusal yet:
+    an input the prompt does not name is left out when the clip is planned again, and the picture may be smaller."""
+    rows = waiting_rows(job, videos, width, height, seconds)[1] + tokens_for(width, height, seconds)
+    why = videos and too_many_rows(rows, frames_for(seconds), est)
+    return [f"輪到這一段時可能會跳過：{why}"] if why else []
+
+
+def waiting_warnings(jobs, plans):
+    """What to say before a batch starts about its waiting clips; their plans are made again, without these, at their turn."""
+    return [f"⚠️ {j['id']}：{w}" for j in jobs if plans[j["id"]].get("deferred") for w in plans[j["id"]].get("warnings") or []]
+
+
+def takes_dit_cache(plan):
+    """Whether the clip is small enough for the DiT's 6 GB buffer cache: DIT_CACHE_MAX_ROWS, or REF_ONE_CALL_MAX_ROWS for a
+    Ref2VA clip whose blocks stay loaded. A lip-sync clip whose blocks stream takes it at every size, as it always did."""
+    if plan.get("task") == "Ref2VA" and keeps_ref_blocks():
+        return plan["dit_rows"] <= REF_ONE_CALL_MAX_ROWS
+    return plan.get("kind") == "drive" or plan["dit_rows"] <= DIT_CACHE_MAX_ROWS
 
 
 def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
@@ -1379,18 +1913,23 @@ def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
     g, why = plan_drive(job, base, profile, rng, batch_ids)
     if why:
         return {"skip": why}
-    p = dict(PROFILES[profile])
+    p, warnings = dict(PROFILES[profile]), []
+    if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:   # as in plan_job
+        p = dict(PROFILES["quality"], resolution=p["resolution"])
+        warnings.append("fast: false：這一段用 quality 的步數")
     if g.get("deferred"):
-        seconds = float(job.get("seconds", 10))
+        seconds = min(float(job.get("seconds") or g["drive_seconds"] or 10), G.DRIVE_MAX_SECONDS)
         width, height = canvas(job, profile)
+        est = (waiting_estimate(job, g["videos"], width, height, seconds, p["steps"])
+               or REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"]))
+        known = job.get("seconds") or g["drive_seconds"]           # else the recording is not made yet: no length to check
         return {"deferred": True, "width": width, "height": height, "seconds": seconds, "frames": frames_for(seconds),
-                "steps": p["steps"], "profile": p, "estimate_s": REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"]),
-                "warnings": [], "mode": job.get("mode", "ref"), "task": "Ref2VA"}
+                "steps": p["steps"], "profile": p, "estimate_s": est, "mode": job.get("mode", "ref"), "task": "Ref2VA",
+                "warnings": waiting_too_large(job, g["videos"] if known else [], width, height, seconds, est)}
     width, height, seconds = g["width"], g["height"], float(g["seconds"])
     if width * height > MAX_PIXELS:
         return {"skip": f"{width}×{height} 超過 H3 的畫布上限（768×1344 像素），引擎不收。改用 720P 以下。"}
     frames = frames_for(seconds)
-    warnings = []
     if g.get("unused_inputs"):
         warnings.append("inputs 裡沒有用 @ 點名的素材沒有用到：" + "、".join(g["unused_inputs"]))
     if job.get("intensity", "off") != "off":
@@ -1399,22 +1938,58 @@ def plan_drive_job(job, profile, rng=None, base=None, batch_ids=()):
         warnings.append(f"錄音 {g['drive_seconds']:.2f} 秒，這一段只用前 {seconds:g} 秒（最長 {G.DRIVE_MAX_SECONDS:g} 秒）")
     if not re.search(r"<Audio \d+>", g["final_prompt"]):
         warnings.append("提示詞沒有提到 @音訊1（錄音）：嘴型照樣跟錄音走，但寫出誰在說／唱，畫面會比較對")
-    est = REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"])
-    return {"kind": "drive", "width": width, "height": height, "seconds": seconds, "frames": frames, "seed": g["seed"],
-            "steps": p["steps"], "profile": p, "prompt": g["final_prompt"], "warnings": warnings,
-            "mode": g["mode"], "task": "Ref2VA", "images": [], "ref_images": g["images"], "ref_audios": [g["drive_path"]],
-            "ref_videos": [v[0] for v in g["videos"]], "extend_src": None, "drive": g["drive_path"], "estimate_s": est}
+    rows = sum(ref_picture_rows(*image_size(i), width, height) for i in g["images"]) + 2 * round(seconds * 40)
+    rows += sum(ref_video_rows(vw, vh, vsecs, vsound, width, height, seconds) for _, vw, vh, vsecs, vsound in g["videos"])
+    encoded = sum(ref_video_frames(v[3], seconds) for v in g["videos"])
+    est = (faster_estimate_s(width, height, seconds, p["steps"], len(g["images"]), True, rows, encoded, drive=True)
+           or REF_FIXED_S + estimate_seconds(width, height, seconds, p["steps"]))
+    why = g["videos"] and too_many_rows(tokens_for(width, height, seconds) + rows, frames, est)
+    if why:
+        return {"skip": why}
+    plan = {"kind": "drive", "width": width, "height": height, "seconds": seconds, "frames": frames, "seed": g["seed"],
+            "steps": p["steps"], "profile": p, "prompt": g["final_prompt"], "warnings": warnings, "mode": g["mode"],
+            "task": "Ref2VA", "images": [], "ref_images": g["images"], "ref_audios": [g["drive_path"]],
+            "ref_videos": [v[0] for v in g["videos"]], "extend_src": None, "drive": g["drive_path"], "estimate_s": est,
+            "dit_rows": tokens_for(width, height, seconds) + rows}
+    plan["dit_cache"] = takes_dit_cache(plan)
+    return plan
 
 
 def sized(switches, plan):
-    """The switches without the 6 GB buffer cache for a clip over DIT_CACHE_MAX_ROWS."""
+    """The switches, without the 6 GB buffer cache for a clip that is too large for it (takes_dit_cache)."""
     if plan["dit_cache"]:
         return switches
     at = switches.index("--dit-cache-mb")
     return switches[:at] + switches[at + 2:]
 
 
+# A clip above DIT_CACHE_MAX_ROWS on a Mac with the memory for it (h3mac_audio.big_mac) gets a buffer cache that holds all of the
+# DiT's intermediates, under a higher MLX limit. Without one the system backs every one of them with new pages, block after block:
+# M5 Ultra, 864x480 10 s, 4 steps, 158 -> 115 s (system time 136 -> 19 s, peak 11.1 -> 15.6 GB); two steps with a smaller first canvas 67 -> 52 s; same mp4.
+# (Two steps by size: 2 GB 60.5 s, 4 GB 55.4, 8 GB 53.2, 16 GB 51.0, 32 GB 51.5-54: 16 GB is enough up to 720P 5 s.)
+BIG_CACHE_MB = 32768
+BIG_CACHE_LIMIT_GB = 64
+
+
+def big_cache(cmd, plan):
+    import h3mac_audio as A
+    if plan["dit_rows"] <= DIT_CACHE_MAX_ROWS or not fast_parts_on() or not A.big_mac(sys.modules[__name__]):
+        return cmd
+    limit = max(BIG_CACHE_LIMIT_GB, float(cmd[cmd.index("--memory-limit-gb") + 1]))
+    for flag, value in (("--memory-limit-gb", f"{limit:g}"), ("--dit-cache-mb", str(BIG_CACHE_MB))):
+        if flag in cmd:
+            cmd[cmd.index(flag) + 1] = value
+        else:
+            cmd += [flag, value]
+    return cmd
+
+
 def engine_cmd(plan, output, profile_json):
+    cmd = clip_cmd(plan, output, profile_json)
+    return cmd if plan.get("kind") == "tts" else big_cache(cmd, plan)
+
+
+def clip_cmd(plan, output, profile_json):
     """The engine command line. Every switch is explicit (the engine's own presets change defaults)."""
     p = plan["profile"]
     fl2va = MODELS / "MiniMax-H3" / "FL2VA"
@@ -1422,7 +1997,7 @@ def engine_cmd(plan, output, profile_json):
            "--checkpoint", str(fl2va),
            "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
            "--text-encoder", str(MODELS / TE4),
-           "--turbo-lora", str(MODELS / "MiniMax-H3-Turbo-v4-step600-EMA-MLX"),
+           "--turbo-lora", str(MODELS / TURBO_LORA),
            "--turbo-lora-scale", "1.0",
            "--profile", "quality",  # every field it sets is overridden below
            "--steps", str(plan["steps"]),
@@ -1437,24 +2012,38 @@ def engine_cmd(plan, output, profile_json):
            "--seed", str(plan["seed"]),
            "--ffmpeg", str(ffmpeg_exe() or "ffmpeg"),
            "--require-muxed-mp4",
-           "--forward-profile-json", str(profile_json),
            "--output", str(output)]
+    if os.environ.get("H3MAC_PROFILE", "").strip() == "1" and plan.get("kind") != "tts":
+        # the engine's own times per operation, for whoever measures it. It synchronizes around every op, so no streamed
+        # block is read while the GPU works: 32.6 instead of 26 s per step of a continued clip and 1 s of a 20 s text
+        # clip (M5 Ultra), 1.7 s of an 18 s voice line (M6). Same output; nothing here reads the file
+        cmd[-2:-2] = ["--forward-profile-json", str(profile_json)]
     if p["guard"]:
         cmd.append("--memory-pressure-guard")
+    if plan.get("images"):
+        # the vision tower lives in the BF16 text encoder (the 4-bit build drops it)
+        cmd += ["--vision-encoder", str(fl2va / "text_encoder")]
+        if KEYFRAME_TE == "bf16":
+            cmd[cmd.index("--text-encoder") + 1] = str(fl2va / "text_encoder")
+        for path, anchor in plan["images"]:
+            cmd += ["--image", str(Path(path).resolve()), "--anchor", anchor]
     if plan.get("fast_path"):
         cmd[cmd.index("--turbo-lora") + 1] = str(MODELS / FAST_LORA)
-        cmd += ["--turbo-lora-alpha", "128", "--sigma-shift-video", "12", "--sigma-shift-audio", "6",
-                "--draft-resolution", FAST_DRAFT[(plan["width"], plan["height"])], "--draft-upsample", "bilinear",
-                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *LOUDNESS,
-                "--audio-extra-steps", "1", "--audio-extra-context", "none", *fast_switches()]
-        return cmd
+        if engine_knows(CARRY_NOISE[-1:]):
+            cmd[cmd.index("--turbo-lora-scale") + 1] = FAST_LORA_SCALE
+        cmd += [*TWO_STEP, *fast_draft(plan["width"], plan["height"]),
+                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4",
+                *((own_sound_loudness() or LOUDNESS) if engine_knows([SOUND_FIRST]) else LOUDNESS),
+                *fast_sound(), *([PICTURE_PROMPT, plan["picture_prompt"]] if plan["picture_prompt"] else []),
+                *sized(fast_switches(small_canvas(plan)), plan)]
+        return cmd + later_switches(cmd, plan) + encoder_switches(plan)
     if plan.get("kind") == "tts":
         import h3mac_audio as A
         me = sys.modules[__name__]
         if A.ref_w8a8_on(me) and A.big_mac(me):  # W8A8 projections on the BF16 DiT, all blocks kept
             cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
-            cmd[cmd.index("--memory-limit-gb") + 1] = f"{A.REF_W8A8_RESIDENT['memory_limit_gb']:g}"
-            cmd += A.w8a8_args(me) + ["--dit-resident-gb", f"{A.REF_W8A8_RESIDENT['resident_gb']:g}"]
+            cmd += A.w8a8_args(me)
+            keep_blocks(cmd, A.REF_W8A8_RESIDENT)
         else:
             cmd[cmd.index("--transformer") + 1] = str(TTS_Q4 if plan.get("q4") else REF_TRANSFORMER)
         if plan.get("q4") and "--w8a8-weights" not in cmd:
@@ -1462,18 +2051,16 @@ def engine_cmd(plan, output, profile_json):
         cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
         cmd.remove("--require-muxed-mp4")
         cmd[cmd.index("--video-vae-dtype"):cmd.index("--video-vae-dtype") + 2] = []
-        # no forward profiler: it synchronizes around every op, which at ~600 rows costs 1.7 s of a 18 s line (M6)
-        cmd[cmd.index("--forward-profile-json"):cmd.index("--forward-profile-json") + 2] = []
         cmd += ["--audio-only", "--adaln-disk-cache", str(CACHE / "adaln"), "--text-encoder-fast-stream",
                 # same output (md5 of the WAV unchanged, with and without a voice, 4-bit and BF16), one call per op
                 # instead of one per head or per term
                 "--lora-fused-swiglu", "--lora-fused-residual", "--adaln-affine-metal", "--sdpa-serial-heads", "0"]
         for path in plan["voices"]:
             cmd += ["--ref-audio", str(Path(path).resolve())]
-        return cmd
+        return cmd + later_switches(cmd, plan)
     if plan.get("task") == "Ref2VA":
         cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
-        cmd[cmd.index("--turbo-lora") + 1] = str(REF_TURBO)
+        cmd[cmd.index("--turbo-lora") + 1] = str(ref_turbo_video())
         cmd += ["--vision-encoder", str(fl2va / "text_encoder"), "--ref-image-size", REF_IMAGE_SIZE]
         for path in plan["ref_images"]:
             cmd += ["--ref-image", str(Path(path).resolve())]
@@ -1487,21 +2074,32 @@ def engine_cmd(plan, output, profile_json):
             cmd += ["--drive-audio", str(Path(plan["drive"]).resolve())]
             # same mp4 (md5) as without them: 511 -> 462 s on M6 24 GB at 480x864 (text only), 474 -> 417 s with a
             # picture; then the fast path's video VAE decode (PSNR 44.5 dB against the exact decode): 397 s
-            cmd += DRIVE_SAME_OUTPUT + DRIVE_FAST_VAE + ["--adaln-disk-cache", str(CACHE / "adaln"),
-                                                         "--video-vae-param-cache", str(CACHE / "vae-param")]
+            cmd += sized(DRIVE_SAME_OUTPUT, plan) + DRIVE_FAST_VAE
+            cmd += ["--adaln-disk-cache", str(CACHE / "adaln"), "--video-vae-param-cache", str(CACHE / "vae-param")]
             import h3mac_audio as A
             w8 = A.ref_w8a8_on(sys.modules[__name__])
-            if ((total_memory_gb() or 0) >= DRIVE_RESIDENT["min_total_gb"]  # keep the BF16 blocks after their first forward
-                    and plan["width"] * plan["height"] <= DRIVE_RESIDENT["max_pixels"]):
-                res = A.REF_W8A8_RESIDENT if w8 else DRIVE_RESIDENT
-                cmd[cmd.index("--memory-limit-gb") + 1] = f"{res['memory_limit_gb']:g}"
-                cmd += ["--dit-resident-gb", f"{res['resident_gb']:g}"]
-        elif pictures_only(plan) and fast_parts_on():
-            cmd += sized(DRIVE_SAME_OUTPUT, plan) + (DRIVE_FAST_VAE if plan.get("int8") else [])
+            keep_w8a8 = w8 and fast_parts_on()
+            if ((total_memory_gb() or 0) >= DRIVE_RESIDENT["min_total_gb"]
+                    and (keep_w8a8 or plan["width"] * plan["height"] <= DRIVE_RESIDENT["max_pixels"])):
+                keep_blocks(cmd, A.REF_W8A8_RESIDENT if w8 else DRIVE_RESIDENT)
+                if keep_w8a8:
+                    cmd += ref_attention(plan)
+        elif fast_parts_on():
+            cmd += sized(DRIVE_SAME_OUTPUT, plan) + (DRIVE_FAST_VAE if plan.get("int8") else INT8_DECODE)
             cmd += ["--video-vae-param-cache", str(CACHE / "vae-param")]
-        if plan.get("tail"):
+            if keeps_ref_blocks():
+                import h3mac_audio as A
+                keep_blocks(cmd, A.REF_W8A8_RESIDENT)
+                cmd += ref_attention(plan)
+        if plan.get("hold_tail"):
+            cmd += ["--hold-tail", str(Path(plan["hold_tail"]).resolve())]
+        elif plan.get("tail"):
             cmd += ["--context-video", str(Path(plan["tail"]).resolve()), "--context-frames", str(EXTEND_FRAMES),
                     "--context-audio-frames", str(EXTEND_AUDIO_FRAMES)]
+            if fast_parts_on() and engine_knows(MATCH_TONE):
+                cmd += MATCH_TONE
+            if fast_parts_on() and engine_knows(EXTEND_SHARPEN[:1]):
+                cmd += EXTEND_SHARPEN
         if "--adaln-disk-cache" not in cmd:
             # Ref2VA clips use two tables (pictures only; with reference sound: voice, video with sound, extend),
             # both built by warm-cache; from disk the same bits (engine mp4 md5 equal, built / loaded), 0.0 s
@@ -1512,21 +2110,31 @@ def engine_cmd(plan, output, profile_json):
         import h3mac_audio as A
         if A.ref_w8a8_on(sys.modules[__name__]):  # the store is built and H3MAC_REF_W8A8 is not 0
             cmd += A.w8a8_args(sys.modules[__name__])
-        return cmd
-    if plan.get("images"):
-        # the vision tower lives in the BF16 text encoder (the 4-bit build drops it)
-        cmd += ["--vision-encoder", str(fl2va / "text_encoder")]
-        if KEYFRAME_TE == "bf16":
-            cmd[cmd.index("--text-encoder") + 1] = str(fl2va / "text_encoder")
-        for path, anchor in plan["images"]:
-            cmd += ["--image", str(Path(path).resolve()), "--anchor", anchor]
+        return cmd + later_switches(cmd, plan) + encoder_switches(plan)
     if plan.get("int8"):
-        cmd += ["--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *sized(fast_switches(), plan)]
+        cmd += ["--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *sized(fast_switches(small_canvas(plan)), plan)]
     elif fast_parts_on():
-        cmd += sized(DRIVE_SAME_OUTPUT, plan) + ["--adaln-disk-cache", str(CACHE / "adaln"),
-                                                 "--video-vae-param-cache", str(CACHE / "vae-param")]
+        cmd += sized(DRIVE_SAME_OUTPUT, plan) + INT8_DECODE + ["--adaln-disk-cache", str(CACHE / "adaln"),
+                                                               "--video-vae-param-cache", str(CACHE / "vae-param")]
+    if plan.get("small_start"):
+        w, h, n = plan["small_start"]
+        cmd += ["--draft-resolution", f"{w}x{h}", "--draft-steps", str(n), *SMALL_START]
+    if plan.get("picture_turbo"):
+        cmd[cmd.index("--turbo-lora") + 1] = str(MODELS / PICTURE_TURBO)
+        cmd += PICTURE_SWITCHES[:-1] + [FROM_CLIP_SHARPEN if plan["from_clip"] else PICTURE_SWITCHES[-1]]
+        if plan["picture_prompt"]:
+            cmd += [*fast_sound(), PICTURE_PROMPT, plan["picture_prompt"]]
     cmd += own_sound_loudness()
-    return cmd
+    return cmd + later_switches(cmd, plan) + encoder_switches(plan)
+
+
+def forwards(plan):
+    """The clip's forwards, for the line that announces it."""
+    own = f"{plan['steps'] - 1} 次 DiT"
+    if plan.get("small_start"):
+        own += "（前 {2} 次 {0}x{1}）".format(*plan["small_start"])
+    first = plan.get("picture_prompt") or plan.get("fast_path") and engine_knows([SOUND_FIRST])
+    return f"聲音 {SOUND_STEPS} 次短的＋畫面 {own}" if first else own
 
 
 def spec_summary(m, plans, profile):
@@ -1646,11 +2254,21 @@ def check(args=None, quiet=False):
     lacking = [n for n, gone in (("pDMD LoRA", not (MODELS / FAST_LORA).is_file()), ("W8A8 區塊", fast_w8a8_missing())) if gone]
     out.append("✅ 快速路徑的兩份權重也裝好了" if not lacking else
                f"⚠️ 快速路徑少 {'、'.join(lacking)}：片段照舊跑（較慢）；跑 setup 會準備（約 21 GB）")
+    if picture_turbo_wanted():
+        out.append("✅ 照片開頭／結尾、5.5 秒以內的片段用三步的 FL2V Turbo v1.3" if adapter_ready(MODELS / PICTURE_TURBO) else
+                   "⚠️ 照片開頭／結尾、5.5 秒以內的片段用的 FL2V Turbo v1.3 還沒轉好：先用 Turbo v4 四步，慢約三成；跑 setup 會下載並轉好")
+    elif adapter_ready(MODELS / PICTURE_TURBO) and not engine_knows([PICTURE_PROMPT]):
+        out.append("⚠️ 引擎太舊，不認得 --picture-prompt：照片開頭／結尾的片段都走四步，台詞可能燒成字幕；跑 setup 更新引擎")
     # optional: without them ref / extend jobs are skipped, text and frames still run
     out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了：ref／extend、配音（tts）、鎖音（drive_audio）可以做"
                if ref_ready() else
-               "⚠️ 沒有參考生成的權重：ref／extend、配音、鎖音工作會跳過（setup 會下載約 68 GB）")
+               "⚠️ 參考生成的權重沒有裝好：ref／extend、配音、鎖音工作會跳過（setup 會補齊；整套約 70 GB）")
     if ref_ready():
+        v1 = adapter_ready(REF_TURBO_VIDEO) or ref_turbo_wanted() == "0.1"
+        out.append("⚠️ 參考生成的片段用的 Ref2V Turbo v1.0 768p 還沒轉好：ref／extend／鎖音先用 v0.1，主角可能滑出畫面；跑 setup 會下載並轉好"
+                   if not v1 else f"✅ 參考生成的片段用 {ref_turbo_video().name}")
+        if ref_turbo_wanted() not in ("", "0.1", "1.0"):
+            out.append(f"⚠️ 不認得 H3MAC_REF_TURBO={os.environ['H3MAC_REF_TURBO']}（可以用 v0.1 或 v1.0）：當成沒有設")
         out.append("✅ 配音用的 4-bit Ref2VA 也轉好了" if tts_q4_ready() else
                    "⚠️ 配音用的 4-bit Ref2VA 還沒轉：配音照做，用 BF16 的 DiT（約慢 2.5 倍）；跑 setup 會轉（不到一分鐘）")
     probe_cc = subprocess.run([str(PY), "-I", "-c", "import opencc"], capture_output=True) if PY.is_file() else None
@@ -1766,7 +2384,7 @@ def setup(args):
                              capture_output=True, text=True, check=True).stdout.strip()
         FFMPEG.parent.mkdir(parents=True, exist_ok=True)
         FFMPEG.symlink_to(exe)
-    say(f"③ 模型 → {MODELS}（第一次約 117 GB，參考生成另外約 68 GB）")
+    say(f"③ 模型 → {MODELS}（第一次約 117 GB，參考生成另外約 70 GB）")
     env = dict(os.environ, HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_TELEMETRY="1")  # plain HTTP was ~3x faster than Xet here
     for asset in ASSETS:
         repo, cmd = asset[1], hf_download_cmd(asset)
@@ -1786,7 +2404,7 @@ def setup(args):
             "--output", MODELS / TE4, "--bits", "4", "--group-size", "64", "--num-layers", "50"])
     say(f"⑤ 快速路徑與生圖要的兩份權重：pDMD LoRA（1.4 GB）、FL2VA 的 W8A8 區塊（19 GB，在這台轉換）→ {MODELS}")
     build_fast_weights(env)
-    say(f"⑥ 參考生成：Ref2VA DiT（約 66 GB）與 Ref2V Turbo LoRA → {MODELS}")
+    say(f"⑥ 參考生成：Ref2VA DiT（約 66 GB）；參考片段、配音和照片開頭用的三份 Turbo LoRA（各約 2 GB，在這台轉換）→ {MODELS}")
     for asset in REF_ASSETS:
         for attempt in (1, 2):
             try:
@@ -1796,22 +2414,43 @@ def setup(args):
                 if attempt == 2:
                     sys.exit(f"❌ {asset[1]} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
                 say("   下載中斷，再試一次")
-    if (REF_TURBO / "conversion_manifest.json").is_file():
-        say("   Ref2V Turbo 已經轉好了")
-    else:
-        src_dir = MODELS / "comfy-loras"
-        src = src_dir / REF_TURBO_SOURCE["file"]
-        sh([ENGINE / ".venv" / "bin" / "hf", "download", REF_TURBO_SOURCE["repo"], REF_TURBO_SOURCE["file"],
-            "--revision", REF_TURBO_SOURCE["revision"], "--local-dir", src_dir], env=env)
-        digest = hashlib.sha256()
-        with open(src, "rb") as f:
-            for chunk in iter(lambda: f.read(8 << 20), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != REF_TURBO_SOURCE["sha256"]:
-            sys.exit(f"❌ {src.name} 的 sha256 不對，停止")
-        sh([PY, ENGINE / "scripts" / "convert_comfy_lora_to_mlx.py", "--source", src,
-            "--config", REF_TRANSFORMER / "config.json", "--output-dir", REF_TURBO,
-            "--source-repo", REF_TURBO_SOURCE["repo"], "--source-revision", REF_TURBO_SOURCE["revision"]])
+    for adapter, source, off in ((REF_TURBO, REF_TURBO_SOURCE, None),
+                                 (REF_TURBO_VIDEO, REF_TURBO_VIDEO_SOURCE, ref_turbo_wanted() == "0.1" and "H3MAC_REF_TURBO=v0.1"),
+                                 (MODELS / PICTURE_TURBO, PICTURE_TURBO_SOURCE, picture_turbo_off())):
+        if off:
+            say(f"   {adapter.name} 不準備：設了 {off}")
+            continue
+        if adapter_ready(adapter, hashes=True):
+            say(f"   {adapter.name} 已經轉好了（每個檔案都核對過）")
+            continue
+        # The converter refuses a folder with files in it, so it writes beside the final place: a setup that is stopped
+        # here, or a copy with missing files, starts over next time.
+        fresh = adapter.with_name(adapter.name + ".tmp")
+        try:
+            remove_tree(fresh)
+            src_dir = MODELS / "comfy-loras"
+            src = src_dir / source["file"]
+            sh([ENGINE / ".venv" / "bin" / "hf", "download", source["repo"], source["file"],
+                "--revision", source["revision"], "--local-dir", src_dir], env=env)
+            digest = hashlib.sha256()
+            with open(src, "rb") as f:
+                for chunk in iter(lambda: f.read(8 << 20), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != source["sha256"]:
+                src.unlink()  # the next setup downloads it again
+                sys.exit(f"❌ {src.name} 的 sha256 不對，已刪掉")
+            sh([PY, ENGINE / "scripts" / "convert_comfy_lora_to_mlx.py", "--source", src,
+                "--config", REF_TRANSFORMER / "config.json", "--output-dir", fresh,
+                "--source-repo", source["repo"], "--source-revision", source["revision"]])
+            remove_tree(adapter)
+            os.replace(fresh, adapter)
+        except (subprocess.CalledProcessError, SystemExit, OSError) as e:
+            if adapter == REF_TURBO:
+                raise
+            instead = "參考生成先用 v0.1" if adapter == REF_TURBO_VIDEO else "照片開頭的片段先用 Turbo v4，四步"
+            say(f"   ⚠️ {adapter.name} 沒有裝好（{e}）：{instead}；再跑一次 setup 會重新轉")
+        finally:
+            remove_tree(fresh)
     say(f"⑦ 配音用的 4-bit Ref2VA → {TTS_Q4}")
     build_tts_q4()
     import h3mac_audio
@@ -2011,8 +2650,15 @@ def stop_on_signal(signum, _frame):
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+# A track's silence comes in pieces of this size: in ffmpeg 4.4 `-shortest` stops only between two pieces, and the sound of the
+# tail must end with its picture.
+TAIL_PAD = "aresample=48000,apad=packet_size=1024"
+FPS_FROM_0 = "fps=24:start_time=0"  # from the file's first moment, also when the picture starts after the sound
+
+
 def conform(src, dest, width, height, has_audio, tail=None):
-    """(The tail of) a video at 24 fps and the clip's size, always with a stereo track (as the Colab mode does)."""
+    """(The tail of) a video at 24 fps and the clip's size, always with a stereo track (as the Colab mode does). The sound
+    is padded: with a track that ends first, `-shortest` drops the last frame, and the clip would go on from the one before."""
     cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
     if tail:
         cmd += ["-sseof", f"-{tail}"]
@@ -2020,19 +2666,150 @@ def conform(src, dest, width, height, has_audio, tail=None):
     if not has_audio:
         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     cmd += ["-vf", f"fps=24,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
-            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-shortest",
+            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-af", TAIL_PAD, "-shortest",
             "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dest)]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
-def join_clips(first, second, dest):
-    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
-           "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
-           "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
-           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
-           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
-    subprocess.run(cmd, check=True, capture_output=True)
+# An extension pins the source's last frames. With "extend_from": "latent" in the job (or H3MAC_EXTEND=latent) an extension
+# of a clip made here continues from that clip's own latent instead: the engine leaves the end of every clip in
+# .h3mac/tails/<sha256 of the mp4>.safetensors (--save-tail; 1 to 5 MB) and starts the next one on it (--hold-tail), so
+# nothing is encoded or drawn a second time. The name ties the file to exactly that mp4. A video from elsewhere, one that
+# was edited, or another size has none: its last frames are pinned as always.
+# Not the default: sharper and faster, but 3 of 23 joins changed to another picture in one step, and join_jumps() misses such a
+# step in a fast tracking shot (12 clips it had never seen, 2026-12-24: the one bad join was not found).
+EXTEND_FROM = ("pixels", "latent")
+
+
+def tails_dir(work):
+    return Path(work) / "tails"
+
+
+def engine_holds_tails():
+    """Whether the installed engine can save and hold a clip's latent end."""
+    cli = ENGINE / "minimax_h3_mlx" / "generate_cli.py"
+    return cli.is_file() and '"--hold-tail"' in cli.read_text(encoding="utf-8")
+
+
+TAIL_FORMAT = "h3-clip-tail-1"  # the engine's clip_tail.FORMAT
+
+
+def tail_canvas(path):
+    """(width, height) of the clip a saved tail came from, read off its header; None when it is not one the engine
+    takes: another format, a file that was cut short, or one with values that are no numbers."""
+    try:
+        with open(path, "rb") as f:
+            size = int.from_bytes(f.read(8), "little")
+            head = json.loads(f.read(size)) if 0 < size < 1 << 16 else {}
+            whole = 8 + size + max(head[k]["data_offsets"][1] for k in ("video", "audio"))
+            if head["__metadata__"]["format"] != TAIL_FORMAT or f.seek(0, 2) != whole:
+                return None
+            f.seek(8 + size)
+            if not all(map(math.isfinite, array.array("f", f.read()))):
+                return None
+        shape = head["video"]["shape"]
+        return shape[4] * 16, shape[3] * 16
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+# A clip that continues from the latent now and then changes to another picture, at the join or a few frames after it (a talking
+# head in front of a still camera: at the 8th frame). When that is seen, it is filmed once more from the source's last frames. JOIN_JUMP_MIN: grey levels of 255, for shots that
+# stand still, less in dark ones; the jumps seen were 16-36, a still shot decoded anew changes by 2.7 at the join and nobody sees it.
+JOIN_JUMP, JOIN_JUMP_MIN = 3, 6
+
+
+def tail_for(clip, work, width, height, extend_from=None):
+    """The saved end of `clip` when the job wants it and it can be held in a clip of this size, else None."""
+    if (extend_from or os.environ.get("H3MAC_EXTEND")) != "latent" or not engine_holds_tails():
+        return None
+    path = tails_dir(work) / f"{sha256_file(clip)}.safetensors"
+    return path if tail_canvas(path) == (width, height) else None
+
+
+def keep_tail(tail, work, clips):
+    """File the tail that the engine just wrote under each finished file that ends with it. What went wrong, or None:
+    without it a later extension pins the last frames, the clip itself is fine. On a full disk nothing stays behind."""
+    part = None
+    try:
+        if not tail.is_file():
+            return None
+        if tail_canvas(tail) is None:
+            raise OSError(0, "檔案不完整")
+        folder = tails_dir(work)
+        folder.mkdir(parents=True, exist_ok=True)
+        for clip in clips:
+            dst = folder / f"{sha256_file(clip)}.safetensors"
+            part = dst.with_suffix(".tmp")
+            shutil.copy(tail, part)
+            os.replace(part, dst)
+    except OSError as e:
+        return f"這一段的結尾資料沒有存好（{e.strerror or type(e).__name__}）：之後要接著它拍，會改用最後幾格畫面來接"
+    finally:
+        for left in filter(None, (tail, part)):
+            with contextlib.suppress(OSError):
+                left.unlink(missing_ok=True)
+    return None
+
+
+def tail_changed(plan, work):
+    """Whether the file that this clip extends was made again after the clip was planned (an earlier job of the same batch
+    can write the file that "extend" names): its saved end is then another one, or there is one now."""
+    src = plan.get("extend_src")
+    return bool(src) and tail_for(src["path"], work, plan["width"], plan["height"], plan.get("extend_from")) != plan.get("hold_tail")
+
+
+def join_jumps(first, second):
+    """Whether the picture jumps where `second` goes on from `first`: one step at the join or in the half second after it that
+    stands out from the steps around it and leads to a picture that stays. A flash, a pan or a scene that starts to move does
+    not. None when the frames cannot be read."""
+    w, h, n = 96, 54, 12
+    def frames(clip, *seek):
+        raw = subprocess.run([ffmpeg_exe(), "-v", "error", *seek, "-i", str(clip), "-an", "-vf", f"scale={w}:{h},format=gray",
+                              "-t", "1", "-f", "rawvideo", "-"], capture_output=True).stdout
+        return [raw[k:k + w * h] for k in range(0, len(raw) - w * h + 1, w * h)]
+    def change(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b)) / (w * h)
+    row = frames(first, "-sseof", "-1")[-n - 1:] + frames(second)[:n + 1]
+    if len(row) != 2 * n + 2:
+        return None
+    steps = [change(a, b) for a, b in zip(row, row[1:])]
+    contrast = sum(statistics.pstdev(f) for f in row) / len(row)      # about 60 by day, 20 in a night shot
+    usual = max(JOIN_JUMP * sorted(steps)[n], JOIN_JUMP_MIN * min(1, contrast / 50))
+    for i in range(n, 2 * n + 1):
+        least = max(usual, 2 * max(steps[i - 3:i] + steps[i + 1:i + 4]))
+        if min(steps[i], change(row[i], row[min(i + 3, 2 * n + 1)]), change(row[i - 2], row[i + 1])) > least:
+            return True
+    return False
+
+
+def frames_at_24(path):
+    """How many frames a video has once it runs at 24 fps."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path), "-map", "0:v:0", "-vf", FPS_FROM_0, "-f", "null", "-"],
+                       capture_output=True, text=True, errors="replace")
+    return int((re.findall(r"frame=\s*(\d+)", r.stderr) or ["0"])[-1])
+
+
+def join_clips(first, second, dest, width, height, has_audio=True):
+    """Join a clip and its continuation, which starts on the frame after the first one's last. The first may come from
+    anywhere: it is brought to 24 fps and the size here. Each sound is cut or padded to its own picture, so every frame is
+    there once and the sound stays in place (`-shortest` and a sound that is longer than its picture drop and repeat frames).
+    A picture that starts after its sound is held from the start, as a player shows it."""
+    graph, sound = [], ["0:a:0" if has_audio else "2:a:0", "1:a:0"]
+    for k, p in enumerate((first, second)):
+        frames = frames_at_24(p)
+        if not frames:
+            raise RuntimeError(f"讀不到 {Path(p).name} 的影格數")
+        graph.append(f"[{k}:v:0]{FPS_FROM_0},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
+                     f"setsar=1[v{k}];[{sound[k]}]aresample=48000:first_pts=0,"
+                     f"aformat=channel_layouts=stereo,apad,atrim=end={frames / 24:.6f}[a{k}];")
+    silence = [] if has_audio else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), *silence, "-filter_complex",
+                    "".join(graph) + "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)],
+                   check=True, capture_output=True)
 
 
 def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
@@ -2042,10 +2819,17 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     tts = plan.get("kind") == "tts"
     log, prof, tmp = work / f"{jid}.log", work / f"{jid}.profile.json", work / f"{jid}{'.wav' if tts else '.mp4'}"
     src = plan.get("extend_src")
-    if src:  # the source's last seconds at this clip's size: the engine pins their last frames and sound
-        plan["tail"] = str(work / f"{jid}_tail.mp4")
-        conform(src["path"], plan["tail"], plan["width"], plan["height"], src["has_audio"], tail=EXTEND_TAIL_S)
+    if src:
+        if plan.get("hold_tail"):
+            say("   從上一段的原始畫面資料接著拍，不重畫接點")
+        else:  # the source's last seconds at this clip's size: the engine pins their last frames and sound
+            plan["tail"] = str(work / f"{jid}_tail.mp4")
+            conform(src["path"], plan["tail"], plan["width"], plan["height"], src["has_audio"], tail=EXTEND_TAIL_S)
     cmd = ["/usr/bin/time", "-l"] + engine_cmd(plan, tmp, prof)
+    new_tail = work / f"{jid}.tail.safetensors"
+    new_tail.unlink(missing_ok=True)
+    if not tts and engine_holds_tails():
+        cmd += ["--save-tail", str(new_tail)]
     (work / f"{jid}.cmd.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=1), encoding="utf-8")
     t0 = time.time()
     with open(log, "w", encoding="utf-8") as lf:
@@ -2075,11 +2859,15 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": ref_weights(cmd) if plan["task"] == "Ref2VA" else FAST_WEIGHTS if plan.get("fast_path") else
-           WEIGHTS.replace("INT8 DiT", "INT8 DiT (W8A8 store)") if "--w8a8-weights" in cmd else WEIGHTS,
+           "peak_memory_gb": peak_memory_gb(log), "weights": clip_weights(plan, cmd),
            "path": "fast" if plan.get("fast_path") else "standard",
-           "audio_only_forwards": 1 if plan.get("fast_path") else 0,
+           "first_canvas": "{}x{}".format(*plan.get("small_start") or (plan["width"], plan["height"])),
+           "first_canvas_forwards": (plan.get("small_start") or (0, 0, 0))[2],
+           "audio_only_forwards": 1 if "--audio-extra-steps" in cmd else 0,
+           "sound_first_forwards": SOUND_STEPS if SOUND_FIRST in cmd else 0,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}", "video_vae": plan["profile"]["vae"] + (" (W8A8 decoder)" if "--video-vae-w8a8" in cmd else "")}
+    if plan.get("picture_prompt"):   # what the picture was made from: a sign that is missing in it was taken for speech
+        res["picture_prompt"] = plan["picture_prompt"][:4000]
     if proc.returncode != 0 or not tmp.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-1500:]
         return dict(res, status="error", error=f"引擎結束碼 {proc.returncode}：{tail}")
@@ -2087,6 +2875,8 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     res.update(info)
     if err:
         return dict(res, status="error", error=err)
+    if plan.get("hold_tail") and join_jumps(src["path"], tmp):
+        res["join_jumped"] = True
     dst = out_dir / f"{jid}.mp4"
     warn = list(plan["warnings"])
     if plan["task"] == "Ref2VA":
@@ -2094,27 +2884,28 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
                    ref_image_size=REF_IMAGE_SIZE)
     if plan.get("drive"):  # the mp4's sound is the recording itself, cut or padded to the clip
         res.update(drive_audio=Path(plan["drive"]).name, audio_source="recording")
-    if src:  # extension: the new part (pinned head already cut by the engine) joined onto the conformed source
+    if src:  # extension: the new part (pinned head already cut by the engine) joined onto the source
         part = out_dir / f"{jid}_part.mp4"
         shutil.copy(tmp, part)
-        full_src = work / f"{jid}_src.mp4"
         try:
-            conform(src["path"], full_src, plan["width"], plan["height"], src["has_audio"])
-            join_clips(full_src, tmp, dst)
+            join_clips(src["path"], tmp, dst, plan["width"], plan["height"], src["has_audio"])
             joined, jerr = media_check(dst)
             if jerr:
                 raise RuntimeError(jerr)
             res.update(part_file=part.name, part_duration=res.get("duration"), source=Path(src["path"]).name,
-                       duration=joined.get("duration"))
+                       duration=joined.get("duration"), continued_from="latent" if plan.get("hold_tail") else "pixels")
         except (subprocess.CalledProcessError, RuntimeError) as e:
             err = e.stderr.decode("utf-8", "replace")[-300:] if getattr(e, "stderr", None) else str(e)
             shutil.copy(tmp, dst)
             warn.append(f"接回原片失敗，只交出新的那一段：{err}")
         finally:
-            Path(plan["tail"]).unlink(missing_ok=True)
-            full_src.unlink(missing_ok=True)
+            if plan.get("tail"):
+                Path(plan["tail"]).unlink(missing_ok=True)
     else:
         shutil.copy(tmp, dst)
+    lost = keep_tail(new_tail, work, [dst] + ([part] if src else []))
+    if lost:
+        warn.append(lost)
     res.update(status="done", file=dst.name, bytes=dst.stat().st_size)
     for path, anchor in plan.get("images", []):  # does the clip start / end on the keyframe?
         n = 0 if anchor == "first" else plan["frames"] - 1
@@ -2134,10 +2925,27 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     return res
 
 
+def standard_weights(argv) -> str:
+    """The weights of a clip on the FL2VA DiT that is not on the fast path, read off its engine command."""
+    label = WEIGHTS.replace("INT8 DiT", "INT8 DiT (W8A8 store)") if "--w8a8-weights" in argv else WEIGHTS
+    return label.replace("Turbo v4 step600 EMA (MLX)", PICTURE_TURBO_LABEL) if str(MODELS / PICTURE_TURBO) in map(str, argv) else label
+
+
+def clip_weights(plan, argv) -> str:
+    """results.json "weights" of a video job."""
+    if plan["task"] == "Ref2VA":
+        return ref_weights(argv)
+    label = FAST_WEIGHTS if plan.get("fast_path") else standard_weights(argv)
+    return label + (" + Turbo v4 step600 EMA (sound)" if SOUND_FIRST in argv else "")
+
+
 def ref_weights(argv) -> str:
-    """The weights a Ref2VA-DiT job ran with, read off its engine command (W8A8 / 4-bit / BF16)."""
+    """The weights a Ref2VA-DiT job ran with, read off its engine command (W8A8 / 4-bit / BF16, which Turbo LoRA)."""
     import h3mac_audio as A
-    return A.weights_label(sys.modules[__name__], REF_WEIGHTS, argv)
+    label = A.weights_label(sys.modules[__name__], REF_WEIGHTS, argv)
+    if str(REF_TURBO_VIDEO) in map(str, argv):
+        label = label.replace(REF_TURBO_LABEL, REF_TURBO_VIDEO_LABEL)
+    return label
 
 
 def tts_result(j, plan, proc, log, wav, out_dir, t0):
@@ -2182,7 +2990,8 @@ def deferred_reason(job, jobs):
     """Why a job that waits on another job of this batch still cannot be planned when its turn comes."""
     order = {j["id"]: n for n, j in enumerate(jobs)}
     kinds = {j["id"]: j["type"] for j in jobs}
-    refs = [str(r) for r in (job.get("inputs") or [])] + [str(job[a]) for a in ("first", "last", "extend") if job.get(a)]
+    refs = [str(r) for a in ("inputs", "voices") for r in job.get(a) or []]
+    refs += [str(job[a]) for a in ("first", "last", "extend", "drive_audio") if job.get(a)]
     for r in refs:
         key = r[1:] if r.startswith("@") else r
         if key not in order:
@@ -2200,12 +3009,18 @@ def run(args):
     m, base = load_manifest(args.manifest)
     m = skip_finished(m, base, args.force)
     ids = [j["id"] for j in m["jobs"]]
-    RUN_STATE["pending"], RUN_STATE["failed"] = set(ids), set()
-    plans = {j["id"]: plan_job(j, args.profile, base=base, batch_ids=ids) for j in m["jobs"]}
+    RUN_STATE.update(pending=set(ids), failed=set(), pixels=set(), sizes={})
+    plans = {}
+    for j in m["jobs"]:
+        plans[j["id"]] = plan_job(j, args.profile, base=base, batch_ids=ids)
+        if j["type"] == "image":
+            note_picture_size(j, plans[j["id"]])
     for p in plans.values():
         if "skip" not in p:
             p["profile_name"] = args.profile
     say("這一批：" + spec_summary(m, plans, args.profile))
+    for line in waiting_warnings(m["jobs"], plans):
+        say(line)
     vids = [j for j in m["jobs"] if j["type"] == "video" and "skip" not in plans[j["id"]]]
     lines = [j for j in m["jobs"] if j["type"] == "tts" and "skip" not in plans[j["id"]]]
     imgs = [j for j in m["jobs"] if j["type"] == "image" and "skip" not in plans[j["id"]]]
@@ -2271,7 +3086,8 @@ def run(args):
             jid, plan = j["id"], plans[j["id"]]
             if jid in handled:
                 continue
-            if plan.get("deferred"):  # its files come from an earlier job of this batch: plan it now
+            # its files come from an earlier job of this batch, or that job just remade the clip it extends: plan it now
+            if plan.get("deferred") or tail_changed(plan, work):
                 plan = plan_job(j, args.profile, base=base, batch_ids=ids)
                 if plan.pop("deferred", None):
                     plan = {"skip": deferred_reason(j, m["jobs"])}
@@ -2315,7 +3131,7 @@ def run(args):
                     continue
                 announce(j, plan)
             else:
-                say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{plan['steps'] - 1} 次 DiT、"
+                say(f"▶ {jid}：{plan['task']}、{plan['width']}x{plan['height']}、{plan['frames']} 格、{forwards(plan)}、"
                     f"seed {plan['seed']}，估計 {plan['estimate_s'] / 60:.0f} 分鐘")
             res[jid] = {"type": j["type"], "status": "running"}
             save()
@@ -2328,6 +3144,23 @@ def run(args):
                 else:
                     tts_worker.close()
                     res[jid] = run_job(j, plan, work, out_dir, t_batch, lock.fileno())
+                    if res[jid].get("join_jumped"):  # the first take is finished and stays unless the second one is too
+                        first, second = res[jid], {}
+                        RUN_STATE["pixels"].add(jid)
+                        again = plan_job(j, args.profile, base=base, batch_ids=ids)
+                        if "skip" not in again and not again.get("deferred"):
+                            say("   接點的畫面跳了一下：改用原片最後幾格畫面來接，再拍一次")
+                            try:
+                                second = run_job(j, dict(again, profile_name=args.profile), work, out_dir, t_batch, lock.fileno())
+                            except subprocess.CalledProcessError:  # ffmpeg could not cut the source's last frames
+                                pass
+                        if second.get("status") == "done":
+                            res[jid] = second
+                        else:
+                            first["warning"] = "；".join(filter(None, [first.get("warning"), "接點的畫面跳了一下，沒有重拍成功："
+                                                                      "交出的是第一次拍的，看一下接點"]))
+                        res[jid].update(started=first["started"], join_jumped=True,
+                                        seconds_used=round(first["seconds_used"] + second.get("seconds_used", 0), 1))
             except BaseException as e:
                 res[jid] = {"type": j["type"], "status": "error", "error": f"中斷（{e or type(e).__name__}）：引擎已停止，這一段沒有完成"}
                 raise
@@ -2340,7 +3173,7 @@ def run(args):
         caffeinate.wait()
         save()
         lock.close()
-        RUN_STATE["pending"], RUN_STATE["failed"] = set(), set()
+        RUN_STATE.update(pending=set(), failed=set(), pixels=set(), sizes={})
     done = sum(1 for v in res.values() if v.get("status") == "done")
     say(f"完成：{done}/{len(res)}，跳過 {sum(1 for v in res.values() if v.get('status') == 'skipped')}，"
         f"檔案在 {out_dir}")
@@ -2394,13 +3227,12 @@ def capabilities():
         if not types[t]["ok"]:
             types[t]["reason"] = (why or SKIP.get(t, "")) if eng_ok else eng_why
     return {"skill": installed_version(SKILL), "engine": installed_version(ENGINE), "engine_pin": ENGINE_COMMIT,
-            "fast_path": fast_path_ready(), "types": types}
+            "fast_path": fast_path_ready(), "types": types, "job_fields": FIELDS}
 
 
 def plan_report(args):
     """`plan`: what `run` would do with a manifest, as JSON; nothing is generated, no lock is taken. A seed the
     manifest leaves open is drawn again by `run`."""
-    import contextlib
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the JSON
         m, base = load_manifest(args.manifest)
         ids = [j["id"] for j in m["jobs"]]

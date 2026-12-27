@@ -79,6 +79,15 @@ class Notice(unittest.TestCase):
                 self.assertIn(field, entry, lines[a])
             self.assertTrue(lines[a].startswith("https://huggingface.co/"), lines[a])
 
+    def test_every_pinned_mac_download_is_named_with_its_revision(self):
+        code = "".join((ROOT / "h3-multimodal-colab" / "scripts" / f).read_text(encoding="utf-8") for f in ("h3mac.py", "h3mac_audio.py"))
+        code = code.replace(", H3,", ', "MiniMaxAI/MiniMax-H3",')
+        pins = set(re.findall(r'"(%s)",\s*"(?:revision": ")?([0-9a-f]{40})"' % ID, code))
+        self.assertGreaterEqual(len(pins), 8, pins)
+        entries = {e.split("\n", 1)[0]: e for e in re.split(r"\n(?=https://)", notice_section())}
+        for repo, revision in pins:
+            self.assertIn("revision " + revision[:8], entries["https://huggingface.co/" + repo], repo)
+
     def test_names_the_licence_text_setup_shows(self):
         section = notice_section()
         self.assertIn(h3license.SHA256, section)

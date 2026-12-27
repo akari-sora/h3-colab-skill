@@ -65,6 +65,29 @@ class Forms(unittest.TestCase):
         self.assertEqual((j["type"], j["size"], j["aspect"]), ("image", "1K", "auto"))
         json.dumps(j)  # plain JSON (paths as strings)
 
+    def test_h3mac_plans_what_every_form_makes(self):
+        """The real `h3mac.py plan` on the job of every kind: a field that the page writes and the skill no longer reads, or
+        names otherwise, would stop the job here. This home has no weights: the reasons to skip are about them."""
+        forms = {"text": ({"seconds": 5, "seed": "7"}, {}), "frames": ({"seconds": 5}, {"first": ["pic.png"], "last": ["ref.png"]}),
+                 "ref": ({"seconds": 5}, {"inputs": ["ref.png", "ref.mp4", "voice.wav"]}),
+                 "extend": ({"seconds": 5}, {"extend": ["clip.mp4"], "inputs": ["ref.png"]}),
+                 "drive": ({}, {"drive_audio": ["voice.wav"], "inputs": ["ref.png"]}),
+                 "tts": ({"lead_in": False, "seconds": 5}, {"voices": ["voice.wav"]}), "image": ({"size": "1K"}, {"inputs": ["pic.png"]})}
+        self.assertEqual(set(forms), set(h3ui.KINDS))
+        with tempfile.TemporaryDirectory(prefix="h3ui-plan-") as home:
+            jobs = [dict(self.build(kind, *f)[0], id=kind) for kind, f in forms.items()]
+            Path(home, "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+            p = subprocess.run([sys.executable, "-I", str(ROOT / "h3-multimodal-colab" / "scripts" / "h3mac.py"), "plan", str(Path(home, "manifest.json"))],
+                               capture_output=True, text=True, timeout=120, env=dict(os.environ, H3MAC_HOME=home))
+            self.assertEqual(p.returncode, 0, p.stderr[-800:])
+            rows = {r["id"]: r for r in json.loads(p.stdout)["jobs"]}
+        self.assertEqual(set(rows), set(forms))
+        for kind in ("text", "frames"):
+            self.assertNotIn("skip", rows[kind])
+            self.assertGreater(rows[kind]["estimate_s"], 60)
+        for kind in ("ref", "extend", "drive", "tts", "image"):
+            self.assertRegex(rows[kind]["skip"], "setup")
+
     def test_a_video_with_an_audio_track_has_sound(self):
         silent = MEDIA / "silent.mp4"
         subprocess.run([make_media.ffmpeg(), "-y", "-loglevel", "error", "-i", str(MEDIA / "ref.mp4"), "-an", "-c", "copy",
