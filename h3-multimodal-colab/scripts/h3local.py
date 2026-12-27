@@ -35,7 +35,7 @@ sys.path.insert(0, str(SKILL / "remote"))
 sys.path.insert(0, str(HERE))
 import remote_job as R                                                     # noqa: E402  model and node lists
 import h3graph                                                             # noqa: E402  node classes the graphs use
-from h3run import load_manifest, skip_finished, spec_summary              # noqa: E402
+from h3run import load_manifest, mac_models_only, skip_finished, spec_summary  # noqa: E402
 import h3license                                                           # noqa: E402  model licence gate
 
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
@@ -263,6 +263,7 @@ def run(args):
             j.setdefault("resolution", "480P")  # the creator: local defaults to 480P like L4
     vids = [j for j in m["jobs"] if j["type"] == "video"]
     print("這一批：" + spec_summary(m, "local"))
+    mac_models_only(m)
     if len(vids) >= 2 and not args.confirmed:
         sys.exit("兩支以上的影片：先把上面這行規格給使用者確認，確認後加 --confirmed 再跑")
     pictures = any(j["type"] == "image" for j in m["jobs"])

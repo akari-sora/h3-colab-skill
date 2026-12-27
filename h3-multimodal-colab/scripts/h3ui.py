@@ -174,6 +174,8 @@ def build_job(kind, f, files, sounding=h3jobs.has_sound):
             raise Refuse(400, "bad_kind", f"不認得的工作種類：{kind}")
     if seed is not None:
         job["seed"] = seed
+    if f.get("model"):  # the page sends one only where there is a choice; h3run.load_manifest checks the name
+        job["model"] = str(f["model"])
     return job, voice
 
 

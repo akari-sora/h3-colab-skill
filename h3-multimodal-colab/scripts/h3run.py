@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import h3license  # noqa: E402  (standard library only)
+import h3mac_models  # noqa: E402  (standard library only)
 
 SKILL = HERE.parent
 REMOTE = SKILL / "remote"
@@ -33,9 +34,9 @@ GPUS = ("L4", "G4", "A100", "H100")   # colab-cli turns an unknown name into A10
 TYPES = ("image", "video", "tts")
 # every field of a job that some part of the skill reads (references/manifest.md); any other name is a mistake
 FIELDS = ("id", "type", "prompt", "inputs", "aspect", "size", "mode", "first", "last", "from_clip", "extend", "extend_from", "drive_audio",
-          "seconds", "resolution", "intensity", "fast", "quick", "model_set", "voices", "lead_in", "pronounce", "seed", "timeout")
+          "seconds", "resolution", "intensity", "fast", "quick", "model_set", "model", "voices", "lead_in", "pronounce", "seed", "timeout")
 # the same for the manifest itself; name: a label for people, nothing reads it
-TOP = ("jobs", "gpu", "stop_on_error", "model_set", "install_pictures", "name")
+TOP = ("jobs", "gpu", "stop_on_error", "model_set", "model", "install_pictures", "name")
 PREFIX = "h3skill-"
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
@@ -170,6 +171,9 @@ def load_manifest(path):
     for j in m.get("jobs") or []:
         if j.get("type") == "video" and ms and "model_set" not in j:
             j["model_set"] = ms
+    for j in m.get("jobs") or []:  # "model" at the top (Mac only): for every job that names none itself
+        if m.get("model") and "model" not in j:
+            j["model"] = m["model"]
     jobs, seen, problems = m.get("jobs") or [], set(), list(strangers(m, TOP, "manifest"))
     if not jobs:
         problems.append("jobs 是空的")
@@ -181,6 +185,8 @@ def load_manifest(path):
             problems.append(f"id 重複：{jid}")
         if j.get("model_set", "default") not in ("default", "official"):
             problems.append(f"{jid}：model_set 只能是 default 或 official")
+        if "model" in j and not (isinstance(j["model"], str) and h3mac_models.NAME.fullmatch(j["model"])):
+            problems.append(f"{jid}：model 要是 official，或模型組的名稱（{h3mac_models.NAME_RULE}）")
         if j.get("type") not in TYPES:
             problems.append(f"{jid}：type 要是 {TYPES}")
         problems += strangers(j, FIELDS, jid)
@@ -208,6 +214,13 @@ def load_manifest(path):
     if problems:
         sys.exit("manifest 有問題，沒有開機：\n- " + "\n- ".join(problems))
     return m, base
+
+
+def mac_models_only(m):
+    """Colab and ComfyUI have no model sets of the Mac kind: say so, instead of making the clip on other weights without a word."""
+    asked = [str(j["id"]) for j in m["jobs"] if j.get("model", h3mac_models.OFFICIAL) != h3mac_models.OFFICIAL]
+    if asked:
+        print(f"⚠️ {'、'.join(asked)} 寫了 model：只有 Mac 版能換這種模型組，這裡照 model_set 選的權重做", flush=True)
 
 
 # ---------------------------------------------------------------- run
@@ -298,6 +311,7 @@ def run(args):
         print("📋 這批：" + spec_summary(m, gpu))
         sys.exit("兩支以上的影片要先跟使用者確認規格（解析度、直式或橫式、秒數），確認後再加 --confirmed 送出。")
     print("📋 這批：" + spec_summary(m, gpu), flush=True)
+    mac_models_only(m)
     # the model licence before any GPU is started or anything is downloaded (exit 65 when nobody accepted)
     m["license_sha256"] = h3license.ensure(accept=args.accept_license, by="h3-colab-skill h3run.py run")["sha256"]
     if not token_ok():

@@ -404,7 +404,7 @@ class Store:
         return rec
 
     def rerun(self, jid, same_seed=True):
-        """The same manifest and inputs again, as a new job; same_seed pins each job's seed to the one used."""
+        """The same manifest, inputs and model set again, as a new job; same_seed pins each job's seed to the one used."""
         old, d = self.get(jid), self.job_dir(jid)
         m = read_json(d / "manifest.json")
         if not m:
@@ -413,7 +413,10 @@ class Store:
         jobs = []
         for j in m["jobs"]:
             j = dict(j)
-            seed = (res.get(j["id"]) or {}).get("seed")
+            made = res.get(j["id"]) or {}
+            seed = made.get("seed")
+            if made.get("model"):  # also where the job named none: the install's own choice may be another one by now
+                j["model"] = made["model"]
             if same_seed and seed is not None:
                 j["seed"] = seed
             elif not same_seed:

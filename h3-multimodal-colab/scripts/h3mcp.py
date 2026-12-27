@@ -32,7 +32,7 @@ INSTRUCTIONS = (
     "MiniMax H3 on this Apple Silicon Mac (MLX): pictures, videos (text, first/last frame, Ref2VA references, "
     "extend, drive_audio lip-sync) and voice lines. Manifests follow the h3-multimodal-colab skill "
     "(references/manifest.md); file paths are absolute or relative to `manifest`. Flow: caps (what this Mac "
-    "makes) -> plan (spec and time estimate; show the summary to the user) -> run (returns a job id; confirmed=true "
+    "makes, and the model sets installed: \"model\" in a job picks one) -> plan (spec and time estimate; show the summary to the user) -> run (returns a job id; confirmed=true "
     "only after the user approved two or more videos) -> status with wait_seconds until the status is final -> "
     "results (absolute file paths). The first run needs the MiniMax H3 licence accepted: show the user the licence "
     "points the error lists and pass accept_license=true only after the user agrees. Voice references, reference "
@@ -148,7 +148,10 @@ class Server:
             m = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
             raise ToolError(f"manifest is not valid JSON: {e}")
-        return m.get("jobs") or [], path.parent
+        jobs = m.get("jobs") or []
+        if m.get("model"):  # the queue keeps the jobs only: what the manifest says for all of them goes along with each
+            jobs = [j if "model" in j else dict(j, model=m["model"]) for j in jobs]
+        return jobs, path.parent
 
     def tool_caps(self, a):
         code, out, err = self.subcommand(["caps"], timeout=60)

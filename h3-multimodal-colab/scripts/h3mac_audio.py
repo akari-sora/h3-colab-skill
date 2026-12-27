@@ -45,6 +45,7 @@ class TTSWorker:
     def __init__(self, h):
         self.h = h            # the h3mac module (it may be __main__)
         self.proc = None
+        self.model = None     # the model set it was started for (plan["model"])
         self.n = 0
 
     def alive(self) -> bool:
@@ -106,8 +107,11 @@ class TTSWorker:
         (work / f"{jid}.cmd.json").write_text(json.dumps(["/usr/bin/time", "-l", str(h.PY),
                                                           str(h.ENGINE / "scripts" / "generate.py")] + argv,
                                                          ensure_ascii=False, indent=1), encoding="utf-8")
+        if self.alive() and self.model != plan.get("model"):   # it refuses a line on other weights than the ones it holds
+            self.close()
         if not self.alive():
             self.start(work, lock_fd)
+            self.model = plan.get("model")
         t0 = time.time()
         reply = None
         try:
@@ -239,7 +243,7 @@ def ref_w8a8_wanted(h) -> bool:
 
 
 def ref_w8a8_on(h) -> bool:
-    return ref_w8a8_wanted(h) and ref_w8a8_ready(h)
+    return bool(h.set_dir("w8a8")) or ref_w8a8_wanted(h) and ref_w8a8_ready(h)
 
 
 def big_mac(h) -> bool:
@@ -247,7 +251,7 @@ def big_mac(h) -> bool:
 
 
 def w8a8_args(h) -> list[str]:
-    return ["--w8a8-weights", str(ref_w8a8_dir(h)), "--w8a8-prefetch"]
+    return ["--w8a8-weights", str(h.set_dir("w8a8") or ref_w8a8_dir(h)), "--w8a8-prefetch"]
 
 
 def weights_label(h, base: str, argv) -> str:

@@ -9,6 +9,7 @@ without Xcode's command line tools has no working python3 or git).
   sh h3mac.sh check                         engine, weights, ffmpeg, free memory and disk
   sh h3mac.sh setup [--accept-license]      accept the model licence, then install / download what is missing
                                             (idempotent; ~205 GB of downloads once, ~290 GB on disk)
+                    [--model v3]            and make this community model set as well (see "model sets" below)
   sh h3mac.sh run <manifest.json> [--confirmed] [--force] [--profile preview|quality]
   sh h3mac.sh caps                          what this install generates (JSON, file checks only)
   sh h3mac.sh plan <manifest.json> [--profile preview|quality]   what run would do (JSON; nothing is generated)
@@ -51,6 +52,7 @@ import h3graph as G                                                        # noq
 from h3run import FIELDS, load_manifest, skip_finished                    # noqa: E402  same schema checks
 from h3mac_speech import subtitles_wanted, without_speech                 # noqa: E402  which words of a prompt are spoken
 import h3license                                                           # noqa: E402  model licence gate
+import h3mac_models as M                                                   # noqa: E402  model sets
 
 HOME = Path(os.environ.get("H3MAC_HOME", "~/h3")).expanduser()
 ENGINE = HOME / "minimax-h3-mac"
@@ -247,6 +249,66 @@ PICTURE_PROMPT_SECONDS = 5.5
 FROM_CLIP_SHARPEN = "0.3"
 CACHE = HOME / "cache"
 
+# ---------------------------------------------------------------- model sets
+# Which weights a job runs on: "model" in the job, else at the top of the manifest, else H3MAC_MODEL for the whole install, else
+# "official", what setup installs. Any other name is a set of community models the user made on this Mac (h3mac_models, the engine's
+# docs/community-models.md). Planning, the engine's command and the labels work inside using_model(), and whatever names a DiT, a
+# store or a text encoder asks the functions here; a part the set does not have is the official one.
+# A set's DiT has the same layout as MiniMax's Ref2VA DiT, so it makes every kind of clip and the voice lines. Its four big
+# projections are only in its W8A8 store: no switch leaves that store out. Pictures keep the P-Image-OSS model and change only
+# the text encoder. The LoRAs and the steps are the official model's.
+IN_USE = {"set": None}
+
+
+def default_model():
+    return os.environ.get("H3MAC_MODEL", "").strip() or M.OFFICIAL
+
+
+def job_model(job):
+    return job.get("model") or default_model()
+
+
+@contextlib.contextmanager
+def using_model(name):
+    """The set (h3mac_models.read_set) that everything inside works with; None and "official": the official weights."""
+    before = IN_USE["set"]
+    IN_USE["set"] = None if name in (None, M.OFFICIAL) else M.read_set(MODELS, name)
+    try:
+        yield IN_USE["set"]
+    finally:
+        IN_USE["set"] = before
+
+
+def set_dir(part):
+    """The folder of this part of the set in use, or None: the official one."""
+    return IN_USE["set"]["dirs"].get(part) if IN_USE["set"] else None
+
+
+def text_dit():
+    return set_dir("transformer") or MODELS / ASSETS[1][0]
+
+
+def text_store():
+    return set_dir("w8a8") or MODELS / FAST_W8A8
+
+
+def ref_dit():
+    return set_dir("transformer") or REF_TRANSFORMER
+
+
+def text_encoder():
+    return set_dir("text_encoder") or MODELS / TE4
+
+
+def p_image():
+    return set_dir("p-image") or IMAGE_DIR
+
+
+def not_whole(s, job=True):
+    """Why no job runs on this set, for a person. job: said of a job, else of the install (check)."""
+    return (f"模型組 {s['name']} 不能用：{'；'.join(s['problems'])}。" + ("這一段沒有生成，也沒有換成官方模型。" if job else "")
+            + f"要做好這一組，跑 `sh h3mac.sh setup --model {s['name']}`（做好的部分不會重做）；要用官方模型，寫 \"model\": \"official\"。")
+
 
 def fast_parts_on():
     """H3MAC_FAST_PATH=0: no clip takes the fast path or any part of it; text, keyframe and reference clips run the
@@ -255,9 +317,9 @@ def fast_parts_on():
 
 
 def int8_ready():
-    """The W8A8 store of the FL2VA DiT is complete (the engine would stop, or mix two paths, on one with missing
+    """The W8A8 store of the DiT for text clips is complete (the engine would stop, or mix two paths, on one with missing
     blocks) and H3MAC_FAST_PATH is not 0."""
-    return fast_parts_on() and not fast_w8a8_missing()
+    return fast_parts_on() and (bool(set_dir("w8a8")) or not fast_w8a8_missing())
 
 
 def fast_path_ready():
@@ -309,14 +371,18 @@ def picture_turbo_wanted():
     return not picture_turbo_off() and engine_knows([*PICTURE_SWITCHES[::2], SOUND_FIRST, PICTURE_PROMPT])
 
 
-def picture_turbo(steps, pictures, seconds, prompt="", last=False):
-    """Whether a clip with this many first and last pictures runs in three forwards with the LoRA made for them; never with a
-    last one (last)."""
-    if last or not (pictures and steps == PROFILES["preview"]["steps"] and seconds <= PICTURE_TURBO_SECONDS and picture_turbo_wanted()
-            and adapter_ready(MODELS / PICTURE_TURBO)):
+def picture_turbo_fits(steps, pictures, seconds, prompt="", last=False):
+    """Whether a clip with this many first and last pictures is one for three forwards, wherever the LoRA is; never with a last one
+    (last)."""
+    if last or not (pictures and steps == PROFILES["preview"]["steps"] and seconds <= PICTURE_TURBO_SECONDS and picture_turbo_wanted()):
         return False
     quiet, sure = without_speech(prompt)
     return sure and not (quiet and subtitles_wanted(prompt))
+
+
+def picture_turbo(steps, pictures, seconds, prompt="", last=False):
+    """Whether it runs in three forwards: it is such a clip and the LoRA made for them is there."""
+    return picture_turbo_fits(steps, pictures, seconds, prompt, last) and adapter_ready(MODELS / PICTURE_TURBO)
 
 
 def small_start(width, height, steps, pictures):
@@ -566,6 +632,10 @@ TTS_Q4 = MODELS / "MiniMax-H3-Ref2VA-MLX-4bit"
 TTS_Q4_GB = 25
 TTS_Q4_MANIFEST = MAC / "ref2va-4bit.sha256"
 TTS_Q4_RESIDENT_GB = 12
+# A set's DiT has no 4-bit build: on a 24 GB Mac its voice lines run on its W8A8 store with 8 GB of blocks kept. Timed with the
+# official store there (h3mac_audio): 21.1 s, 24.8 without kept blocks, 15.2 for the 4-bit DiT.
+TTS_SET_RESIDENT_GB = 8
+TTS_SET_EST_S = 21.1
 # drive_audio: engine switches whose output is bit-identical (fused LoRA/AdaLN kernels, buffer recycling, faster text
 # encoder stream, a decoder-only video VAE); the two caches are added with their paths
 DRIVE_SAME_OUTPUT = ["--text-encoder-fast-stream", "--sdpa-out-concat", "--lora-fused-swiglu", "--lora-fused-residual",
@@ -1112,8 +1182,9 @@ def tts_prompt(text, lead, spoken=None):
 
 
 def tts_q4_ready():
-    """The 4-bit voice-line DiT is complete (every file its manifest names; hashes are checked by setup)."""
-    return TTS_Q4_MANIFEST.is_file() and all((TTS_Q4 / rel).is_file() for rel in read_manifest(TTS_Q4_MANIFEST))
+    """The 4-bit voice-line DiT is complete (every file its manifest names; hashes are checked by setup). It is made from
+    the official DiT, so a set with its own does not use it."""
+    return not set_dir("transformer") and TTS_Q4_MANIFEST.is_file() and all((TTS_Q4 / rel).is_file() for rel in read_manifest(TTS_Q4_MANIFEST))
 
 
 def plan_tts(job, base, profile, rng=None, batch_ids=()):
@@ -1145,7 +1216,7 @@ def plan_tts(job, base, profile, rng=None, batch_ids=()):
             "seed": G.pick_seed(job.get("seed"), rng), "steps": TTS_STEPS, "profile": dict(PROFILES[profile]),
             "prompt": prompt, "warnings": [], "mode": "tts", "task": "Ref2VA" if (voices or deferred) else "T2VA",
             "voices": voices, "lead_in": bool(lead), "tw2s": converted, "images": [], "q4": tts_q4_ready()}
-    plan["estimate_s"] = TTS_EST_S[plan["q4"]]
+    plan["estimate_s"] = TTS_SET_EST_S if set_dir("transformer") else TTS_EST_S[plan["q4"]]
     if deferred:
         plan["deferred"] = True
     if chars and not converted and any(m.group(1).strip().lower() in G.CHINESE_TAGS for m in G.D_RE.finditer(job["prompt"])):
@@ -1259,7 +1330,9 @@ def ref_turbo_video():
 
 
 def ref_dit_ready():
-    """The Ref2VA DiT: its config and every shard its index names."""
+    """The Ref2VA DiT: its config and every shard its index names. A set with its own DiT was checked as a whole."""
+    if set_dir("transformer"):
+        return True
     index = REF_TRANSFORMER / "model.safetensors.index.json"
     if not (index.is_file() and (REF_TRANSFORMER / "config.json").is_file()):
         return False
@@ -1453,7 +1526,7 @@ def image_ready():
     for folder, _, _, _, need in IMAGE_ASSETS:
         if not all((MODELS / folder / f).is_file() for f in need):
             return False
-    index = IMAGE_DIR / "text_encoder" / "model.safetensors.index.json"
+    index = p_image() / "text_encoder" / "model.safetensors.index.json"
     shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
     if not all((index.parent / s).is_file() for s in shards):
         return False
@@ -1547,7 +1620,7 @@ def plan_image(job, base, rng=None, batch_ids=()):
 
 def image_shared_flags(rows):
     """Engine flags every picture of a run shares (weights, caches, speed switches); rows = the largest picture."""
-    cmd = ["--p-image", str(IMAGE_DIR),
+    cmd = ["--p-image", str(p_image()),
            "--checkpoint", str(MODELS / "MiniMax-H3" / "FL2VA"),
            "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
            *(["--w8a8-weights", str(IMAGE_MERGED)] if image_merged_ready()
@@ -1561,12 +1634,13 @@ def image_shared_flags(rows):
 
 
 def image_engine_cmd(plan, output, report, prompt_file):
-    """The image engine command line: the same DiT, W8A8 store and bit-identical speed switches as the fast path."""
+    """The image engine command line: the official DiT, its W8A8 store and the fast path's bit-identical speed switches."""
     cmd = [str(PY), str(ENGINE / "scripts" / "generate_image.py"),
            "--prompt-file", str(prompt_file),
            "--width", str(plan["width"]), "--height", str(plan["height"]), "--seed", str(plan["seed"]),
            "--out", str(output), "--json", str(report)]
-    cmd += image_shared_flags(plan["rows"])
+    with using_model(plan.get("model")):
+        cmd += image_shared_flags(plan["rows"])
     for path in plan["images"]:
         cmd += ["--image", str(Path(path).resolve())]
     return cmd
@@ -1580,16 +1654,25 @@ IMAGE_BATCH_MAX = 8
 
 
 def image_batch_engine_cmd(plans, batch_file):
-    return [str(PY), str(ENGINE / "scripts" / "generate_image.py"), "--batch", str(batch_file)] + image_shared_flags(
-        max(p["rows"] for p in plans))
+    with using_model(plans[0].get("model")):  # the same for all of them: run() starts another process for another set
+        return [str(PY), str(ENGINE / "scripts" / "generate_image.py"), "--batch", str(batch_file)] + image_shared_flags(
+            max(p["rows"] for p in plans))
+
+
+def image_weights(plan) -> str:
+    """results.json "weights" of a picture. A set changes the text encoder only."""
+    label = IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS
+    with using_model(plan.get("model")):
+        ours = set_dir("p-image")
+    return label.replace("Qwen3-VL-4B text encoder", f"Qwen3-VL-4B text encoder with the changes of {M.title(ours)}") if ours else label
 
 
 def image_result(plan, started, seconds_used, log):
     return {"type": "image", "started": started, "seconds_used": seconds_used, "seed": plan["seed"],
             "final_prompt": plan["prompt"][:4000], "task": plan["task"], "width": plan["width"],
             "height": plan["height"], "size": plan["size"], "pictures": len(plan["images"]), "rows": plan["rows"],
-            "steps": IMAGE_SIGMAS, "peak_memory_gb": peak_memory_gb(log),
-            "weights": IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS,
+            "steps": IMAGE_SIGMAS, "peak_memory_gb": peak_memory_gb(log), "model": plan.get("model", M.OFFICIAL),
+            "weights": image_weights(plan),
             "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
 
 
@@ -1742,15 +1825,19 @@ def too_many_pixels(job, width, height):
 
 
 def plan_job(job, profile, rng=None, base=None, batch_ids=()):
-    """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings."""
-    plan = plan_for_m6(job, profile, rng, base, batch_ids)
-    if "estimate_s" in plan and job.get("type") != "image":
-        plan["estimate_s"] = here_s(plan["estimate_s"])
-    return plan
+    """What this Mac does with one manifest job: {"skip": reason} or the full engine plan, plus warnings. "model" in the plan:
+    the set it runs on, only when it is not the official one."""
+    with using_model(job_model(job)) as ours:
+        if ours and ours["problems"]:
+            return {"skip": not_whole(ours)}
+        plan = plan_for_m6(job, profile, rng, base, batch_ids)
+        if "estimate_s" in plan and job.get("type") != "image":
+            plan["estimate_s"] = here_s(plan["estimate_s"])
+    return dict(plan, model=ours["name"]) if ours and "skip" not in plan else plan
 
 
 def plan_for_m6(job, profile, rng, base, batch_ids):
-    """plan_job with the time of a clip or a voice line as the 24 GB M6 takes it."""
+    """plan_job with the time of a clip or a voice line as the 24 GB M6 takes it, inside using_model()."""
     t, mode = job.get("type"), job.get("mode", "ref")
     if t == "tts":
         return plan_tts(job, base, profile, rng, batch_ids)
@@ -1844,7 +1931,8 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
         warnings.append(f"intensity={job['intensity']}：動作 LoRA（Combat／Motion_Repair／SPEED）只有 ComfyUI 版有，"
                         "這一段照 off 生成")
     if "model_set" in job:
-        warnings.append(f"model_set={job['model_set']}：Mac 版只有一組權重（{WEIGHTS}），兩個選項都用它")
+        warnings.append(f"model_set={job['model_set']}：這是 Colab／ComfyUI 版的欄位，Mac 版不看它，這一段用 "
+                        f"{IN_USE['set']['title'] if IN_USE['set'] else '官方模型'}（Mac 版換模型組寫 model）")
     if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
@@ -1863,6 +1951,8 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
         if picture_turbo(p["steps"], len(images), seconds, prompt, last):
             plan.update(picture_turbo=True, steps=PICTURE_STEPS, from_clip=job.get("from_clip", False),
                         picture_prompt=picture_prompt(prompt, seconds))
+        elif picture_turbo_fits(p["steps"], len(images), seconds, prompt, last):
+            warnings.append("這台沒有首尾圖專用的三步 LoRA（FL2V Turbo v1.3）：這一段改走四步，比較慢，台詞可能出現在畫面上；跑 setup 會下載並轉好")
     if refs is not None:
         extra = sum(ref_picture_rows(*image_size(path), width, height) for path in refs["images"])
         extra += sum(2 * round(min(seconds, probe(a)[1] or seconds) * 40) for a in refs["audios"])
@@ -2020,8 +2110,9 @@ def big_cache(cmd, plan):
 
 
 def engine_cmd(plan, output, profile_json):
-    cmd = clip_cmd(plan, output, profile_json)
-    return cmd if plan.get("kind") == "tts" else big_cache(cmd, plan)
+    with using_model(plan.get("model")):
+        cmd = clip_cmd(plan, output, profile_json)
+        return cmd if plan.get("kind") == "tts" else big_cache(cmd, plan)
 
 
 def clip_cmd(plan, output, profile_json):
@@ -2030,8 +2121,8 @@ def clip_cmd(plan, output, profile_json):
     fl2va = MODELS / "MiniMax-H3" / "FL2VA"
     cmd = [str(PY), str(ENGINE / "scripts" / "generate.py"), plan["prompt"],
            "--checkpoint", str(fl2va),
-           "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
-           "--text-encoder", str(MODELS / TE4),
+           "--transformer", str(text_dit()),
+           "--text-encoder", str(text_encoder()),
            "--turbo-lora", str(MODELS / TURBO_LORA),
            "--turbo-lora-scale", "1.0",
            "--profile", "quality",  # every field it sets is overridden below
@@ -2067,7 +2158,7 @@ def clip_cmd(plan, output, profile_json):
         if engine_knows(CARRY_NOISE[-1:]) and not plan.get("quick"):
             cmd[cmd.index("--turbo-lora-scale") + 1] = FAST_LORA_SCALE
         cmd += [*TWO_STEP, *fast_draft(plan["width"], plan["height"], plan.get("quick")),
-                "--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4",
+                "--w8a8-weights", str(text_store()), "--fc2-split-k", "4",
                 *((own_sound_loudness() or LOUDNESS) if engine_knows([SOUND_FIRST]) else LOUDNESS),
                 *fast_sound(plan.get("quick")), *([PICTURE_PROMPT, plan["picture_prompt"]] if plan["picture_prompt"] else []),
                 *sized(fast_switches(small_canvas(plan)), plan)]
@@ -2076,9 +2167,11 @@ def clip_cmd(plan, output, profile_json):
         import h3mac_audio as A
         me = sys.modules[__name__]
         if A.ref_w8a8_on(me) and A.big_mac(me):  # W8A8 projections on the BF16 DiT, all blocks kept
-            cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
+            cmd[cmd.index("--transformer") + 1] = str(ref_dit())
             cmd += A.w8a8_args(me)
             keep_blocks(cmd, A.REF_W8A8_RESIDENT)
+        elif set_dir("w8a8"):
+            cmd += A.w8a8_args(me) + ["--dit-resident-gb", str(TTS_SET_RESIDENT_GB)]
         else:
             cmd[cmd.index("--transformer") + 1] = str(TTS_Q4 if plan.get("q4") else REF_TRANSFORMER)
         if plan.get("q4") and "--w8a8-weights" not in cmd:
@@ -2094,7 +2187,7 @@ def clip_cmd(plan, output, profile_json):
             cmd += ["--ref-audio", str(Path(path).resolve())]
         return cmd + later_switches(cmd, plan)
     if plan.get("task") == "Ref2VA":
-        cmd[cmd.index("--transformer") + 1] = str(REF_TRANSFORMER)
+        cmd[cmd.index("--transformer") + 1] = str(ref_dit())
         cmd[cmd.index("--turbo-lora") + 1] = str(ref_turbo_video())
         cmd += ["--vision-encoder", str(fl2va / "text_encoder"), "--ref-image-size", REF_IMAGE_SIZE]
         for path in plan["ref_images"]:
@@ -2147,10 +2240,17 @@ def clip_cmd(plan, output, profile_json):
             cmd += A.w8a8_args(sys.modules[__name__])
         return cmd + later_switches(cmd, plan) + encoder_switches(plan)
     if plan.get("int8"):
-        cmd += ["--w8a8-weights", str(MODELS / FAST_W8A8), "--fc2-split-k", "4", *sized(fast_switches(small_canvas(plan)), plan)]
+        cmd += ["--w8a8-weights", str(text_store()), "--fc2-split-k", "4", *sized(fast_switches(small_canvas(plan)), plan)]
     elif fast_parts_on():
         cmd += sized(DRIVE_SAME_OUTPUT, plan) + INT8_DECODE + ["--adaln-disk-cache", str(CACHE / "adaln"),
                                                                "--video-vae-param-cache", str(CACHE / "vae-param")]
+    if set_dir("transformer"):
+        import h3mac_audio as A
+        if "--w8a8-weights" not in cmd:
+            cmd += A.w8a8_args(sys.modules[__name__])
+        if not plan.get("small_start") and keeps_ref_blocks():
+            # as for reference clips. A text clip of 8 forwards, 480x864, 5 s, on a set's DiT, M5 Ultra 256 GB, one run each: 25.0 -> 22.8 s a step
+            keep_blocks(cmd, A.REF_W8A8_RESIDENT)
     if plan.get("small_start"):
         w, h, n = plan["small_start"]
         cmd += ["--draft-resolution", f"{w}x{h}", "--draft-steps", str(n), *SMALL_START]
@@ -2181,7 +2281,8 @@ def spec_summary(m, plans, profile):
     secs = sum(p["seconds"] for _, p in run)
     sizes = sorted({f"{p['width']}x{p['height']}" for _, p in run})
     est = sum(p["estimate_s"] for _, p in run + lines) + sum(p["estimate_s"] for p in imgs)
-    line = (f"Mac（{profile}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}）"
+    sets = sorted({p["model"] for p in plans.values() if p.get("model")})
+    line = (f"Mac（{profile}{'、模型組 ' + '／'.join(sets) if sets else ''}）：影片 {len(run)} 支（共 {secs:g} 秒，畫面 {'/'.join(sizes) or '-'}）"
             + (f"、配音 {len(lines)} 句（共 {sum(p['seconds'] for _, p in lines):g} 秒）" if lines else ""))
     if imgs:
         canvases = "/".join(sorted({f"{p['width']}x{p['height']}" for p in imgs}))
@@ -2313,6 +2414,13 @@ def check(args=None, quiet=False):
                 "✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了") if image_ready() else
                "⚠️ 裝好的引擎還沒有生圖：image 工作會跳過（換成含生圖的引擎版本後再跑 setup）" if not image_engine_ready()
                else "⚠️ 沒有生圖的權重：image 工作會跳過（setup 會下載約 17 GB）")
+    for name in installed_sets()[1:]:
+        s, own = M.read_set(MODELS, name), name == default_model()
+        out.append(f"{'❌' if own else '⚠️'} {not_whole(s, job=False)}" if s["problems"] else
+                   f"✅ 模型組 {name}（{s['title']}）：{'、'.join(M.PARTS[p] for p in s['parts'])}")
+        if own:
+            out.append(f"   這個安裝預設用 {name}（H3MAC_MODEL）；工作裡寫了 model 的照工作的")
+            ok = ok and (quiet or not s["problems"])   # run asks quietly, after it has looked at the set of every job
     ff = ffmpeg_exe()
     enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if ff else ""
     if not ff or "libx264" not in enc or " aac " not in enc:
@@ -2524,6 +2632,25 @@ def setup(args):
             sys.exit(f"❌ 轉好的 {IMAGE_LORA.name} sha256 和釘住的不一樣，停止")
     say("✅ setup 完成")
     check()
+
+
+def add_model_set(name):
+    """setup --model: the engine's own script downloads, checks and converts what this set still lacks. Without it (an engine from
+    before it), and after an error, everything else works as before."""
+    script = ENGINE / "scripts" / "convert_community_model.py"
+    say(f"⑩ 模型組 {name} → {MODELS / M.FOLDER / name}")
+    if not script.is_file():
+        say("   ⚠️ 裝好的引擎還沒有 scripts/convert_community_model.py：更新 skill 後再跑一次")
+        return False
+    try:
+        sh([PY, script, name, "--models", MODELS])
+    except subprocess.CalledProcessError:
+        say("   ⚠️ 沒有做好（原因在上面）：官方模型照常可用；再跑一次會接著做還沒有的部分")
+        return False
+    problems = M.read_set(MODELS, name)["problems"]
+    say(f"   ⚠️ {'；'.join(problems)}" if problems else
+        f"   ✅ 可以用了：工作或 manifest 最外層寫 \"model\": \"{name}\"，或整個安裝設 H3MAC_MODEL={name}")
+    return not problems
 
 
 def existing_install():
@@ -2914,7 +3041,7 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
            "final_prompt": plan["prompt"][:4000], "mode": plan["mode"], "task": plan["task"],
            "width": plan["width"], "height": plan["height"],
            "frames": plan["frames"], "steps": plan["steps"], "nfe": plan["steps"] - 1, "profile": plan["profile_name"],
-           "peak_memory_gb": peak_memory_gb(log), "weights": clip_weights(plan, cmd),
+           "peak_memory_gb": peak_memory_gb(log), "model": plan.get("model", M.OFFICIAL), "weights": clip_weights(plan, cmd),
            "path": "quick" if plan.get("quick") else "fast" if plan.get("fast_path") else "standard",
            "first_canvas": "{}x{}".format(*plan.get("small_start") or (plan["width"], plan["height"])),
            "first_canvas_forwards": (plan.get("small_start") or (0, 0, 0))[2],
@@ -2980,6 +3107,18 @@ def run_job(j, plan, work, out_dir, t_batch, lock_fd=None):
     return res
 
 
+def with_set_titles(label, argv) -> str:
+    """A label of the official weights, with the names of the community models that this engine command runs instead."""
+    argv = [str(a) for a in argv]
+    for flag, what, ours in (("--transformer", "Argus calibrated INT8 DiT", "{} DiT"),
+                             ("--transformer", "MiniMax-H3 Ref2VA (MiniMax, ", "{} ("),
+                             ("--text-encoder", "4-bit text encoder", "{} text encoder (4-bit)")):
+        folder = Path(argv[argv.index(flag) + 1]) if flag in argv else MODELS
+        if folder.parent.parent == MODELS / M.FOLDER:
+            label = label.replace(what, ours.format(M.title(folder)))
+    return label
+
+
 def standard_weights(argv) -> str:
     """The weights of a clip on the FL2VA DiT that is not on the fast path, read off its engine command."""
     label = WEIGHTS.replace("INT8 DiT", "INT8 DiT (W8A8 store)") if "--w8a8-weights" in argv else WEIGHTS
@@ -2991,7 +3130,7 @@ def clip_weights(plan, argv) -> str:
     if plan["task"] == "Ref2VA":
         return ref_weights(argv)
     label = FAST_WEIGHTS if plan.get("fast_path") else standard_weights(argv)
-    return label + (" + Turbo v4 step600 EMA (sound)" if SOUND_FIRST in argv else "")
+    return with_set_titles(label, argv) + (" + Turbo v4 step600 EMA (sound)" if SOUND_FIRST in argv else "")
 
 
 def ref_weights(argv) -> str:
@@ -3000,7 +3139,7 @@ def ref_weights(argv) -> str:
     label = A.weights_label(sys.modules[__name__], REF_WEIGHTS, argv)
     if str(REF_TURBO_VIDEO) in map(str, argv):
         label = label.replace(REF_TURBO_LABEL, REF_TURBO_VIDEO_LABEL)
-    return label
+    return with_set_titles(label, argv)
 
 
 def tts_result(j, plan, proc, log, wav, out_dir, t0):
@@ -3009,7 +3148,7 @@ def tts_result(j, plan, proc, log, wav, out_dir, t0):
     res = {"type": "tts", "started": t0, "seconds_used": round(time.time() - t0, 1), "seed": plan["seed"],
            "final_prompt": plan["prompt"][:4000], "seconds": plan["seconds"], "frames": plan["frames"],
            "steps": plan["steps"], "nfe": plan["steps"] - 1, "voices": len(plan["voices"]), "tw2s": plan["tw2s"],
-           "peak_memory_gb": peak_memory_gb(log), "canvas": "32x32 (sound only)",
+           "peak_memory_gb": peak_memory_gb(log), "canvas": "32x32 (sound only)", "model": plan.get("model", M.OFFICIAL),
            "weights": ref_weights(json.loads(argv.read_text(encoding="utf-8"))) if argv.is_file() else
            REF_WEIGHTS.replace("BF16 streamed", "4-bit built here") if plan.get("q4") else REF_WEIGHTS,
            "engine": f"minimax-h3-mac@{ENGINE_COMMIT[:12]}"}
@@ -3162,7 +3301,7 @@ def run(args):
                 for k in m["jobs"][idx + 1:]:
                     pk = plans[k["id"]]
                     if (len(group) >= IMAGE_BATCH_MAX or k["type"] != "image" or pk.get("deferred")
-                            or "skip" in pk):
+                            or "skip" in pk or pk.get("model") != plan.get("model")):
                         break
                     group.append(k)
                 if len(group) > 1:  # pictures ready to run together: one engine process (see IMAGE_BATCH_MAX)
@@ -3263,8 +3402,10 @@ def drive_audio_ready():
     return (True, None) if ref_ready() else (False, SKIP["drive_audio"])
 
 
-def capabilities():
-    eng_ok, eng_why = engine_ready()
+def job_types(eng_ok, eng_why):
+    """{type: {"ok", "modes", "reason"}} for the model set in use."""
+    if eng_ok and IN_USE["set"] and IN_USE["set"]["problems"]:
+        eng_ok, eng_why = False, not_whole(IN_USE["set"])
     refs = eng_ok and ref_ready()
     types = {"video": {"ok": eng_ok, "modes": {"text": eng_ok, "frames": eng_ok, "ref": refs, "extend": refs}}}
     if not eng_ok:
@@ -3281,8 +3422,31 @@ def capabilities():
         types[t] = {"ok": bool(ok and eng_ok)}
         if not types[t]["ok"]:
             types[t]["reason"] = (why or SKIP.get(t, "")) if eng_ok else eng_why
+    return types
+
+
+def installed_sets():
+    """The names a job's "model" can have here: official, every set under models/community, and the install's own choice."""
+    return list(dict.fromkeys([M.OFFICIAL, *M.names(MODELS), default_model()]))
+
+
+def capabilities():
+    """"types" and "fast_path": what a job that names no model gets. "models": every set, whole or not, with its own types."""
+    eng_ok, eng_why = engine_ready()
+    models, default = [], {}
+    for name in installed_sets():
+        with using_model(name) as ours:
+            row = {"name": name, "title": ours["title"] if ours else "MiniMax", "default": name == default_model(),
+                   "ok": not (ours and ours["problems"]), "types": job_types(eng_ok, eng_why)}
+            if ours:
+                row["parts"] = ours["parts"]
+            if not row["ok"]:
+                row["reason"] = not_whole(ours)
+            if row["default"]:
+                default = {"fast_path": row["ok"] and fast_path_ready(), "types": row["types"]}
+            models.append(row)
     return {"skill": installed_version(SKILL), "engine": installed_version(ENGINE), "engine_pin": ENGINE_COMMIT,
-            "fast_path": fast_path_ready(), "types": types, "job_fields": FIELDS}
+            **default, "models": models, "job_fields": FIELDS}
 
 
 def plan_report(args):
@@ -3303,7 +3467,7 @@ def plan_report(args):
     jobs = []
     for j in m["jobs"]:
         p = plans[j["id"]]
-        row = {"id": j["id"], "type": j["type"]}
+        row = {"id": j["id"], "type": j["type"], "model": job_model(j)}
         if "skip" in p:
             row["skip"] = p["skip"]
         else:
@@ -3330,6 +3494,7 @@ def main():
     s = sub.add_parser("setup")
     s.add_argument("--accept-license", action="store_true",
                    help="同意 MiniMax H3 Community License（條款重點照樣印出；AI 先給使用者看過、使用者同意後才加）")
+    s.add_argument("--model", metavar="NAME", help="也做好這一組社群模型，例如 v3（下載約 136 GB，做好約 64 GB；見 localguide.md）")
     sub.add_parser("warm-cache", help="build the AdaLN cache entries of every tts / drive_audio job shape")
     r = sub.add_parser("run")
     r.add_argument("manifest")
@@ -3365,8 +3530,13 @@ def main():
     if args.cmd == "warm-cache":
         import h3mac_audio
         sys.exit(h3mac_audio.warm_cache(sys.modules[__name__]))
+    extra = args.model if args.cmd == "setup" and args.model != M.OFFICIAL else None
+    if extra and not M.NAME.fullmatch(extra):
+        sys.exit(f"❌ --model {extra}：模型組的名稱要{M.NAME_RULE}")
     try:
         {"setup": setup, "run": run}[args.cmd](args)
+        if extra and not add_model_set(extra):
+            sys.exit(1)
     except KeyboardInterrupt as e:  # Ctrl-C, SIGTERM, SIGHUP: the engine is already stopped, results.json written
         say(f"⏹ 中止（{e or 'Ctrl-C'}）：引擎已停止，做好的段落在 out/，results.json 記下了中斷的那一段")
         sys.exit(130)
