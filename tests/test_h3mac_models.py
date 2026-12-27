@@ -189,6 +189,44 @@ class Sets(stock.StockArgv):
                         self.assertEqual(made(name, seconds=6), (four, []))    # four anyway: nothing to say
                         self.assertEqual(made(name, last="b.png"), (four, []))
 
+    def test_text_on_a_sets_video_model_takes_four_steps_unless_the_job_asks_for_two(self):
+        make_set(self.models, "words", parts=["text_encoder"])
+
+        def made(**job):
+            """The plan, and its command without the names of the weights that a set replaces."""
+            plan = h3mac.plan_job(stock.text(**job), "preview", rng=random.Random(1), base=self.dir)
+            with h3mac.using_model(job.get("model")):
+                cmd = [str(x) for x in h3mac.engine_cmd(plan, self.dir / "o.mp4", self.dir / "p.json")]
+            for flag in ("--transformer", "--w8a8-weights", "--text-encoder"):
+                cmd[cmd.index(flag) + 1] = flag
+            return plan, cmd
+
+        for mac in stock.MACS.values():
+            with self.everything_installed(*mac), mock.patch.object(h3mac, "fast_path_ready", lambda: True):
+                for kw in ({}, {"aspect": "9:16"}, {"seconds": 10}, {"resolution": "720P"}, {"prompt": stock.SPOKEN}):
+                    with self.subTest(mac=mac, **kw):
+                        plan, cmd = made(model="v3", **kw)
+                        self.assertEqual((plan["steps"], plan.get("fast_path"), plan.get("picture_prompt"), h3mac.forwards(plan)), (5, None, None, "4 次 DiT"))
+                        with mock.patch.object(h3mac, "fast_path_ready", lambda: False):
+                            self.assertEqual(cmd, made(model="v3", **kw)[1])                 # the standard way, nothing of its own
+                        two = made(**kw)
+                        self.assertTrue(two[0]["fast_path"])
+                        self.assertGreater(plan["estimate_s"], two[0]["estimate_s"])
+                        self.assertEqual(made(model="words", **kw)[1], two[1])               # MiniMax's video model
+                        asked = made(model="v3", fast=True, **kw)
+                        self.assertEqual((asked[1], asked[0]["steps"], asked[0]["estimate_s"]), (two[1], 3, two[0]["estimate_s"]))
+                quick = made(model="v3", quick=True)
+                self.assertEqual((quick[0]["quick"], quick[1]), (True, made(quick=True)[1]))
+                plan = made(model="v3", quick=True, seconds=10)[0]                          # not a clip for it: the ordinary way
+                self.assertEqual((plan["steps"], h3mac.QUICK_ONLY in plan["warnings"]), (5, True))
+                for kw in ({"fast": False}, {"fast": False, "quick": True}):
+                    self.assertEqual(made(model="v3", **kw)[0]["steps"], h3mac.PROFILES["quality"]["steps"])
+                caps = {}
+                for name in ("official", "words", "v3"):
+                    with mock.patch.dict(os.environ, H3MAC_MODEL=name), mock.patch.object(h3mac, "engine_ready", lambda: (True, None)):
+                        caps[name] = h3mac.capabilities()
+                self.assertEqual({k: c["fast_path"] for k, c in caps.items()}, {"official": True, "words": True, "v3": False})
+
     def test_the_4bit_voice_model_is_the_official_ones(self):
         """tts_q4_ready itself, with every file of the 4-bit DiT there: only the official video model speaks with it."""
         make_set(self.models, "words", parts=["text_encoder"])

@@ -138,6 +138,8 @@ CHIP_TIMES = {"Apple M6": (0.0, 1.0), "Apple M5 Ultra": (4.0, 0.178)}
 # Not for a first picture: the two-step LoRA draws its own, longer and harder face instead of the picture's. Likeness to the
 # picture (cosine of face vectors, mean over the clip) with Singularity V3, same seeds, four steps against two at 0.7: 5 s
 # 0.66 / 0.54, 10 s 0.55 / 0.45.
+# Nor for a video model of the user's own (own_text_dit), unless the job says "fast": true or "quick": true: with Singularity V3 two
+# steps drew a regular dot pattern into small bright points (fireflies, from second 3 of 5), four steps in none of seven clips.
 # Off when the pDMD LoRA or the W8A8 store is missing (setup makes both, build_fast_weights), or with H3MAC_FAST_PATH=0.
 FAST_LORA = "pdmd/2nfe/lora_model_0.safetensors"
 FAST_LORA_ASSET = ("pdmd/2nfe", "pdmd2026/pdmd_2NFE_lora", "3bc1bf125da77483a5d7819dae6b745b0404dadf",
@@ -348,18 +350,29 @@ def fast_sound(quick=False):
     return ["--audio-extra-steps", "1", "--audio-extra-context", "none"]
 
 
+def quick_clip(width, height, frames):
+    """The size "quick": true was measured with, and the only one of an engine from before the full first canvas."""
+    return (width, height) in FAST_DRAFT_OLD and frames == 124
+
+
 def fast_clip(width, height, frames):
     """Whether the fast path is good for a text clip of this size with this engine."""
     if not engine_knows([CARRY_NOISE[-1], SOUND_FIRST]):
-        return (width, height) in FAST_DRAFT_OLD and frames == 124
+        return quick_clip(width, height, frames)
     return (FAST_FRAMES[0] <= frames <= FAST_FRAMES[1] and min(width, height) >= FAST_MIN_SIDE
             and width * height <= FAST_MAX_PIXELS)
 
 
+def own_text_dit():
+    """Text clips run on another video model than the one the two-step LoRA was looked at with."""
+    return bool(set_dir("transformer"))
+
+
 def takes_fast_path(job, profile, p, width, height, frames):
     """Whether this text clip runs on the fast path. p: its settings (PROFILES)."""
+    asked = job.get("fast") is True or job.get("quick") and quick_clip(width, height, frames)
     return (profile == "preview" and p["steps"] == PROFILES["preview"]["steps"] and job.get("fast") is not False
-            and fast_path_ready() and fast_clip(width, height, frames))
+            and (asked or not own_text_dit()) and fast_path_ready() and fast_clip(width, height, frames))
 
 
 def picture_prompt(prompt, seconds):
@@ -1925,7 +1938,7 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
     if abs(frames / 24 - seconds) > 0.25:
         warnings.append(f"實際長度 {frames / 24:.2f} 秒（{frames} 格）：引擎把影格數補到 17n+5")
     fast = refs is None and not images and takes_fast_path(job, profile, p, width, height, frames)
-    measured = mode == "text" and profile == "preview" and (width, height) in FAST_DRAFT_OLD and frames == 124
+    measured = mode == "text" and profile == "preview" and quick_clip(width, height, frames)
     quick = bool(job.get("quick")) and fast and measured
     if job.get("quick") and not quick:
         warnings.append("quick: true 要用快速路徑的兩份權重（跑 setup 會準備），也不能設 H3MAC_FAST_PATH=0 或 fast: false：這一段照平常的做法"
@@ -3465,7 +3478,7 @@ def capabilities():
             if not row["ok"]:
                 row["reason"] = not_whole(ours)
             if row["default"]:
-                default = {"fast_path": row["ok"] and fast_path_ready(), "types": row["types"]}
+                default = {"fast_path": row["ok"] and fast_path_ready() and not own_text_dit(), "types": row["types"]}
             models.append(row)
     return {"skill": installed_version(SKILL), "engine": installed_version(ENGINE), "engine_pin": ENGINE_COMMIT,
             **default, "models": models, "job_fields": FIELDS}
