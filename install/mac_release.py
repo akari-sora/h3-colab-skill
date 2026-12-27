@@ -4,7 +4,7 @@
   python3 install/mac_release.py engine <minimax-h3-mac checkout>
       Pin the engine for h3mac.py: the checkout's HEAD must be a clean commit on top of the upstream commit in
       h3-multimodal-colab/mac/engine.json ("base"). Writes engine.json (fork_commit), engine-patches/*.patch
-      (git format-patch base..HEAD) and engine-manifest.sha256 (every tracked file of HEAD).
+      (git format-patch base..HEAD, a merge as one patch) and engine-manifest.sha256 (every tracked file of HEAD).
 
   python3 install/mac_release.py pack <out.tar.gz>
       The installable skill folder at this repo's HEAD (git archive), plus VERSION (the commit) and MANIFEST.sha256
@@ -54,8 +54,19 @@ def engine(checkout):
     # yields no patch at all)
     media = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".wav", ".mp3")
     no_media = [f":(exclude,glob,icase)**/*{suffix}" for suffix in media]
-    git(checkout, "format-patch", "--quiet", "--no-signature", "--zero-commit", "-o", str(patches), f"{pin['base']}..{head}",
-        "--", ".", *no_media)
+    # The first parent's line, one patch per commit. format-patch leaves merges out, and with them the side branch and how it
+    # was fitted in: a merge is written as one patch against its first parent.
+    n = 0
+    for sha in git(checkout, "rev-list", "--first-parent", "--reverse", f"{pin['base']}..{head}").split():
+        if len(git(checkout, "show", "--no-patch", "--format=%P", sha).split()) == 1:
+            made = git(checkout, "format-patch", "--no-signature", "--zero-commit", "--start-number", str(n + 1),
+                       "-o", str(patches), f"{sha}^..{sha}", "--", ".", *no_media)
+            n += bool(made.strip())
+            continue
+        text = git(checkout, "show", "--first-parent", "--format=email", "--stat", "--patch", sha, "--", ".", *no_media, binary=True)
+        if b"\ndiff --git " in text:
+            n += 1
+            (patches / f"{n:04d}-merge-{sha[:12]}.patch").write_bytes(text)
     files = [(rel, git(checkout, "show", f"{head}:{rel}", binary=True))
              for rel in git(checkout, "ls-tree", "-r", "--name-only", head).splitlines()
              if not rel.lower().endswith(media)]
