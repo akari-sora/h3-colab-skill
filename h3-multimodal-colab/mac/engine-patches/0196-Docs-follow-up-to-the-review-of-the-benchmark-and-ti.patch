@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:04:25 +0800
+Subject: [PATCH] Docs: follow-up to the review of the benchmark and title
+ changes
+
+The control session of 2026-12-21 was first published with v0.1.0. Three titles and their links promised every switch or
+mode; the pages do not have all of them. The test of the times also checks the table headings, the session dates and
+the order of the two versions.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.ja.md                      |  6 +++---
+ README.md                         |  6 +++---
+ README.zh-CN.md                   |  6 +++---
+ README.zh-TW.md                   |  6 +++---
+ docs/apple-m6-24gb.md             |  4 ++--
+ docs/audio-jobs.md                |  4 ++--
+ docs/bench-method.md              |  6 +++---
+ docs/bench-method.zh-CN.md        |  6 +++---
+ docs/bench-method.zh-TW.md        |  6 +++---
+ docs/optimizations.md             |  2 +-
+ docs/optimizations.zh-CN.md       |  2 +-
+ docs/optimizations.zh-TW.md       |  2 +-
+ docs/p-image.md                   |  4 ++--
+ tests/test_generate_cli_preset.py | 13 +++++++++----
+ 14 files changed, 39 insertions(+), 34 deletions(-)
+
+diff --git a/README.ja.md b/README.ja.md
+index a8e80ab..d038ec0 100644
+--- a/README.ja.md
++++ b/README.ja.md
+@@ -75,9 +75,9 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ |---|---|
+ | 最初の動画を作る | [Mac を選ぶ](docs/start.ja.md) → [インストール](docs/install.ja.md) → [最初の動画](docs/first-video.ja.md) · [続けて何本も](docs/clip-worker.md)（英語） |
+ | 数値を見る（英語） | [ベンチマークと方法](docs/bench-method.md) · [最適化](docs/optimizations.md) · [品質](docs/quality.md) |
+-| キーフレーム、参照素材（英語） | [キーフレーム](docs/keyframes.md) · [参照と延長](docs/references.md)（既知の問題：横に流れる） · [24 GB での全モード](docs/apple-m6-24gb.md) |
+-| セリフ音声、リップシンク（英語） | [セリフ音声](docs/voice.md) · [リップシンク](docs/lip-sync.md) · [全スイッチ](docs/audio-jobs.md) |
+-| 画像の生成と編集（英語） | [画像](docs/image.md) · [画像編集](docs/image-edit.md) · [全スイッチ](docs/p-image.md) |
++| キーフレーム、参照素材（英語） | [キーフレーム](docs/keyframes.md) · [参照と延長](docs/references.md)（既知の問題：横に流れる） · [24 GB の動画モード](docs/apple-m6-24gb.md) |
++| セリフ音声、リップシンク（英語） | [セリフ音声](docs/voice.md) · [リップシンク](docs/lip-sync.md) · [スイッチ](docs/audio-jobs.md) |
++| 画像の生成と編集（英語） | [画像](docs/image.md) · [画像編集](docs/image-edit.md) · [スイッチ](docs/p-image.md) |
+ | フル精度、INT8、変換（英語） | [フル精度（BF16）](docs/bf16.md) · [INT8 ルート](docs/int8.md) · [変換ツール](docs/conversion.md) |
+ | 問題の解決、クレジット（英語） | [トラブルシューティング](docs/troubleshooting.md) · [クレジットとライセンス](docs/credits.md) |
+ 
+diff --git a/README.md b/README.md
+index e3659c5..e0226d1 100644
+--- a/README.md
++++ b/README.md
+@@ -73,9 +73,9 @@ This repository is the engine. Two other projects run it and name the engine ver
+ |---|---|
+ | Make my first video | [Choose a Mac](docs/start.md) → [Install](docs/install.md) → [First video](docs/first-video.md) · [several in a row](docs/clip-worker.md) |
+ | See the numbers | [Benchmarks and method](docs/bench-method.md) · [Optimizations](docs/optimizations.md) · [Quality](docs/quality.md) |
+-| Animate keyframes, use references | [Keyframes](docs/keyframes.md) · [References and extend](docs/references.md) (known issue: sideways drift) · [every mode on 24 GB](docs/apple-m6-24gb.md) |
+-| Make voice lines, lip-sync | [Voice lines](docs/voice.md) · [Lip-sync](docs/lip-sync.md) · [every switch](docs/audio-jobs.md) |
+-| Make or edit images | [Images](docs/image.md) · [Image edits](docs/image-edit.md) · [every switch](docs/p-image.md) |
++| Animate keyframes, use references | [Keyframes](docs/keyframes.md) · [References and extend](docs/references.md) (known issue: sideways drift) · [video modes on 24 GB](docs/apple-m6-24gb.md) |
++| Make voice lines, lip-sync | [Voice lines](docs/voice.md) · [Lip-sync](docs/lip-sync.md) · [switches](docs/audio-jobs.md) |
++| Make or edit images | [Images](docs/image.md) · [Image edits](docs/image-edit.md) · [switches](docs/p-image.md) |
+ | Run full precision, INT8, conversions | [Full precision (BF16)](docs/bf16.md) · [INT8 route](docs/int8.md) · [Conversion tools](docs/conversion.md) |
+ | Fix a problem, see credits | [Troubleshooting](docs/troubleshooting.md) · [Credits and licence](docs/credits.md) |
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index bb73b09..943b165 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -73,9 +73,9 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ |---|---|
+ | 生成第一个视频 | [选择 Mac](docs/start.zh-CN.md) → [安装](docs/install.zh-CN.md) → [第一个视频](docs/first-video.zh-CN.md) · [连做几个](docs/clip-worker.md)（英文） |
+ | 看数据 | [测速与方法](docs/bench-method.zh-CN.md) · [优化](docs/optimizations.zh-CN.md) · [质量](docs/quality.zh-CN.md) |
+-| 用关键帧、参考素材 | [关键帧](docs/keyframes.zh-CN.md) · [参考素材与续写](docs/references.zh-CN.md)（已知问题：横向漂移） · [24 GB 全部模式](docs/apple-m6-24gb.md)（英文） |
+-| 做配音、对口型 | [配音](docs/voice.zh-CN.md) · [对口型](docs/lip-sync.zh-CN.md) · [全部开关](docs/audio-jobs.md)（英文） |
+-| 生成或编辑图片 | [图片](docs/image.zh-CN.md) · [图片编辑](docs/image-edit.zh-CN.md) · [全部开关](docs/p-image.md)（英文） |
++| 用关键帧、参考素材 | [关键帧](docs/keyframes.zh-CN.md) · [参考素材与续写](docs/references.zh-CN.md)（已知问题：横向漂移） · [24 GB 视频模式](docs/apple-m6-24gb.md)（英文） |
++| 做配音、对口型 | [配音](docs/voice.zh-CN.md) · [对口型](docs/lip-sync.zh-CN.md) · [开关](docs/audio-jobs.md)（英文） |
++| 生成或编辑图片 | [图片](docs/image.zh-CN.md) · [图片编辑](docs/image-edit.zh-CN.md) · [开关](docs/p-image.md)（英文） |
+ | 跑满精度、INT8、转换 | [满精度（BF16）](docs/bf16.zh-CN.md) · [INT8 路线](docs/int8.zh-CN.md) · [转换工具](docs/conversion.zh-CN.md) |
+ | 解决问题、看致谢 | [排错](docs/troubleshooting.zh-CN.md) · [致谢与许可](docs/credits.zh-CN.md) |
+ 
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 62e4ca7..4d8c61c 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -73,9 +73,9 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ |---|---|
+ | 做出第一支影片 | [選擇 Mac](docs/start.zh-TW.md) → [安裝](docs/install.zh-TW.md) → [第一支影片](docs/first-video.zh-TW.md) · [連做幾支](docs/clip-worker.md)（英文） |
+ | 看數據 | [測速與方法](docs/bench-method.zh-TW.md) · [最佳化](docs/optimizations.zh-TW.md) · [品質](docs/quality.zh-TW.md) |
+-| 用關鍵影格、參考素材 | [關鍵影格](docs/keyframes.zh-TW.md) · [參考素材與延伸](docs/references.zh-TW.md)（已知問題：橫向漂移） · [24 GB 全部模式](docs/apple-m6-24gb.md)（英文） |
+-| 做配音、對嘴 | [配音](docs/voice.zh-TW.md) · [對嘴到錄音](docs/lip-sync.zh-TW.md) · [全部開關](docs/audio-jobs.md)（英文） |
+-| 生成或編輯圖片 | [圖片](docs/image.zh-TW.md) · [圖片編輯](docs/image-edit.zh-TW.md) · [全部開關](docs/p-image.md)（英文） |
++| 用關鍵影格、參考素材 | [關鍵影格](docs/keyframes.zh-TW.md) · [參考素材與延伸](docs/references.zh-TW.md)（已知問題：橫向漂移） · [24 GB 影片模式](docs/apple-m6-24gb.md)（英文） |
++| 做配音、對嘴 | [配音](docs/voice.zh-TW.md) · [對嘴到錄音](docs/lip-sync.zh-TW.md) · [開關](docs/audio-jobs.md)（英文） |
++| 生成或編輯圖片 | [圖片](docs/image.zh-TW.md) · [圖片編輯](docs/image-edit.zh-TW.md) · [開關](docs/p-image.md)（英文） |
+ | 跑滿精度、INT8、轉換 | [滿精度（BF16）](docs/bf16.zh-TW.md) · [INT8 路線](docs/int8.zh-TW.md) · [轉換工具](docs/conversion.zh-TW.md) |
+ | 解決問題、看致謝 | [排錯](docs/troubleshooting.zh-TW.md) · [致謝與授權](docs/credits.zh-TW.md) |
+ 
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index 7e7245e..0a018fe 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -1,8 +1,8 @@
+-[Home](../README.md) / [Video modes](../README.md#tasks) / Every mode on 24 GB · English only
++[Home](../README.md) / [Video modes](../README.md#tasks) / Video modes on 24 GB · English only
+ 
+ <a id="measured-on-apple-m6-24-gb"></a>
+ 
+-# Every video mode on 24 GB: settings, memory and times
++# Video modes on 24 GB: settings, memory and times
+ 
+ Dates on this page are Taipei time (UTC+8).
+ 
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 5ff5d97..cffa028 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -1,8 +1,8 @@
+-[Home](../README.md) / [Voice and lip-sync](../README.md#tasks) / Every switch · English only
++[Home](../README.md) / [Voice and lip-sync](../README.md#tasks) / Switches and measurements · English only
+ 
+ <a id="voice-lines-and-recording-driven-clips"></a>
+ 
+-# Voice lines and lip-sync: every switch and measurement
++# Voice lines and lip-sync: switches and measurements
+ 
+ Two kinds of job that the stock command line cannot express, and what makes them fast:
+ 
+diff --git a/docs/bench-method.md b/docs/bench-method.md
+index 1be70c6..57bab14 100644
+--- a/docs/bench-method.md
++++ b/docs/bench-method.md
+@@ -22,7 +22,7 @@ right. The runs were made one after the other on the same machine; each timer re
+ The stock command and the fast path with the full fast settings, interleaved in one session, n=3 each, on a Mac mini with
+ an Apple M6 and 24 GB: fox prompt, seed 43, 864x480, 5 s with stereo audio, the engine command timed with `/usr/bin/time`
+ (real), the profiler on in both arms. Every repeat of an arm gave the same mp4 and WAV (md5). These are the times published
+-with v0.2.0.
++with v0.1.0.
+ 
+ | Arm | Runs | Median | vs stock |
+ |---|---|---:|---:|
+@@ -52,7 +52,7 @@ published figure, read from its README on 2026-12-21; we have not re-run them.
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun) (EvolvingLMMs-Lab; ComfyUI, MLX, SolAttn) | its README | Apple M3 Ultra test machine (512 GB); its 24 GB workflow is not yet verified on a physical 24 GB Mac, as its README says | 864x480, about 5 s | Turbo4, 4 steps | 239.27 s (24 GB workflow), 216.60 s (32 GB, resident), 208.98 s (48/64 GB, BF16-pruned) |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn) (yshenaw; ComfyUI, MLX, SolAttn) | its README | Apple M3 Ultra test host; its 24 GB preset "has not been run on a physical 24 GB Mac" | 864x480, 124 frames | Turbo4, 4 steps | 239.27 s (24 GB preset; the same figure as the row above) |
+-| This fork | this repository | Apple M6 Mac mini, 24 GB | 864x480, 124 frames (5.17 s) | pDMD, 2 steps (the first on a 448x256 draft) + 1 audio-only step | 91.5 s (fast path); the stock 4-step Turbo command 441.3 s in the same session (v0.2.0; [current times](fox-benchmark.md)) |
++| This fork | this repository | Apple M6 Mac mini, 24 GB | 864x480, 124 frames (5.17 s) | pDMD, 2 steps (the first on a 448x256 draft) + 1 audio-only step | 91.5 s (fast path); the stock 4-step Turbo command 441.3 s in the same session (v0.1.0; [current times](fox-benchmark.md)) |
+ 
+ Different chips and step counts; not a like-for-like speed ratio.
+ 
+@@ -99,7 +99,7 @@ Different chips and step counts; not a like-for-like speed ratio.
+ 
+ ## Voice lines, recording-driven clips and images
+ 
+-These three job types came after the fast path. Their full write-ups, with every switch, the quality gates and the
++These three job types came after the fast path. Their full write-ups, with the switches, the quality gates and the
+ raw tables, are [docs/audio-jobs.md](audio-jobs.md) and [docs/p-image.md](p-image.md); this section collects the
+ speed on two Macs:
+ 
+diff --git a/docs/bench-method.zh-CN.md b/docs/bench-method.zh-CN.md
+index d96fd7e..45dfdff 100644
+--- a/docs/bench-method.zh-CN.md
++++ b/docs/bench-method.zh-CN.md
+@@ -20,7 +20,7 @@
+ 
+ 原版命令与完整快速设置的快速路径，在一台 Apple M6、24GB 内存的 Mac mini 上同一会话交替运行，各 3 次：狐狸提示词、种子 43、
+ 864x480、5 秒、带立体声，用 `/usr/bin/time`（real）计时引擎命令，两边都开着剖析器。每组的重复运行，mp4 和 WAV 都相同（md5）。
+-这是随 v0.2.0 公布的时间。
++这是随 v0.1.0 公布的时间。
+ 
+ | 组别 | 各次 | 中位数 | 相对原版 |
+ |---|---|---:|---:|
+@@ -46,7 +46,7 @@
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun)（EvolvingLMMs-Lab；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 测试机（512 GB）；其 README 注明 24 GB 工作流尚未在实体 24 GB Mac 上验证 | 864x480，约 5 秒 | Turbo4，4 步 | 239.27 秒（24 GB 工作流）、216.60 秒（32 GB，常驻）、208.98 秒（48/64 GB，BF16-pruned） |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn)（yshenaw；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 测试机；其 README 注明 24 GB 预设尚未在实体 24 GB Mac 上运行过 | 864x480，124 帧 | Turbo4，4 步 | 239.27 秒（24 GB 预设；与上一行是同一个数字） |
+-| 本 fork | 本仓库 | Apple M6 Mac mini，24 GB | 864x480，124 帧（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算声音 | 91.5 秒（快速路径）；同一会话中原版 4 步 Turbo 命令 441.3 秒（v0.2.0；[当前的时间](fox-benchmark.md)，英文） |
++| 本 fork | 本仓库 | Apple M6 Mac mini，24 GB | 864x480，124 帧（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算声音 | 91.5 秒（快速路径）；同一会话中原版 4 步 Turbo 命令 441.3 秒（v0.1.0；[当前的时间](fox-benchmark.md)，英文） |
+ 
+ 芯片和步数都不同，不能直接当作速度倍数比较。
+ 
+@@ -79,7 +79,7 @@
+ 
+ ## 配音、录音驱动的视频与图片
+ 
+-这三类任务是在快速路径之后加入的。完整说明（每个开关、质量检查与原始表格）见 [docs/audio-jobs.md](audio-jobs.md) 和
++这三类任务是在快速路径之后加入的。完整说明（开关、质量检查与原始表格）见 [docs/audio-jobs.md](audio-jobs.md) 和
+ [docs/p-image.md](p-image.md)（英文）；本节汇总两台 Mac 上的速度：
+ 
+ - 一台 24 GB 的 Apple M6 Mac mini，DiT block 从 SSD 流式读取；
+diff --git a/docs/bench-method.zh-TW.md b/docs/bench-method.zh-TW.md
+index 2b3d051..87a36b1 100644
+--- a/docs/bench-method.zh-TW.md
++++ b/docs/bench-method.zh-TW.md
+@@ -20,7 +20,7 @@
+ 
+ 原始指令與完整快速設定的快速路徑，在搭載 Apple M6、24GB 記憶體的 Mac mini 上同一工作階段交錯執行，各 3 次：狐狸提示詞、seed 43、
+ 864x480、5 秒、帶立體聲，以 `/usr/bin/time`（real）計時引擎指令，兩邊都開著剖析器。每一組的重複執行，mp4 與 WAV 都相同（md5）。
+-這是隨 v0.2.0 公布的時間。
++這是隨 v0.1.0 公布的時間。
+ 
+ | 組別 | 各次 | 中位數 | 對比原始指令 |
+ |---|---|---:|---:|
+@@ -46,7 +46,7 @@
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun)（EvolvingLMMs-Lab；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 測試機（512 GB）；其 README 註明 24 GB 工作流尚未在實體 24 GB Mac 上驗證 | 864x480，約 5 秒 | Turbo4，4 步 | 239.27 秒（24 GB 工作流）、216.60 秒（32 GB，常駐）、208.98 秒（48/64 GB，BF16-pruned） |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn)（yshenaw；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 測試機；其 README 註明 24 GB 預設尚未在實體 24 GB Mac 上跑過 | 864x480，124 格 | Turbo4，4 步 | 239.27 秒（24 GB 預設；與上一列同一個數字） |
+-| 本 fork | 本儲存庫 | Apple M6 Mac mini，24 GB | 864x480，124 格（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算聲音 | 91.5 秒（快速路徑）；同一工作階段的原始 4 步 Turbo 指令 441.3 秒（v0.2.0；[目前的時間](fox-benchmark.md)，英文） |
++| 本 fork | 本儲存庫 | Apple M6 Mac mini，24 GB | 864x480，124 格（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算聲音 | 91.5 秒（快速路徑）；同一工作階段的原始 4 步 Turbo 指令 441.3 秒（v0.1.0；[目前的時間](fox-benchmark.md)，英文） |
+ 
+ 晶片與步數都不同，不能直接當成速度倍數比較。
+ 
+@@ -79,7 +79,7 @@
+ 
+ ## 配音、錄音驅動的影片與圖片
+ 
+-這三種工作類型是在快速路徑之後加入的。完整說明，包括每個開關、品質檢查與原始表格，見
++這三種工作類型是在快速路徑之後加入的。完整說明，包括開關、品質檢查與原始表格，見
+ [docs/audio-jobs.md](audio-jobs.md) 與 [docs/p-image.md](p-image.md)（英文）；本節整理兩台 Mac 上的速度：
+ 
+ - 一台 24 GB 的 Apple M6 Mac mini，DiT block 從 SSD 串流讀取；
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index f7f8617..cdcffc2 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -6,7 +6,7 @@ Commands on this page run from the repository root.
+ 
+ ### Where the 4.82x comes from
+ 
+-In the [control session](bench-method.md#same-session-control-2026-12-21) of v0.2.0 on the 24 GB M6, the stock command took 441.3 s, the fast
++In the [control session](bench-method.md#same-session-control-2026-12-21) of v0.1.0 on the 24 GB M6, the stock command took 441.3 s, the fast
+ path 94.3 s with default GEMM tiles and 91.5 s with `--w8a8-tile 128/64/4/2`. [Current times](fox-benchmark.md). Every item below is a command-line switch and off by default.
+ By what they do to the output, they fall into three groups:
+ 
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index 20d2fc7..82e380b 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -6,7 +6,7 @@
+ 
+ ### 4.82x 从哪里来
+ 
+-在 v0.2.0 的[对照场次](bench-method.zh-CN.md#同一会话的对照2026-12-21)（24GB M6）中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上
++在 v0.1.0 的[对照场次](bench-method.zh-CN.md#同一会话的对照2026-12-21)（24GB M6）中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上
+ `--w8a8-tile 128/64/4/2` 为 91.5 秒。[当前的时间](fox-benchmark.md)（英文）。下面每一项都是命令行开关，默认关闭。按它们对输出的影响，分成三组：
+ 
+ | 组别 | 开关 | 输出 | 测量 |
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index 3ecfc6c..75a22bd 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -6,7 +6,7 @@
+ 
+ ### 4.82x 從哪裡來
+ 
+-在 v0.2.0 的[對照場次](bench-method.zh-TW.md#同一工作階段的對照2026-12-21)（24GB M6）中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上
++在 v0.1.0 的[對照場次](bench-method.zh-TW.md#同一工作階段的對照2026-12-21)（24GB M6）中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上
+ `--w8a8-tile 128/64/4/2` 為 91.5 秒。[目前的時間](fox-benchmark.md)（英文）。下面每一項都是命令列開關，預設關閉。依它們對輸出的影響，分成三組：
+ 
+ | 組別 | 開關 | 輸出 | 量測 |
+diff --git a/docs/p-image.md b/docs/p-image.md
+index a88c8df..e7529fb 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -1,8 +1,8 @@
+-[Home](../README.md) / [Images](../README.md#tasks) / Every switch · English only
++[Home](../README.md) / [Images](../README.md#tasks) / Switches and measurements · English only
+ 
+ <a id="p-image-oss-on-apple-silicon-text-to-image-and-picture-editing"></a>
+ 
+-# Pictures with P-Image-OSS: every switch and measurement
++# Pictures with P-Image-OSS: switches and measurements
+ 
+ Dates on this page are Taipei time (UTC+8).
+ 
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 79d6ff8..e1f2225 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -648,22 +648,27 @@ def test_the_pages_that_help_you_choose_name_the_clean_preset(page):
+ def test_the_fox_benchmark_page_gives_the_presets_measured_times_and_memory():
+     """Whole rows, so that a wrong number, Mac or column fails."""
+     text = (ROOT / "docs/fox-benchmark.md").read_text().split("## v0.4.0", 1)[1].split("\n## ", 1)[0]
+-    names, rows = ("fast-24gb", "clean-24gb"), []
++    lines, flat = text.splitlines(), " ".join(text.split())
++    names, rows, dates = ("fast-24gb", "clean-24gb"), [], []
+     for mac, short, path in (("Apple M6 Mac mini, 24 GB", "M6", "data/m6-clean-preset.json"),
+                              ("Apple M5 Ultra, 256 GB", "M5 Ultra", "data/m5-ultra-clean-preset.json")):
+         record = json.loads((ROOT / "docs" / path).read_text())
+         assert not nulls(record), path
+         arms = [record["arms"][name] for name in names]
+         assert all(arm["median_s"] == statistics.median(arm["runs_s"]) for arm in arms), path
++        dates.append(f"{short} {record['date']}")
+         rows.append(f"| {mac} | " + " | ".join(f"**{arm['median_s']:.2f} s**" for arm in arms) + " |")
+         for name, arm, label in zip(names, arms, (f"{short} ([data]({path}))", short)):
+             rows.append(f"| {label} | `{name}` | {arm['warmup_s']:.2f} s, {arm['warmup_peak_footprint_bytes'] / 1e9:.2f} GB "
+                         f"| {', '.join(f'{s:.2f}' for s in arm['runs_s'])} "
+                         f"| {', '.join(f'{b / 1e9:.2f}' for b in arm['peak_footprint_bytes'])} |")
+-    shown = [line for line in text.splitlines() if re.match(r"\| (Apple )?M\d", line)]
+-    assert sorted(shown) == sorted(rows)
++    assert sorted(line for line in lines if re.match(r"\| (Apple )?M\d", line)) == sorted(rows)
++    assert "| Machine | `fast-24gb` | `clean-24gb` |" in lines
++    assert "| Machine | Preset | Warm-up | Runs (s) | Peak footprint (GB) |" in lines
++    assert f"({', '.join(dates)})" in flat
++    assert "`fast-24gb` of v0.3.0 and v0.4.0, run in turn" in flat
+     old, new = (record["v030_in_turn"]["runs_s"][version] for version in ("v0.3.0", "v0.4.0"))
+-    assert f"{min(old):.2f} to {max(old):.2f} s and {min(new):.2f} to {max(new):.2f} s" in " ".join(text.split())
++    assert f"{min(old):.2f} to {max(old):.2f} s and {min(new):.2f} to {max(new):.2f} s" in flat
+ 
+ 
+ @pytest.mark.parametrize("lang", ["", ".zh-TW", ".zh-CN", ".ja"])

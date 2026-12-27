@@ -1,0 +1,633 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:30:32 +0800
+Subject: [PATCH] Docs: architecture page
+
+How the engine, the agent skill and the ComfyUI nodes fit together, what happens between a prompt and a clip,
+a table of every module, the two presets and which switches keep the output or change it, and how a change is
+proved. English, Traditional and Simplified Chinese.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/architecture.md       | 220 +++++++++++++++++++++++++++++++++++++
+ docs/architecture.zh-CN.md | 188 +++++++++++++++++++++++++++++++
+ docs/architecture.zh-TW.md | 188 +++++++++++++++++++++++++++++++
+ 3 files changed, 596 insertions(+)
+ create mode 100644 docs/architecture.md
+ create mode 100644 docs/architecture.zh-CN.md
+ create mode 100644 docs/architecture.zh-TW.md
+
+diff --git a/docs/architecture.md b/docs/architecture.md
+new file mode 100644
+index 0000000..b6f08f2
+--- /dev/null
++++ b/docs/architecture.md
+@@ -0,0 +1,220 @@
++[Home](../README.md) / How it fits together · English · [繁體中文](architecture.zh-TW.md) · [简体中文](architecture.zh-CN.md)
++
++# How it fits together
++
++For developers who open this repository for the first time: which projects belong together, what happens between a prompt and
++an MP4, and which file does what. Read from the code of v0.4.0.
++
++- [The projects](#the-projects)
++- [From prompt to clip](#from-prompt-to-clip)
++- [The modules](#the-modules)
++- [Presets and switches](#presets-and-switches)
++- [How a change is proved](#how-a-change-is-proved)
++
++## The projects
++
++```mermaid
++flowchart TD
++  nodes["<b>ComfyUI nodes</b><br/>branch comfyui-mac<br/>GPL-3.0"]
++  skill["<b>Agent skill</b><br/>h3-colab-skill<br/>branch mac-mlx<br/>MIT"]
++  engine["<b>Engine: this repository</b><br/>branch mac-m6<br/>Apache-2.0"]
++  weights[("<b>Weights on your disk</b><br/>MiniMax H3 Community License")]
++  nodes -->|"write a job for"| skill
++  skill -->|"starts"| engine
++  engine -->|"reads"| weights
++```
++
++- **Engine**, this repository: Python and Metal code on [MLX](https://github.com/ml-explore/mlx) that turns weights and a prompt into a
++  clip, a voice line or a picture. It works without the other two. A fork of
++  [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac).
++- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx):** installs the engine and the weights, picks the settings
++  and runs the jobs, from the command line, on a web page on your Mac, or for an AI agent over MCP. Its
++  [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json) names the engine
++  commit; the setup builds that engine from the upstream commit and a list of patches.
++- **[ComfyUI nodes](https://github.com/akari-sora/minimax-h3-mac/tree/comfyui-mac):** six thin nodes. Each writes a job for the skill
++  and hands back its video, sound or picture. Their
++  [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json) names the skill commit and the engine commit.
++
++A new engine release reaches the other two only when these files change. On 2026-12-27 both named v0.3.0. None of the three contains
++weights; those have [their own licence](credits.md#license).
++
++## From prompt to clip
++
++`scripts/generate.py` calls `generate_cli.py`, which reads the switches and hands over to `MiniMaxH3Pipeline` in `pipeline.py`.
++Everything below is one call of that pipeline. Dashed steps run only when you ask for them.
++
++```mermaid
++flowchart TD
++  input["<b>Prompt</b>, pictures, recordings<br/>generate_cli.py"]
++  text["<b>Text encoder</b><br/>text_encoder.py"]
++  cond["<b>Pictures and recordings to latents</b><br/>video_vae.py, audio_vae.py"]
++  sound["<b>Sound first</b><br/>pipeline.py, --sound-lora"]
++  steps["<b>Steps of the DiT</b><br/>picture and sound together<br/>dit.py, 50 blocks from streaming.py"]
++  adec["<b>Sound decoder</b><br/>audio_vae.py"]
++  vdec["<b>Picture decoder</b><br/>video_vae.py"]
++  file["<b>MP4 and WAV</b><br/>stream_mux.py or media.py, ffmpeg"]
++  label["<b>AI label</b><br/>ai_label.py, --ai-label"]
++  input --> text --> cond --> sound --> steps --> adec --> vdec --> file --> label
++  classDef opt stroke-dasharray: 5 5
++  class cond,sound,label opt
++```
++
++The DiT (diffusion transformer) is the model that draws. Its 33 billion parameters do not fit into 24 GB, not even at 8 bits each.
++Every `--profile` and both presets therefore take the low-memory route: one part is in memory at a time, and it is released before the
++next one loads.
++
++| Stage | In memory | What the fast path does here |
++|---|---|---|
++| **Text encoder** | one of its 50 layers | reads the next two ahead while the GPU works (`--text-encoder-fast-stream`) |
++| **Pictures, recordings** | only the encoder half of the picture model (0.7 GB), or the sound model | nothing in the presets; [faster encoding](optimizations.md#the-switches) is a switch of its own |
++| **Before the steps** | a table in place of 13 of the 33 billion parameters: they depend on the noise level alone (`adaln.py`) | reads the table from disk (`--adaln-disk-cache`) |
++| **Sound first** | as in the steps, with the 4-step LoRA | `clean-24gb` only: four short forwards next to a very small video, which is thrown away |
++| **Steps** | one of its 50 blocks; on the fast path also the next one's int8 weights (`--w8a8-prefetch`) and up to 6 GB of buffers to use again (`--dit-cache-mb`) | two forwards instead of four (`--turbo-lora`, `--steps`), activations in int8 as well as weights (`w8a8.py`), several operations in one Metal pass (`lora_fused.py`); in `fast-24gb` the first forward is on a small canvas (`latent_resize.py`) |
++| **Sound decoder** | the sound model | its activations as Metal kernels (`audio_activation_metal.py`); loudness to -16 LUFS (`loudness.py`) |
++| **Picture decoder** | the decoder half of the picture model | int8 (`vae_w8a8.py`), smaller overlap between tiles, its converted weights kept on disk (`--video-vae-param-cache`) |
++| **File** | nothing of the model | ffmpeg takes each finished piece of video while the next one decodes (`--stream-mux`) |
++
++- **More memory:** `--dit-resident-gb N` keeps up to N GB of blocks loaded after their first use. `--no-low-memory` keeps the text
++  encoder and both decoders loaded too; the DiT stays streamed unless you add `--no-stream-blocks` and use no LoRA.
++- **Without `--stream-mux`** the picture is decoded first, then the sound, and `media.py` writes the file at the end.
++- **Several clips:** each run of `generate.py` starts from nothing. `scripts/generate_worker.py` keeps parts loaded between clips
++  ([Clips in a kept worker](clip-worker.md)).
++- **Still pictures** (P-Image-OSS) go through the same DiT code from `image_pipeline.py`, with a text encoder and a decoder of
++  their own.
++
++## The modules
++
++All of `minimax_h3_mlx/`. To read the code, start with `generate_cli.main`, then `MiniMaxH3Pipeline.__call__`, then `dit.py` and
++`streaming.py`.
++
++| Command line | |
++|---|---|
++| `generate_cli.py` | every switch of `generate.py`, their checks, and the run |
++| `cli_presets.py` | `--preset`: its flags, the measured sizes, the flags per chip, the check for missing files |
++| `overhead.py` | holds the switches for the stages around the DiT |
++| `worker.py`, `worker_server.py` | several clips in one process; the same on a Unix socket |
++| `forward_profile.py` | stage times as JSON (`--forward-profile-json`) |
++
++| Pipeline | |
++|---|---|
++| `pipeline.py` | the order of the stages, sound first, draft and refine, both decodes |
++| `packing.py` | puts text, pictures, sound and video into one sequence with one clock |
++| `scheduler.py` | the noise levels and the Euler step, separate for video and sound |
++| `latent_resize.py` | from the small first canvas to the full one (`--draft-upsample`) |
++| `clip_tail.py` | continues a clip from its own latent (`--save-tail`, `--hold-tail`) |
++
++| Model | |
++|---|---|
++| `config.py` | the sizes of the model |
++| `dit.py` | the diffusion transformer |
++| `text_encoder.py` | the first 50 layers of Qwen3-VL-32B, and its vision part when there are pictures |
++| `adaln.py` | the table that replaces the AdaLN projections |
++| `turbo_lora.py`, `native_turbo_lora.py` | read LoRA adapters block by block: PEFT files, and the engine's own layout |
++| `lora_fused.py`, `base_fused.py` | several operations in one Metal pass, with a LoRA and without one |
++| `block_cache.py` | skips blocks whose result hardly changes (`--block-cache`; lossy, not in the presets) |
++
++| Weights and quantization | |
++|---|---|
++| `load.py` | loads the released checkpoints |
++| `streaming.py` | loads the DiT block by block, or keeps blocks |
++| `selective_loading.py` | reads single tensors out of a safetensors file |
++| `quantize.py`, `activation_quant.py` | 2- to 8-bit weights; INT8 calibrated on real activations |
++| `w8a8.py` | int8 weights times int8 activations on the GPU's matrix units |
++
++| Decoders | |
++|---|---|
++| `video_vae.py` | pixels to latents and back, in tiles |
++| `vae_w8a8.py` | the picture decoder in int8 |
++| `fast_encoder.py` | the picture encoder as matrix products (`--video-vae-encode-matmul`) |
++| `audio_vae.py`, `audio_activation_metal.py` | sound to latents and back; its activations as Metal kernels |
++
++| Still pictures (P-Image-OSS) | |
++|---|---|
++| `image_cli.py` | the command line of `generate_image.py` |
++| `image_pipeline.py` | text to image and edits on the same DiT |
++| `image_text_encoder.py`, `image_vae.py` | its Qwen3-VL-4B text encoder and its decoder |
++
++| Sound and picture files | |
++|---|---|
++| `media.py`, `stream_mux.py` | write the MP4 and WAV: at the end, or while the video decodes |
++| `media_input.py`, `media_tools.py` | read recordings and clips with ffmpeg; find ffmpeg |
++| `loudness.py` | one gain for the whole sound (`--audio-loudness-lufs`) |
++| `picture_tone.py`, `join_tone.py` | match the colours to the first picture, or to the clip before |
++| `ai_label.py` | marks a file as AI-generated (`--ai-label`) |
++| `media_metrics.py` | compares two finished clips; not used when generating |
++
++| Licence, downloads, checks | |
++|---|---|
++| `license_gate.py` | asks for the model licence before weights are fetched or a store is built |
++| `asset_manager.py`, `asset_preflight.py` | download and verify the weights; check the headers of local ones |
++| `doctor.py`, `cleanroom_smoke.py` | check an installation; check that an installed package can write an MP4 |
++
++| Experiments, not used when generating | |
++|---|---|
++| `macsol_reference.py`, `macsol_metal.py` | a sparse attention that did not become a switch |
++| `block_local_reshard.py` | another file layout for the blocks |
++
++The scripts that build weights, measure and check: [scripts/README.md](../scripts/README.md).
++
++## Presets and switches
++
++A preset is a list of ordinary switches. Your own switches win over it, and `--print-argv` prints the command that results.
++Both presets run one measured case: text to video, 864x480, 5 s. The differences:
++
++| | `--preset fast-24gb` | `--preset clean-24gb` |
++|---|---|---|
++| For | a quick clip | a clip with faces |
++| First of the two picture steps | on 448x256 | on the full 864x480, `--draft-carry-noise` |
++| Strength of the 2-step LoRA | 1.0 | 0.7 |
++| Sound | one more step without the picture, `--audio-extra-steps 1` | made first by the 4-step LoRA, `--sound-lora` |
++| M6, 24 GB (2026-12-25) | 84.5 s | 132 s |
++| M5 Ultra, 256 GB (2026-12-26) | 19.1 s | 27.7 s |
++
++Times: v0.4.0, medians of three, both presets in turn in one session per Mac ([M6](data/m6-clean-preset.json),
++[M5 Ultra](data/m5-ultra-clean-preset.json)).
++
++A switch for speed is one of two kinds.
++
++**Same output:** the MP4 and WAV are the same files, byte for byte, with the switch and without it. These change only how the work is
++done:
++
++- reading and caches: `--text-encoder-fast-stream`, `--adaln-disk-cache`, `--w8a8-prefetch`, `--dit-cache-mb`, `--dit-resident-gb`,
++  `--video-vae-decoder-only`, `--video-vae-param-cache`
++- DiT: `--lora-fused-*`, `--w8a8-fused-*`, `--base-fused-kernels`, `--sdpa-out-concat`, `--adaln-affine-metal`, `--w8a8-tile`,
++  `--w8a8-fc2-split-k`, `--sdpa-serial-heads` and its `-min-rows`
++- decoders and file: `--audio-fast-activation`, `--stream-mux`, `--video-vae-no-block-eval`, `--video-vae-one-pass-kernels`,
++  `--video-vae-gemm-tile`, `--video-vae-gpu-post`, and `--video-vae-batch-tiles` with the int8 decoder
++
++**Lossy:** the clip changes. The stock 4-step command (Turbo v4 LoRA, four forwards on the full canvas) already runs on quantized
++weights: an INT8 DiT, a 4-bit text encoder and a bfloat16 picture decoder. Both presets go further, so both are lossy against it:
++
++- fewer steps, with other LoRAs or a weaker one: `--steps`, `--turbo-lora`, `--turbo-lora-scale`, `--audio-extra-steps`, `--sound-lora`
++- a smaller first canvas, in `fast-24gb` only: `--draft-resolution`, `--draft-upsample`
++- int8 activations next to int8 weights: `--w8a8-weights`, `--video-vae-w8a8`
++- another rounding: `--fc2-split-k`, `--video-vae-fast-qk-norm`
++- other tiles: `--video-vae-decode-overlap`, `--video-vae-tight-tiles`
++- louder or quieter sound: `--audio-loudness-lufs`
++
++The last switches of a preset, and those it adds on an M6 or an M5 Ultra, are of the first kind: they make the preset faster and
++leave its files as they were.
++
++Where a switch is explained: `python scripts/generate.py --help` has all of them, and says "same output" or "bit-identical" where that
++holds. What the ones for speed do and save is in [the switches](optimizations.md#the-switches), and what the lossy ones cost in
++[Quality](quality.md).
++
++## How a change is proved
++
++1. **Same output is a checksum.** The MP4 and WAV of a run with the switch have the same md5 as those without it. The tests in `tests/`
++   compare the parts on small models without weights.
++2. **Time is measured in turn.** The old and the new command alternate in one session on one Mac, after a warm-up, and the median counts.
++   A ratio is made only from times of the same session. The runs are in `docs/data/`, the method in
++   [Benchmarks and method](bench-method.md#method).
++3. **A lossy change is looked at.** It is compared with the same model without the shortcut, at the same seed: by limits on sharpness,
++   motion and flicker, by speech scores, and by watching the clips ([how quality was judged](quality.md#how-quality-was-judged)).
++   A new size joins a preset only when it passed this and was measured on a 24 GB Mac.
++4. **Each chip is measured.** What helps the M5 Ultra can slow the M6 down. A preset gives a chip a switch of its own only after a run on
++   that chip showed the gain (`CHIP_FLAGS` in `cli_presets.py`). Today these are the M6 and the M5 Ultra.
++
++---
++
++[Scripts](../scripts/README.md) · [Optimizations](optimizations.md) · [Quality](quality.md) · [Troubleshooting](troubleshooting.md)
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+new file mode 100644
+index 0000000..8ae8154
+--- /dev/null
++++ b/docs/architecture.zh-CN.md
+@@ -0,0 +1,188 @@
++[首页](../README.zh-CN.md) / 整体架构 · [English](architecture.md) · [繁體中文](architecture.zh-TW.md) · 简体中文
++
++# 整体架构
++
++写给第一次打开这个仓库的开发者：哪些项目是一组的、从提示词到 MP4 中间发生了什么、哪个文件做什么。内容依据 v0.4.0 的代码写成。
++
++- [有哪些项目](#有哪些项目)
++- [从提示词到视频](#从提示词到视频)
++- [模块](#模块)
++- [预设与开关](#预设与开关)
++- [怎么证明一项改动](#怎么证明一项改动)
++
++## 有哪些项目
++
++```mermaid
++flowchart TD
++  nodes["<b>ComfyUI 节点</b><br/>comfyui-mac 分支<br/>GPL-3.0"]
++  skill["<b>Agent skill</b><br/>h3-colab-skill<br/>mac-mlx 分支<br/>MIT"]
++  engine["<b>引擎：本仓库</b><br/>mac-m6 分支<br/>Apache-2.0"]
++  weights[("<b>你磁盘上的权重</b><br/>MiniMax H3 Community License")]
++  nodes -->|"写一份任务单给"| skill
++  skill -->|"启动"| engine
++  engine -->|"读取"| weights
++```
++
++- **引擎**，也就是本仓库：在 [MLX](https://github.com/ml-explore/mlx) 上运行的 Python 与 Metal 代码，把权重和提示词变成视频、配音或图片。不装另外两个也能用。它是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 fork。
++- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)：** 安装引擎和权重、挑选设置、执行任务。可以用命令行、用你 Mac 上的网页，或让 AI agent 通过 MCP 调用。用哪个引擎版本写在它的 [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json)；安装时用上游的 commit 加上一串补丁组出那个引擎。
++- **[ComfyUI 节点](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-CN.md)：** 六个很薄的节点，各自写一份任务单给 skill，再把视频、声音或图片交回来。skill 和引擎的 commit 都写在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
++
++引擎出新版时，要等这两个文件改了，另外两个项目才会用到。2026-12-27 时两边写的都是 v0.3.0。三个项目都不含权重；权重有[自己的许可证](credits.zh-CN.md#许可证)。
++
++## 从提示词到视频
++
++`scripts/generate.py` 调用 `generate_cli.py`；它读完开关，就交给 `pipeline.py` 里的 `MiniMaxH3Pipeline`。下面是这个 pipeline 跑一次的经过，虚线框的步骤只在你要求时才跑。
++
++```mermaid
++flowchart TD
++  input["<b>提示词</b>、图片、录音<br/>generate_cli.py"]
++  text["<b>文本编码器</b><br/>text_encoder.py"]
++  cond["<b>图片和录音转成 latent</b><br/>video_vae.py、audio_vae.py"]
++  sound["<b>先做声音</b><br/>pipeline.py、--sound-lora"]
++  steps["<b>DiT 的每一步</b><br/>画面和声音一起<br/>dit.py，50 个 block 由 streaming.py 加载"]
++  adec["<b>声音解码器</b><br/>audio_vae.py"]
++  vdec["<b>画面解码器</b><br/>video_vae.py"]
++  file["<b>MP4 和 WAV</b><br/>stream_mux.py 或 media.py，ffmpeg"]
++  label["<b>AI 标识</b><br/>ai_label.py、--ai-label"]
++  input --> text --> cond --> sound --> steps --> adec --> vdec --> file --> label
++  classDef opt stroke-dasharray: 5 5
++  class cond,sound,label opt
++```
++
++DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就算每个只用 8 bit 也放不进 24 GB。所以每个 `--profile` 和两个预设走的都是低内存路线：内存里一次只放一个部分，释放之后才加载下一个。
++
++| 阶段 | 内存里有什么 | 快速路径在这里做什么 |
++|---|---|---|
++| **文本编码器** | 50 层里的一层 | GPU 在算时先读好后面两层（`--text-encoder-fast-stream`） |
++| **图片、录音** | 只有画面模型的编码器那一半（0.7 GB），或声音模型 | 预设没有做什么；[更快的编码](optimizations.zh-CN.md#各个开关)要另外开 |
++| **开始之前** | 330 亿个参数里有 130 亿个只跟噪声程度有关，换成一张表（`adaln.py`） | 直接从磁盘读这张表（`--adaln-disk-cache`） |
++| **先做声音** | 和下一行相同，换成 4 步 LoRA | 只有 `clean-24gb`：旁边放一段很小、之后丢掉的视频，跑四次很短的前向 |
++| **每一步** | 50 个 block 里的一个；快速路径再加上下一个 block 的 int8 权重（`--w8a8-prefetch`），以及最多 6 GB 重复使用的缓冲区（`--dit-cache-mb`） | 前向从四次变两次（`--turbo-lora`、`--steps`）；除了权重，激活值也用 int8（`w8a8.py`）；几个运算合成一次 Metal 运算（`lora_fused.py`）；`fast-24gb` 的第一次前向用小画布（`latent_resize.py`） |
++| **声音解码器** | 声音模型 | 激活函数改用 Metal 内核（`audio_activation_metal.py`）；响度调到 -16 LUFS（`loudness.py`） |
++| **画面解码器** | 画面模型的解码器那一半 | int8（`vae_w8a8.py`）、分块重叠较少、转好的权重存在磁盘（`--video-vae-param-cache`） |
++| **写文件** | 没有模型 | 解码下一段画面时，ffmpeg 就收下已完成的那一段（`--stream-mux`） |
++
++- **内存比较大：** `--dit-resident-gb N` 让用过的 block 留在内存，最多 N GB。`--no-low-memory` 让文本编码器和两个解码器也一直加载着；DiT 还是逐个 block 加载，除非再加 `--no-stream-blocks` 而且不用 LoRA。
++- **没有 `--stream-mux` 时**，先解码画面，再解码声音，最后由 `media.py` 写文件。
++- **一次做好几个：** `generate.py` 每次都从头开始；`scripts/generate_worker.py` 会让一些部分在两个视频之间留在内存（[常驻的 worker](clip-worker.md)，英文）。
++- **图片**（P-Image-OSS）从 `image_pipeline.py` 走同一套 DiT 代码，文本编码器和解码器是它自己的。
++
++## 模块
++
++以下是 `minimax_h3_mlx/` 的全部文件。想读代码，从 `generate_cli.main` 开始，接着是 `MiniMaxH3Pipeline.__call__`，再来是 `dit.py` 和 `streaming.py`。
++
++| 命令行 | |
++|---|---|
++| `generate_cli.py` | `generate.py` 的所有开关、检查，以及执行 |
++| `cli_presets.py` | `--preset`：包含的参数、测过的尺寸、各芯片的参数、缺文件检查 |
++| `overhead.py` | 记住 DiT 前后各阶段的开关 |
++| `worker.py`、`worker_server.py` | 一个进程做好几个视频；同样的事，走 Unix socket |
++| `forward_profile.py` | 各阶段的时间，写成 JSON（`--forward-profile-json`） |
++
++| Pipeline | |
++|---|---|
++| `pipeline.py` | 各阶段的顺序、先做声音、草稿再精修、两个解码 |
++| `packing.py` | 把文字、图片、声音和视频排成一个序列，共用一个时钟 |
++| `scheduler.py` | 噪声程度和 Euler 步进，视频和声音分开 |
++| `latent_resize.py` | 从第一步的小画布放大到完整画布（`--draft-upsample`） |
++| `clip_tail.py` | 从前一个视频的 latent 接下去（`--save-tail`、`--hold-tail`） |
++
++| 模型 | |
++|---|---|
++| `config.py` | 模型的各种尺寸 |
++| `dit.py` | diffusion transformer 本体 |
++| `text_encoder.py` | Qwen3-VL-32B 的前 50 层；有图片时加上它的视觉部分 |
++| `adaln.py` | 取代 AdaLN 投影的那张表 |
++| `turbo_lora.py`、`native_turbo_lora.py` | 逐个 block 读 LoRA：PEFT 文件，以及引擎自己的格式 |
++| `lora_fused.py`、`base_fused.py` | 几个运算合成一次 Metal 运算：有 LoRA 的，和没有 LoRA 的 |
++| `block_cache.py` | 跳过结果几乎不变的 block（`--block-cache`；有损，预设不用） |
++
++| 权重与量化 | |
++|---|---|
++| `load.py` | 加载官方发布的权重 |
++| `streaming.py` | 逐个 block 加载 DiT，或把 block 留着 |
++| `selective_loading.py` | 从 safetensors 文件只读需要的张量 |
++| `quantize.py`、`activation_quant.py` | 2 到 8 bit 的权重；用真实激活值校准的 INT8 |
++| `w8a8.py` | 在 GPU 的矩阵单元上做 int8 权重乘 int8 激活值 |
++
++| 解码器 | |
++|---|---|
++| `video_vae.py` | 画面和 latent 互转，分块处理 |
++| `vae_w8a8.py` | int8 的画面解码器 |
++| `fast_encoder.py` | 用矩阵乘法做的画面编码器（`--video-vae-encode-matmul`） |
++| `audio_vae.py`、`audio_activation_metal.py` | 声音和 latent 互转；它的激活函数做成 Metal 内核 |
++
++| 图片（P-Image-OSS） | |
++|---|---|
++| `image_cli.py` | `generate_image.py` 的命令行 |
++| `image_pipeline.py` | 用同一个 DiT 做文生图和图片编辑 |
++| `image_text_encoder.py`、`image_vae.py` | 它的 Qwen3-VL-4B 文本编码器和解码器 |
++
++| 声音与视频文件 | |
++|---|---|
++| `media.py`、`stream_mux.py` | 写 MP4 和 WAV：最后一次写，或边解码边写 |
++| `media_input.py`、`media_tools.py` | 用 ffmpeg 读录音和视频；找出 ffmpeg 在哪 |
++| `loudness.py` | 整段声音用同一个增益（`--audio-loudness-lufs`） |
++| `picture_tone.py`、`join_tone.py` | 让颜色和第一张图一致，或和前一个视频一致 |
++| `ai_label.py` | 把文件标为 AI 生成（`--ai-label`） |
++| `media_metrics.py` | 比较两个做好的视频；生成时不用 |
++
++| 许可证、下载、检查 | |
++|---|---|
++| `license_gate.py` | 下载权重或构建权重之前，先问你是否同意模型许可证 |
++| `asset_manager.py`、`asset_preflight.py` | 下载并验证权重；检查本地文件的头部 |
++| `doctor.py`、`cleanroom_smoke.py` | 检查安装；检查装好的包写得出 MP4 |
++
++| 实验，生成时不用 | |
++|---|---|
++| `macsol_reference.py`、`macsol_metal.py` | 一种稀疏注意力，后来没有做成开关 |
++| `block_local_reshard.py` | block 的另一种文件排法 |
++
++构建权重、测量和检查用的脚本：[scripts/README.md](../scripts/README.md)（英文）。
++
++## 预设与开关
++
++预设就是一串普通的开关。你自己加的开关优先，`--print-argv` 会打印最后的命令。两个预设都只跑测过的那一种情况：文字生成视频、864x480、5 秒。差别在这里：
++
++| | `--preset fast-24gb` | `--preset clean-24gb` |
++|---|---|---|
++| 适合 | 快点看到视频 | 有人脸的视频 |
++| 两步画面的第一步 | 448x256 | 完整的 864x480，加 `--draft-carry-noise` |
++| 2 步 LoRA 的强度 | 1.0 | 0.7 |
++| 声音 | 多跑一步不含画面的，`--audio-extra-steps 1` | 先用 4 步 LoRA 做好，`--sound-lora` |
++| M6，24 GB（2026-12-25） | 84.5 秒 | 132 秒 |
++| M5 Ultra，256 GB（2026-12-26） | 19.1 秒 | 27.7 秒 |
++
++时间是 v0.4.0 的三次中位数，每台 Mac 在同一会话里轮流跑两个预设（[M6](data/m6-clean-preset.json)、[M5 Ultra](data/m5-ultra-clean-preset.json)）。
++
++跟速度有关的开关分两种。
++
++**输出相同：** 开或不开，MP4 和 WAV 都是同一个文件，每个字节都一样。它们只改变计算的方式：
++
++- 读文件与缓存：`--text-encoder-fast-stream`、`--adaln-disk-cache`、`--w8a8-prefetch`、`--dit-cache-mb`、`--dit-resident-gb`、`--video-vae-decoder-only`、`--video-vae-param-cache`
++- DiT：`--lora-fused-*`、`--w8a8-fused-*`、`--base-fused-kernels`、`--sdpa-out-concat`、`--adaln-affine-metal`、`--w8a8-tile`、`--w8a8-fc2-split-k`、`--sdpa-serial-heads` 和它的 `-min-rows`
++- 解码与写文件：`--audio-fast-activation`、`--stream-mux`、`--video-vae-no-block-eval`、`--video-vae-one-pass-kernels`、`--video-vae-gemm-tile`、`--video-vae-gpu-post`，以及搭配 int8 解码器的 `--video-vae-batch-tiles`
++
++**有损：** 视频会不一样。原版的 4 步命令（Turbo v4 LoRA，在完整画布上跑四次前向）本来就用量化过的权重：INT8 的 DiT、4-bit 文本编码器、bfloat16 画面解码器。两个预设再往下走，所以相对它都是有损的：
++
++- 步数较少，换 LoRA 或降低强度：`--steps`、`--turbo-lora`、`--turbo-lora-scale`、`--audio-extra-steps`、`--sound-lora`
++- 第一步用较小的画布，只有 `fast-24gb`：`--draft-resolution`、`--draft-upsample`
++- 除了 int8 权重，激活值也用 int8：`--w8a8-weights`、`--video-vae-w8a8`
++- 舍入不同：`--fc2-split-k`、`--video-vae-fast-qk-norm`
++- 分块不同：`--video-vae-decode-overlap`、`--video-vae-tight-tiles`
++- 声音调大或调小：`--audio-loudness-lufs`
++
++预设最后面那几个开关，以及它在 M6 或 M5 Ultra 上多加的，都属于第一种：跑得更快，文件不变。
++
++开关的说明在哪里：`python scripts/generate.py --help` 列出全部；输出不变的会写“same output”或“bit-identical”。跟速度有关的开关做什么、省多少，在[各个开关](optimizations.zh-CN.md#各个开关)；有损的开关代价是什么，在[质量](quality.zh-CN.md)。
++
++## 怎么证明一项改动
++
++1. **输出相同要看哈希。** 开和不开，MP4 和 WAV 的 md5 都要一样。`tests/` 里的测试用不需权重的小模型比对各个部分。
++2. **时间要轮流测。** 同一台 Mac、同一会话，先预热，新旧命令轮流跑，取中位数。倍数只用同一会话的时间算。每次运行的记录在 `docs/data/`，方法在[测速与方法](bench-method.zh-CN.md#方法)。
++3. **有损的改动要看过。** 和同一个模型、同一个种子、不走捷径的结果比：锐度、运动和闪烁有上下限，语音有评分，视频要有人看过（[质量如何评判](quality.zh-CN.md#质量如何评判)）。新的尺寸要通过这一关，并在 24 GB 的 Mac 上测过，才会进预设。
++4. **每种芯片都要测。** 对 M5 Ultra 有用的，可能让 M6 变慢。要在那种芯片上实际跑过、确定变快，预设才会给它自己的开关（`cli_presets.py` 里的 `CHIP_FLAGS`）。目前有 M6 和 M5 Ultra。
++
++---
++
++[脚本](../scripts/README.md)（英文）· [优化](optimizations.zh-CN.md) · [质量](quality.zh-CN.md) · [排错](troubleshooting.zh-CN.md)
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+new file mode 100644
+index 0000000..a0f6390
+--- /dev/null
++++ b/docs/architecture.zh-TW.md
+@@ -0,0 +1,188 @@
++[首頁](../README.zh-TW.md) / 整體架構 · [English](architecture.md) · 繁體中文 · [简体中文](architecture.zh-CN.md)
++
++# 整體架構
++
++寫給第一次打開這個儲存庫的開發者：哪些專案是一組的、從提示詞到 MP4 中間發生什麼事、哪個檔案做什麼。內容依 v0.4.0 的程式碼寫成。
++
++- [有哪些專案](#有哪些專案)
++- [從提示詞到影片](#從提示詞到影片)
++- [模組](#模組)
++- [預設組合與開關](#預設組合與開關)
++- [怎麼證明一項改動](#怎麼證明一項改動)
++
++## 有哪些專案
++
++```mermaid
++flowchart TD
++  nodes["<b>ComfyUI 節點</b><br/>comfyui-mac 分支<br/>GPL-3.0"]
++  skill["<b>Agent skill</b><br/>h3-colab-skill<br/>mac-mlx 分支<br/>MIT"]
++  engine["<b>引擎：本儲存庫</b><br/>mac-m6 分支<br/>Apache-2.0"]
++  weights[("<b>你磁碟上的權重</b><br/>MiniMax H3 Community License")]
++  nodes -->|"寫一份工作單給"| skill
++  skill -->|"啟動"| engine
++  engine -->|"讀取"| weights
++```
++
++- **引擎**，也就是本儲存庫：在 [MLX](https://github.com/ml-explore/mlx) 上跑的 Python 與 Metal 程式，把權重和提示詞變成影片、配音或圖片。不裝另外兩個也能用。它是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 fork。
++- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)：** 安裝引擎和權重、挑選設定、執行工作。可以用命令列、用你 Mac 上的網頁，或讓 AI agent 透過 MCP 呼叫。用哪個引擎版本寫在它的 [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json)；安裝時用上游的 commit 加上一串修補檔組出那個引擎。
++- **[ComfyUI 節點](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-TW.md)：** 六個很薄的節點，各自寫一份工作單給 skill，再把影片、聲音或圖片交回來。skill 和引擎的 commit 都寫在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
++
++引擎出新版時，要等這兩個檔案改了，另外兩個專案才會用到。2026-12-27 時兩邊寫的都是 v0.3.0。三個專案都不含權重；權重有[自己的授權](credits.zh-TW.md#授權)。
++
++## 從提示詞到影片
++
++`scripts/generate.py` 呼叫 `generate_cli.py`；它讀完開關，就交給 `pipeline.py` 裡的 `MiniMaxH3Pipeline`。下面是這個 pipeline 跑一次的經過，虛線框的步驟只在你要求時才跑。
++
++```mermaid
++flowchart TD
++  input["<b>提示詞</b>、圖片、錄音<br/>generate_cli.py"]
++  text["<b>文字編碼器</b><br/>text_encoder.py"]
++  cond["<b>圖片和錄音轉成 latent</b><br/>video_vae.py、audio_vae.py"]
++  sound["<b>先做聲音</b><br/>pipeline.py、--sound-lora"]
++  steps["<b>DiT 的每一步</b><br/>畫面和聲音一起<br/>dit.py，50 個 block 由 streaming.py 載入"]
++  adec["<b>聲音解碼器</b><br/>audio_vae.py"]
++  vdec["<b>畫面解碼器</b><br/>video_vae.py"]
++  file["<b>MP4 和 WAV</b><br/>stream_mux.py 或 media.py，ffmpeg"]
++  label["<b>AI 標示</b><br/>ai_label.py、--ai-label"]
++  input --> text --> cond --> sound --> steps --> adec --> vdec --> file --> label
++  classDef opt stroke-dasharray: 5 5
++  class cond,sound,label opt
++```
++
++DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就算每個只用 8 bit 也放不進 24 GB。所以每個 `--profile` 和兩個預設組合走的都是低記憶體路線：記憶體裡一次只放一個部分，釋放之後才載入下一個。
++
++| 階段 | 記憶體裡有什麼 | 快速路徑在這裡做什麼 |
++|---|---|---|
++| **文字編碼器** | 50 層裡的一層 | GPU 在算時先讀好後面兩層（`--text-encoder-fast-stream`） |
++| **圖片、錄音** | 只有畫面模型的編碼器那一半（0.7 GB），或聲音模型 | 預設組合沒有做什麼；[更快的編碼](optimizations.zh-TW.md#開關)要另外開 |
++| **開始之前** | 330 億個參數裡有 130 億個只跟雜訊程度有關，換成一張表（`adaln.py`） | 直接從磁碟讀這張表（`--adaln-disk-cache`） |
++| **先做聲音** | 和下一列相同，換成 4 步 LoRA | 只有 `clean-24gb`：旁邊放一段很小、之後丟掉的影片，跑四次很短的前向 |
++| **每一步** | 50 個 block 裡的一個；快速路徑再加上下一個 block 的 int8 權重（`--w8a8-prefetch`），以及最多 6 GB 重複使用的緩衝區（`--dit-cache-mb`） | 前向從四次變兩次（`--turbo-lora`、`--steps`）；除了權重，激活值也用 int8（`w8a8.py`）；幾個運算合成一次 Metal 運算（`lora_fused.py`）；`fast-24gb` 的第一次前向用小畫布（`latent_resize.py`） |
++| **聲音解碼器** | 聲音模型 | 激活函數改用 Metal 核心（`audio_activation_metal.py`）；響度調到 -16 LUFS（`loudness.py`） |
++| **畫面解碼器** | 畫面模型的解碼器那一半 | int8（`vae_w8a8.py`）、圖塊重疊較少、轉好的權重存在磁碟（`--video-vae-param-cache`） |
++| **寫檔** | 沒有模型 | 解碼下一段畫面時，ffmpeg 就收下已完成的那一段（`--stream-mux`） |
++
++- **記憶體比較大：** `--dit-resident-gb N` 讓用過的 block 留在記憶體，最多 N GB。`--no-low-memory` 讓文字編碼器和兩個解碼器也一直載著；DiT 還是逐個 block 載入，除非再加 `--no-stream-blocks` 而且不用 LoRA。
++- **沒有 `--stream-mux` 時**，先解碼畫面，再解碼聲音，最後由 `media.py` 寫檔。
++- **一次做好幾支：** `generate.py` 每次都從頭開始；`scripts/generate_worker.py` 會讓一些部分在兩支影片之間留在記憶體（[常駐的 worker](clip-worker.md)，英文）。
++- **圖片**（P-Image-OSS）從 `image_pipeline.py` 走同一套 DiT 程式，文字編碼器和解碼器是它自己的。
++
++## 模組
++
++以下是 `minimax_h3_mlx/` 的全部檔案。想讀程式碼，從 `generate_cli.main` 開始，接著是 `MiniMaxH3Pipeline.__call__`，再來是 `dit.py` 和 `streaming.py`。
++
++| 命令列 | |
++|---|---|
++| `generate_cli.py` | `generate.py` 的所有開關、檢查，以及執行 |
++| `cli_presets.py` | `--preset`：包含的參數、量過的尺寸、各晶片的參數、缺檔檢查 |
++| `overhead.py` | 記住 DiT 前後各階段的開關 |
++| `worker.py`、`worker_server.py` | 一個行程做好幾支影片；同樣的事，走 Unix socket |
++| `forward_profile.py` | 各階段的時間，寫成 JSON（`--forward-profile-json`） |
++
++| Pipeline | |
++|---|---|
++| `pipeline.py` | 各階段的順序、先做聲音、草稿再精修、兩個解碼 |
++| `packing.py` | 把文字、圖片、聲音和影片排成一個序列，共用一個時鐘 |
++| `scheduler.py` | 雜訊程度和 Euler 步進，影片和聲音分開 |
++| `latent_resize.py` | 從第一步的小畫布放大到完整畫布（`--draft-upsample`） |
++| `clip_tail.py` | 從前一支影片的 latent 接下去（`--save-tail`、`--hold-tail`） |
++
++| 模型 | |
++|---|---|
++| `config.py` | 模型的各種尺寸 |
++| `dit.py` | diffusion transformer 本體 |
++| `text_encoder.py` | Qwen3-VL-32B 的前 50 層；有圖片時加上它的視覺部分 |
++| `adaln.py` | 取代 AdaLN 投影的那張表 |
++| `turbo_lora.py`、`native_turbo_lora.py` | 逐個 block 讀 LoRA：PEFT 檔，以及引擎自己的格式 |
++| `lora_fused.py`、`base_fused.py` | 幾個運算合成一次 Metal 運算：有 LoRA 的，和沒有 LoRA 的 |
++| `block_cache.py` | 跳過結果幾乎不變的 block（`--block-cache`；有損，預設組合不用） |
++
++| 權重與量化 | |
++|---|---|
++| `load.py` | 載入官方發布的權重 |
++| `streaming.py` | 逐個 block 載入 DiT，或把 block 留著 |
++| `selective_loading.py` | 從 safetensors 檔只讀需要的張量 |
++| `quantize.py`、`activation_quant.py` | 2 到 8 bit 的權重；用真實激活值校準的 INT8 |
++| `w8a8.py` | 在 GPU 的矩陣單元上做 int8 權重乘 int8 激活值 |
++
++| 解碼器 | |
++|---|---|
++| `video_vae.py` | 畫面和 latent 互轉，分圖塊處理 |
++| `vae_w8a8.py` | int8 的畫面解碼器 |
++| `fast_encoder.py` | 用矩陣乘法做的畫面編碼器（`--video-vae-encode-matmul`） |
++| `audio_vae.py`、`audio_activation_metal.py` | 聲音和 latent 互轉；它的激活函數做成 Metal 核心 |
++
++| 圖片（P-Image-OSS） | |
++|---|---|
++| `image_cli.py` | `generate_image.py` 的命令列 |
++| `image_pipeline.py` | 用同一個 DiT 做文字生圖和圖片編輯 |
++| `image_text_encoder.py`、`image_vae.py` | 它的 Qwen3-VL-4B 文字編碼器和解碼器 |
++
++| 聲音與影片檔 | |
++|---|---|
++| `media.py`、`stream_mux.py` | 寫 MP4 和 WAV：最後一次寫，或邊解碼邊寫 |
++| `media_input.py`、`media_tools.py` | 用 ffmpeg 讀錄音和影片；找出 ffmpeg 在哪 |
++| `loudness.py` | 整段聲音用同一個增益（`--audio-loudness-lufs`） |
++| `picture_tone.py`、`join_tone.py` | 讓顏色和第一張圖一致，或和前一支影片一致 |
++| `ai_label.py` | 把檔案標示為 AI 生成（`--ai-label`） |
++| `media_metrics.py` | 比較兩支做好的影片；生成時不用 |
++
++| 授權、下載、檢查 | |
++|---|---|
++| `license_gate.py` | 下載權重或建構權重檔之前，先問你是否同意模型授權 |
++| `asset_manager.py`、`asset_preflight.py` | 下載並驗證權重；檢查本機檔案的標頭 |
++| `doctor.py`、`cleanroom_smoke.py` | 檢查安裝；檢查裝好的套件寫得出 MP4 |
++
++| 實驗，生成時不用 | |
++|---|---|
++| `macsol_reference.py`、`macsol_metal.py` | 一種稀疏注意力，後來沒有做成開關 |
++| `block_local_reshard.py` | block 的另一種檔案排法 |
++
++建構權重、量測和檢查用的腳本：[scripts/README.md](../scripts/README.md)（英文）。
++
++## 預設組合與開關
++
++預設組合就是一串普通的開關。你自己加的開關優先，`--print-argv` 會印出最後的指令。兩個預設組合都只跑量過的那一種情況：文字生成影片、864x480、5 秒。差別在這裡：
++
++| | `--preset fast-24gb` | `--preset clean-24gb` |
++|---|---|---|
++| 適合 | 快點看到影片 | 有人臉的影片 |
++| 兩步畫面的第一步 | 448x256 | 完整的 864x480，加 `--draft-carry-noise` |
++| 2 步 LoRA 的強度 | 1.0 | 0.7 |
++| 聲音 | 多跑一步不含畫面的，`--audio-extra-steps 1` | 先用 4 步 LoRA 做好，`--sound-lora` |
++| M6，24 GB（2026-12-25） | 84.5 秒 | 132 秒 |
++| M5 Ultra，256 GB（2026-12-26） | 19.1 秒 | 27.7 秒 |
++
++時間是 v0.4.0 的三次中位數，每台 Mac 在同一工作階段裡輪流跑兩個預設組合（[M6](data/m6-clean-preset.json)、[M5 Ultra](data/m5-ultra-clean-preset.json)）。
++
++跟速度有關的開關分兩種。
++
++**輸出相同：** 開或不開，MP4 和 WAV 都是同一個檔案，每個位元組都一樣。它們只改變計算的方式：
++
++- 讀檔與快取：`--text-encoder-fast-stream`、`--adaln-disk-cache`、`--w8a8-prefetch`、`--dit-cache-mb`、`--dit-resident-gb`、`--video-vae-decoder-only`、`--video-vae-param-cache`
++- DiT：`--lora-fused-*`、`--w8a8-fused-*`、`--base-fused-kernels`、`--sdpa-out-concat`、`--adaln-affine-metal`、`--w8a8-tile`、`--w8a8-fc2-split-k`、`--sdpa-serial-heads` 和它的 `-min-rows`
++- 解碼與寫檔：`--audio-fast-activation`、`--stream-mux`、`--video-vae-no-block-eval`、`--video-vae-one-pass-kernels`、`--video-vae-gemm-tile`、`--video-vae-gpu-post`，以及搭配 int8 解碼器的 `--video-vae-batch-tiles`
++
++**有損：** 影片會不一樣。原始的 4 步指令（Turbo v4 LoRA，在完整畫布上跑四次前向）本來就用量化過的權重：INT8 的 DiT、4-bit 文字編碼器、bfloat16 畫面解碼器。兩個預設組合再往下走，所以相對它都是有損的：
++
++- 步數較少，換 LoRA 或降低強度：`--steps`、`--turbo-lora`、`--turbo-lora-scale`、`--audio-extra-steps`、`--sound-lora`
++- 第一步用較小的畫布，只有 `fast-24gb`：`--draft-resolution`、`--draft-upsample`
++- 除了 int8 權重，激活值也用 int8：`--w8a8-weights`、`--video-vae-w8a8`
++- 捨入不同：`--fc2-split-k`、`--video-vae-fast-qk-norm`
++- 圖塊不同：`--video-vae-decode-overlap`、`--video-vae-tight-tiles`
++- 聲音調大或調小：`--audio-loudness-lufs`
++
++預設組合最後面那幾個開關，以及它在 M6 或 M5 Ultra 上多加的，都屬於第一種：跑得更快，檔案不變。
++
++開關的說明在哪裡：`python scripts/generate.py --help` 列出全部；輸出不變的會寫「same output」或「bit-identical」。跟速度有關的開關做什麼、省多少，在[開關](optimizations.zh-TW.md#開關)；有損的開關代價是什麼，在[品質](quality.zh-TW.md)。
++
++## 怎麼證明一項改動
++
++1. **輸出相同要看雜湊。** 開和不開，MP4 和 WAV 的 md5 都要一樣。`tests/` 裡的測試用不需權重的小模型比對各個部分。
++2. **時間要輪流量。** 同一台 Mac、同一工作階段，先暖機，新舊指令輪流跑，取中位數。倍數只用同一工作階段的時間算。每次執行的紀錄在 `docs/data/`，方法在[測速與方法](bench-method.zh-TW.md#方法)。
++3. **有損的改動要看過。** 和同一個模型、同一個 seed、不走捷徑的結果比：銳利度、動態和閃爍有上下限，語音有評分，影片要有人看過（[如何評判品質](quality.zh-TW.md#如何評判品質)）。新的尺寸要通過這一關，並在 24 GB 的 Mac 上量過，才會進預設組合。
++4. **每種晶片都要量。** 對 M5 Ultra 有用的，可能讓 M6 變慢。要在那種晶片上實際跑過、確定變快，預設組合才會給它自己的開關（`cli_presets.py` 裡的 `CHIP_FLAGS`）。目前有 M6 和 M5 Ultra。
++
++---
++
++[腳本](../scripts/README.md)（英文）· [最佳化](optimizations.zh-TW.md) · [品質](quality.zh-TW.md) · [排錯](troubleshooting.zh-TW.md)

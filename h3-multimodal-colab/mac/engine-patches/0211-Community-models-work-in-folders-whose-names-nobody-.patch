@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:37:39 +0800
+Subject: [PATCH] Community models: work in folders whose names nobody types,
+ so a transformer.old that was moved away by hand stays
+
+The script told people to move a foreign folder away, and deleted it in the next run if they called it <part>.old.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ scripts/convert_community_model.py    | 16 +++++++++++-----
+ tests/test_convert_community_model.py | 21 +++++++++++++++++----
+ 2 files changed, 28 insertions(+), 9 deletions(-)
+
+diff --git a/scripts/convert_community_model.py b/scripts/convert_community_model.py
+index e1fc99a..05e61a1 100644
+--- a/scripts/convert_community_model.py
++++ b/scripts/convert_community_model.py
+@@ -752,17 +752,23 @@ def made_by_us(folder: Path) -> str | None:
+     return (note.get("title") or note.get("file") or "unknown") if isinstance(note, dict) and note else None
+ 
+ 
++def beside(folder: Path, what: str) -> Path:
++    """Our own folder for the time of the work, "new" or "old". Nobody types this name, so the next run may delete what a
++    killed one left; a ``transformer.old`` that somebody keeps there stays."""
++    return folder.with_name(f".{folder.name}.convert-community-model-{what}")
++
++
+ @contextlib.contextmanager
+ def building(*folders: Path):
+-    """Work in ``<folder>.partial``; all of them take their places together at the end, none after an error."""
+-    partial = [f.with_name(f.name + ".partial") for f in folders]
++    """Work beside the folders; all of them take their places together at the end, none after an error."""
++    partial = [beside(f, "new") for f in folders]
+     for p in partial:
+         shutil.rmtree(p, ignore_errors=True)
+         p.mkdir(parents=True)
+     try:
+         yield partial
+         for p, folder in zip(partial, folders):
+-            old = folder.with_name(folder.name + ".old")
++            old = beside(folder, "old")
+             shutil.rmtree(old, ignore_errors=True)
+             if folder.is_symlink():
+                 folder.unlink()
+@@ -910,9 +916,9 @@ def main(argv: list[str] | None = None) -> int:
+     title = preset["title"] if preset and all(wanted[p] == preset[p] for p in PARTS) else " + ".join(filter(None, parts.values()))
+     with one_at_a_time(root):
+         for part in (*PARTS, "w8a8"):  # what a run that was killed left behind
+-            shutil.rmtree(root / f"{part}.partial", ignore_errors=True)
++            shutil.rmtree(beside(root / part, "new"), ignore_errors=True)
+             if (root / part).exists():
+-                shutil.rmtree(root / f"{part}.old", ignore_errors=True)
++                shutil.rmtree(beside(root / part, "old"), ignore_errors=True)
+         free = shutil.disk_usage(there).free
+         if need > free - 2e9:
+             stop(f"not enough disk: {gb(need)} needed, {gb(free)} free")
+diff --git a/tests/test_convert_community_model.py b/tests/test_convert_community_model.py
+index 3797573..6785f95 100644
+--- a/tests/test_convert_community_model.py
++++ b/tests/test_convert_community_model.py
+@@ -176,7 +176,7 @@ def test_everything_but_the_projections_stays_as_it_is(world):
+     assert json.loads((world.out / "set.json").read_text()) == {
+         "format": ccm.SET_FORMAT, "name": "mine", "title": "tiny_bf16",
+         "parts": {"transformer": "tiny_bf16", "text_encoder": None, "p-image": None}}
+-    assert not list(world.out.glob("*.partial")) and not list(world.out.glob("*.old"))
++    assert sorted(p.name for p in world.out.iterdir()) == ["set.json", "transformer", "w8a8"]
+ 
+ 
+ def test_the_engine_refuses_a_store_of_another_model(world):
+@@ -244,6 +244,19 @@ def test_a_folder_somebody_put_there_is_not_touched(world, part):
+     assert own.read_bytes() == b"mine" and [p.name for p in world.out.iterdir()] == [part]
+ 
+ 
++def test_a_folder_that_was_moved_away_on_the_same_level_stays(world):
++    """What "Move it away" leads to: the next names one thinks of, beside the set's own folders."""
++    own = [world.out / f"{part}.{end}" / "my.safetensors" for part in ("transformer", "w8a8") for end in ("old", "partial", "bak")]
++    for file in own:
++        file.parent.mkdir(parents=True)
++        file.write_bytes(b"mine")
++    other = world.tmp / "other_bf16.safetensors"
++    mx.save_safetensors(str(other), {k: v + 1 if k.endswith("k_norm.weight") else v for k, v in world.comfy.items()})
++    for file in (world.file, world.file, other):  # made, there already, replaced
++        assert run(world, "--dit", file) == 0
++        assert all(f.read_bytes() == b"mine" for f in own)
++
++
+ def test_a_set_made_from_another_file_is_replaced_and_said_so(world, capsys):
+     assert run(world, "--dit", world.file) == 0
+     other = world.tmp / "other_bf16.safetensors"
+@@ -335,13 +348,13 @@ def test_downloads_that_go_to_another_disk_do_not_count(world, hub, monkeypatch)
+ 
+ 
+ def test_a_killed_run_does_not_take_the_space_of_the_next_one(world, monkeypatch):
+-    left = world.out / "transformer.partial" / "block.safetensors"
++    left = ccm.beside(world.out / "transformer", "new") / "block.safetensors"
+     left.parent.mkdir(parents=True)
+     left.write_bytes(b"x")
+     monkeypatch.setattr(ccm.shutil, "disk_usage", lambda p: type("U", (), {"free": 1 if left.exists() else 10 ** 12}))
+     assert run(world, "--dit", world.file, "--dry-run") == 0 and left.exists()
+     assert run(world, "--dit", world.file) == 0
+-    old = world.out / "w8a8.old"  # killed after the new folder took its place, before the old one was gone
++    old = ccm.beside(world.out / "w8a8", "old")  # killed after the new folder took its place, before the old one was gone
+     old.mkdir()
+     assert run(world, "--dit", world.file) == 0 and not old.exists()
+ 
+@@ -387,7 +400,7 @@ def test_a_dead_line_is_an_error_not_a_gap(world, hub, monkeypatch):
+ 
+     monkeypatch.setattr(ccm.urllib.request, "urlopen", short)
+     assert "download of tiny_bf16.safetensors failed" in error(world, "--dit", "tiny")
+-    assert not (world.out / "transformer").exists() and not list(world.out.glob("*.partial"))
++    assert [p.name for p in world.out.iterdir()] == ["set.json"]
+ 
+ 
+ def test_a_server_that_sends_whole_files_is_refused(world, hub, monkeypatch):

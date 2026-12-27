@@ -1,0 +1,569 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:40:22 +0800
+Subject: [PATCH] Docs: community models, what they are and how to convert them
+
+One page in three languages: the video model and the two text encoders the script knows, by whom, under which licence, what is
+downloaded and written, the command to use them with, and what was measured and what was not. The licence table has a row for
+each.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.ja.md                   |   2 +-
+ README.md                      |   2 +-
+ README.zh-CN.md                |   2 +-
+ README.zh-TW.md                |   2 +-
+ docs/community-models.md       | 101 +++++++++++++++++++++++++++++++++
+ docs/community-models.zh-CN.md |  89 +++++++++++++++++++++++++++++
+ docs/community-models.zh-TW.md |  89 +++++++++++++++++++++++++++++
+ docs/conversion.md             |   3 +-
+ docs/conversion.zh-CN.md       |   3 +-
+ docs/conversion.zh-TW.md       |   3 +-
+ docs/credits.md                |  10 +++-
+ docs/credits.zh-CN.md          |  10 +++-
+ docs/credits.zh-TW.md          |  10 +++-
+ docs/troubleshooting.md        |   2 +-
+ docs/troubleshooting.zh-CN.md  |   2 +-
+ docs/troubleshooting.zh-TW.md  |   2 +-
+ tests/test_docs_links.py       |   2 +-
+ 17 files changed, 314 insertions(+), 20 deletions(-)
+ create mode 100644 docs/community-models.md
+ create mode 100644 docs/community-models.zh-CN.md
+ create mode 100644 docs/community-models.zh-TW.md
+
+diff --git a/README.ja.md b/README.ja.md
+index d038ec0..3d79b98 100644
+--- a/README.ja.md
++++ b/README.ja.md
+@@ -78,7 +78,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ | キーフレーム、参照素材（英語） | [キーフレーム](docs/keyframes.md) · [参照と延長](docs/references.md)（既知の問題：横に流れる） · [24 GB の動画モード](docs/apple-m6-24gb.md) |
+ | セリフ音声、リップシンク（英語） | [セリフ音声](docs/voice.md) · [リップシンク](docs/lip-sync.md) · [スイッチ](docs/audio-jobs.md) |
+ | 画像の生成と編集（英語） | [画像](docs/image.md) · [画像編集](docs/image-edit.md) · [スイッチ](docs/p-image.md) |
+-| フル精度、INT8、変換（英語） | [フル精度（BF16）](docs/bf16.md) · [INT8 ルート](docs/int8.md) · [変換ツール](docs/conversion.md) |
++| フル精度、INT8、変換（英語） | [フル精度（BF16）](docs/bf16.md) · [INT8 ルート](docs/int8.md) · [変換ツール](docs/conversion.md) · [コミュニティモデル](docs/community-models.md) |
+ | 問題の解決、クレジット（英語） | [トラブルシューティング](docs/troubleshooting.md) · [クレジットとライセンス](docs/credits.md) |
+ 
+ ## 報告
+diff --git a/README.md b/README.md
+index e0226d1..553e4ed 100644
+--- a/README.md
++++ b/README.md
+@@ -76,7 +76,7 @@ This repository is the engine. Two other projects run it and name the engine ver
+ | Animate keyframes, use references | [Keyframes](docs/keyframes.md) · [References and extend](docs/references.md) (known issue: sideways drift) · [video modes on 24 GB](docs/apple-m6-24gb.md) |
+ | Make voice lines, lip-sync | [Voice lines](docs/voice.md) · [Lip-sync](docs/lip-sync.md) · [switches](docs/audio-jobs.md) |
+ | Make or edit images | [Images](docs/image.md) · [Image edits](docs/image-edit.md) · [switches](docs/p-image.md) |
+-| Run full precision, INT8, conversions | [Full precision (BF16)](docs/bf16.md) · [INT8 route](docs/int8.md) · [Conversion tools](docs/conversion.md) |
++| Run full precision, INT8, conversions | [Full precision (BF16)](docs/bf16.md) · [INT8 route](docs/int8.md) · [Conversion tools](docs/conversion.md) · [Community models](docs/community-models.md) |
+ | Fix a problem, see credits | [Troubleshooting](docs/troubleshooting.md) · [Credits and licence](docs/credits.md) |
+ 
+ ## Report
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 943b165..60e597e 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -76,7 +76,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ | 用关键帧、参考素材 | [关键帧](docs/keyframes.zh-CN.md) · [参考素材与续写](docs/references.zh-CN.md)（已知问题：横向漂移） · [24 GB 视频模式](docs/apple-m6-24gb.md)（英文） |
+ | 做配音、对口型 | [配音](docs/voice.zh-CN.md) · [对口型](docs/lip-sync.zh-CN.md) · [开关](docs/audio-jobs.md)（英文） |
+ | 生成或编辑图片 | [图片](docs/image.zh-CN.md) · [图片编辑](docs/image-edit.zh-CN.md) · [开关](docs/p-image.md)（英文） |
+-| 跑满精度、INT8、转换 | [满精度（BF16）](docs/bf16.zh-CN.md) · [INT8 路线](docs/int8.zh-CN.md) · [转换工具](docs/conversion.zh-CN.md) |
++| 跑满精度、INT8、转换 | [满精度（BF16）](docs/bf16.zh-CN.md) · [INT8 路线](docs/int8.zh-CN.md) · [转换工具](docs/conversion.zh-CN.md) · [社区模型](docs/community-models.zh-CN.md) |
+ | 解决问题、看致谢 | [排错](docs/troubleshooting.zh-CN.md) · [致谢与许可](docs/credits.zh-CN.md) |
+ 
+ ## 反馈
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 4d8c61c..f3d9d26 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -76,7 +76,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ | 用關鍵影格、參考素材 | [關鍵影格](docs/keyframes.zh-TW.md) · [參考素材與延伸](docs/references.zh-TW.md)（已知問題：橫向漂移） · [24 GB 影片模式](docs/apple-m6-24gb.md)（英文） |
+ | 做配音、對嘴 | [配音](docs/voice.zh-TW.md) · [對嘴到錄音](docs/lip-sync.zh-TW.md) · [開關](docs/audio-jobs.md)（英文） |
+ | 生成或編輯圖片 | [圖片](docs/image.zh-TW.md) · [圖片編輯](docs/image-edit.zh-TW.md) · [開關](docs/p-image.md)（英文） |
+-| 跑滿精度、INT8、轉換 | [滿精度（BF16）](docs/bf16.zh-TW.md) · [INT8 路線](docs/int8.zh-TW.md) · [轉換工具](docs/conversion.zh-TW.md) |
++| 跑滿精度、INT8、轉換 | [滿精度（BF16）](docs/bf16.zh-TW.md) · [INT8 路線](docs/int8.zh-TW.md) · [轉換工具](docs/conversion.zh-TW.md) · [社群模型](docs/community-models.zh-TW.md) |
+ | 解決問題、看致謝 | [排錯](docs/troubleshooting.zh-TW.md) · [致謝與授權](docs/credits.zh-TW.md) |
+ 
+ ## 回報
+diff --git a/docs/community-models.md b/docs/community-models.md
+new file mode 100644
+index 0000000..ab45e05
+--- /dev/null
++++ b/docs/community-models.md
+@@ -0,0 +1,101 @@
++[Home](../README.md) / [Full precision and INT8](../README.md#tasks) / Community models · English · [繁體中文](community-models.zh-TW.md) · [简体中文](community-models.zh-CN.md)
++
++# Community models
++
++Commands on this page run from the repository root.
++
++Other people publish their own versions of the H3 video model and of its text encoders, as files for ComfyUI. This page
++converts such a file on your Mac into the folders this engine reads. We host none of these weights: you download them
++from their authors, and `scripts/convert_community_model.py` checks and converts them while they come in.
++
++## The models the script knows
++
++| Name | What it is | By | Licence as published |
++|---|---|---|---|
++| `singularity-v3` | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3), the video model: MiniMax's Ref2VA model trained further, with the four big projections of blocks 25 to 49 taken from FL2VA | DataifyResearch | the MiniMax H3 Community License file, the same text as MiniMax's (no licence tag on the page) |
++| `qwen3-vl-32b-heretic` | [Qwen3-VL-32B Ultra Heretic for H3](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot), the text encoder of clips: Qwen3-VL-32B-Instruct edited by [llmfan46](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) with the tool Heretic; the page says what was changed | ethanfel | Apache-2.0 |
++| `qwen3-vl-4b-heretic` | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic), the same kind of edit of the smaller model that the text encoder of [P-Image-OSS](image.md) comes from | DreamFast | Apache-2.0 |
++
++The set `v3` is all three. Each file is pinned by commit, size and sha256 in the script; `--list` prints them.
++
++Singularity V3 is derived from MiniMax-H3, so the MiniMax H3 Community License, with its territories and its Acceptable
++Use Policy, applies to it as to the official model; its author says so too. The same licence covers P-Image-OSS and the
++official parts every set uses. The script asks for your acceptance like every other builder. See
++[Credits and licence](credits.md#license).
++
++## Convert
++
++After [installation](install.md); the picture encoder also needs [P-Image-OSS](image.md). First look, then convert:
++
++```bash
++python scripts/convert_community_model.py v3 --dry-run
++python scripts/convert_community_model.py v3
++```
++
++| Part | Download | On disk afterwards |
++|---|---|---|
++| video model (`transformer`, `w8a8`) | 66.3 GB | 47.0 GB |
++| text encoder of clips (`text_encoder`) | 51.5 GB | 14.2 GB |
++| text encoder of pictures (`p-image`) | 8.9 GB, and 8.9 GB of Qwen3-VL-4B-Instruct to compare with | 2.2 GB, the rest are links to P-Image-OSS |
++
++Only the result is written; the downloads are not kept (`--keep-original DIR` keeps them). A file whose sha256 is not the
++published one stops the run and changes nothing. A run that broke off goes on with the parts that are not there yet, and
++on a slow line you can fetch a file with `hf download` first and give its path. It runs on the CPU. By calculation it holds
++about 6 GB in memory.
++
++Leave a part official, or take another file:
++
++```bash
++python scripts/convert_community_model.py v3 --image-encoder official
++python scripts/convert_community_model.py mine --dit my_h3_bf16.safetensors
++python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.safetensors
++```
++
++The file has to be a whole H3 video model, a Qwen3-VL-32B text encoder or a Qwen3-VL-4B one, in BF16, FP16 or FP32.
++INT8, FP8 and GGUF files and pruned models are refused with the reason. For a file that is not in the list, read its page
++for the licence first: the script cannot know it.
++
++The result is `models/community/<name>/`, with a `SOURCE.json` in every folder that names the file, its commit and its
++sha256, and a `set.json` that says which parts the set has.
++
++## Use
++
++Four options change against the official model; everything else stays. A clip from text:
++
++```bash
++python scripts/generate.py 'A red fox trots through fresh snow at dawn, its breath steaming.' \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/community/v3/transformer --w8a8-weights models/community/v3/w8a8 \
++  --text-encoder models/community/v3/text_encoder --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --steps 9 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --resolution 864x480 --duration 5 --output out.mp4
++```
++
++- V3 descends from the Ref2VA model, so the same two folders also run clips with references: put them into the commands of
++  [References and extend](references.md), with the Ref2V adapter named there.
++- Always give `--transformer` and `--w8a8-weights` of the same model. The engine refuses two that do not belong together,
++  and a converted model without its store.
++- Pictures: `--p-image models/community/v3/p-image` with `python -m minimax_h3_mlx.image_cli`. The picture model itself stays P-Image-OSS.
++- The adapters were trained for the official models. With V3, Turbo v4 at 8 forwards (`--steps 9`) and the Ref2V
++  adapter at 4 (`--steps 5`) have been in use; the three-forward adapter for clips from a picture has not been compared on it.
++
++## What was measured
++
++On an M5 Ultra with 256 GB, one run each, 2026-12-23 and 24, the agent skill's commands with
++`--memory-limit-gb 32 --dit-resident-gb 24 --sdpa-serial-heads 0`:
++
++| Clip with V3 | Time per step |
++|---|---|
++| one reference picture, 704x1280, 124 frames, 4 forwards | 46.1 s (51.1 s without these three options), 236 s for the clip |
++| from text, 480x864, 124 frames, 8 forwards | 22.8 s (25.0 s without them) |
++
++- The conversion: rows of four blocks and of both text encoders, computed by this script from the published files, are bit for
++  bit those of the weights these clips were made with (99 comparisons).
++- **Not measured: whether V3 looks better than the official model, and V3 on a 24 GB Mac.** V3's author compared six pairs of clips
++  against Ref2VA with a language model as the judge: 3.22 against 3.06 of 5 on average, better in motion, look and sound, worse
++  in staying true to the reference (3.00 against 3.42) and in stability (2.75 against 3.08). Those are the author's numbers.
++
++---
++
++← Prev: [Conversion tools](conversion.md) · Next: [Troubleshooting](troubleshooting.md) →
+diff --git a/docs/community-models.zh-CN.md b/docs/community-models.zh-CN.md
+new file mode 100644
+index 0000000..9aca31a
+--- /dev/null
++++ b/docs/community-models.zh-CN.md
+@@ -0,0 +1,89 @@
++[首页](../README.zh-CN.md) / [满精度与 INT8](../README.zh-CN.md#任务) / 社区模型 · [English](community-models.md) · [繁體中文](community-models.zh-TW.md) · 简体中文
++
++# 社区模型
++
++本页命令都在仓库根目录运行。
++
++有人把自己调整过的 H3 视频模型或文本编码器，以 ComfyUI 用的文件公开发布。这一页说明怎么在你的 Mac 上，把这样的文件转成本引擎读取的文件夹。
++我们不提供任何权重：你直接从作者那里下载，`scripts/convert_community_model.py` 一边下载、一边检查并转换。
++
++## 脚本认识的模型
++
++| 名称 | 是什么 | 作者 | 作者公布的许可证 |
++|---|---|---|---|
++| `singularity-v3` | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3)，视频模型：MiniMax 的 Ref2VA 模型再训练，其中 25 到 49 块的四个大投影换成 FL2VA 的 | DataifyResearch | 附 MiniMax H3 Community License，与 MiniMax 的原文相同（页面上没有许可证标签） |
++| `qwen3-vl-32b-heretic` | [Qwen3-VL-32B Ultra Heretic for H3](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot)，视频用的文本编码器：[llmfan46](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) 用 Heretic 这个工具修改过的 Qwen3-VL-32B-Instruct；改了什么见该页 | ethanfel | Apache-2.0 |
++| `qwen3-vl-4b-heretic` | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic)，用同一个工具修改的小模型；[P-Image-OSS](image.zh-CN.md) 的文本编码器就来自这个小模型的原版 | DreamFast | Apache-2.0 |
++
++`v3` 这一组就是以上三个。每个文件都在脚本里固定了 commit、大小与 sha256，`--list` 会列出来。
++
++Singularity V3 衍生自 MiniMax-H3，所以和官方模型一样适用 MiniMax H3 Community License，包括其中的适用地区与可接受使用政策；作者自己也这样写。
++P-Image-OSS 和每一组都会用到的官方部分也是同一份许可证。这个脚本和其他构建工具一样，会先请你接受许可证。见[致谢与许可](credits.zh-CN.md#许可证)。
++
++## 转换
++
++先完成[安装](install.zh-CN.md)；图片用的编码器还需要 [P-Image-OSS](image.zh-CN.md)。先看一次数字，再转换：
++
++```bash
++python scripts/convert_community_model.py v3 --dry-run
++python scripts/convert_community_model.py v3
++```
++
++| 部分 | 下载 | 转换后占用 |
++|---|---|---|
++| 视频模型（`transformer`、`w8a8`） | 66.3 GB | 47.0 GB |
++| 视频的文本编码器（`text_encoder`） | 51.5 GB | 14.2 GB |
++| 图片的文本编码器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用来比对 | 2.2 GB，其余是指向 P-Image-OSS 的链接 |
++
++磁盘上只写入结果，下载的文件不保留（加上 `--keep-original DIR` 才保留）。sha256 和公布的不同时，整个运行会停下，什么都不改。
++中断过的话，再运行一次就会接着做还没有的部分；网络慢时，可以先用 `hf download` 下载文件，再把路径交给它。
++转换用 CPU 运行，按计算大约需要 6 GB 内存。
++
++某一部分想保持官方版本，或想用别的文件：
++
++```bash
++python scripts/convert_community_model.py v3 --image-encoder official
++python scripts/convert_community_model.py mine --dit my_h3_bf16.safetensors
++python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.safetensors
++```
++
++文件必须是完整的 H3 视频模型、Qwen3-VL-32B 文本编码器或 Qwen3-VL-4B 文本编码器，精度为 BF16、FP16 或 FP32。
++INT8、FP8、GGUF 文件和删减过的模型会被拒绝，并说明原因。不在列表上的文件，请先到它的页面看许可证：脚本无从得知。
++
++结果放在 `models/community/<名称>/`，每个文件夹里有一份 `SOURCE.json`，写明来源文件、commit 与 sha256；`set.json` 则写明这一组有哪些部分。
++
++## 使用
++
++和官方模型相比只换四个选项，其他照旧。纯文本生成视频：
++
++```bash
++python scripts/generate.py 'A red fox trots through fresh snow at dawn, its breath steaming.' \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/community/v3/transformer --w8a8-weights models/community/v3/w8a8 \
++  --text-encoder models/community/v3/text_encoder --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --steps 9 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --resolution 864x480 --duration 5 --output out.mp4
++```
++
++- V3 来自 Ref2VA 模型，所以同样两个文件夹也能跑有参考素材的视频：把它们放进[参考素材与续写](references.zh-CN.md)的命令，搭配那里写的 Ref2V 适配器。
++- `--transformer` 和 `--w8a8-weights` 一定要用同一个模型的。两者不是同一组，或转换后的模型没有搭配它的权重时，引擎会拒绝运行。
++- 图片：`python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。图片模型本身仍是 P-Image-OSS。
++- 适配器都是用官方模型训练的。搭配 V3 实际用过的是 8 次前向的 Turbo v4（`--steps 9`）和 4 次前向的 Ref2V 适配器（`--steps 5`）；从图片开始的视频所用的 3 次前向适配器，还没有在 V3 上比较过。
++
++## 测过什么
++
++M5 Ultra 256 GB，各跑一次，2026-12-23 与 24 日，用 AI agent skill 的命令，加上 `--memory-limit-gb 32 --dit-resident-gb 24 --sdpa-serial-heads 0`：
++
++| 用 V3 生成的视频 | 每步时间 |
++|---|---|
++| 一张参考图，704x1280，124 帧，4 次前向 | 46.1 秒（不加这三个选项为 51.1 秒），整段 236 秒 |
++| 纯文本，480x864，124 帧，8 次前向 | 22.8 秒（不加为 25.0 秒） |
++
++- 转换：用这个脚本从公布的文件算出四个块和两个文本编码器的部分数据行，和生成上述视频所用的权重逐位相同（99 项比对）。
++- **还没测：V3 的画面是否比官方模型好，以及 V3 在 24 GB Mac 上的表现。** V3 的作者用六组视频和 Ref2VA 比较，由语言模型评分：平均 3.22 对 3.06（满分 5），
++  动作、画面与声音较好，与参考图的一致性（3.00 对 3.42）和稳定度（2.75 对 3.08）较差。这些是作者自己的数字。
++
++---
++
++← 上一步：[转换工具](conversion.zh-CN.md) · 下一步：[排错](troubleshooting.zh-CN.md) →
+diff --git a/docs/community-models.zh-TW.md b/docs/community-models.zh-TW.md
+new file mode 100644
+index 0000000..a2ccdfe
+--- /dev/null
++++ b/docs/community-models.zh-TW.md
+@@ -0,0 +1,89 @@
++[首頁](../README.zh-TW.md) / [滿精度與 INT8](../README.zh-TW.md#任務) / 社群模型 · [English](community-models.md) · 繁體中文 · [简体中文](community-models.zh-CN.md)
++
++# 社群模型
++
++本頁指令都在儲存庫根目錄執行。
++
++有人把自己調整過的 H3 影片模型或文字編碼器，以 ComfyUI 用的檔案公開發布。這一頁說明怎麼在你的 Mac 上，把這樣的檔案轉成本引擎讀的資料夾。
++我們不提供任何權重：你直接從作者那裡下載，`scripts/convert_community_model.py` 一邊下載、一邊檢查並轉換。
++
++## 腳本認得的模型
++
++| 名稱 | 是什麼 | 作者 | 作者公布的授權 |
++|---|---|---|---|
++| `singularity-v3` | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3)，影片模型：MiniMax 的 Ref2VA 模型再訓練，其中 25 到 49 區塊的四個大投影換成 FL2VA 的 | DataifyResearch | 附 MiniMax H3 Community License，與 MiniMax 的原文相同（頁面上沒有授權標籤） |
++| `qwen3-vl-32b-heretic` | [Qwen3-VL-32B Ultra Heretic for H3](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot)，影片用的文字編碼器：[llmfan46](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) 用 Heretic 這個工具修改過的 Qwen3-VL-32B-Instruct；改了什麼見該頁 | ethanfel | Apache-2.0 |
++| `qwen3-vl-4b-heretic` | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic)，用同一個工具修改的小模型；[P-Image-OSS](image.zh-TW.md) 的文字編碼器就是從這個小模型的原版來的 | DreamFast | Apache-2.0 |
++
++`v3` 這一組就是以上三個。每個檔案都在腳本裡固定了 commit、大小與 sha256，`--list` 會列出來。
++
++Singularity V3 衍生自 MiniMax-H3，所以和官方模型一樣適用 MiniMax H3 Community License，包括其中的適用地區與可接受使用政策；作者自己也這樣寫。
++P-Image-OSS 和每一組都會用到的官方部分也是同一份授權。這支腳本和其他建構工具一樣，會先請你接受授權。見[致謝與授權](credits.zh-TW.md#授權)。
++
++## 轉換
++
++先完成[安裝](install.zh-TW.md)；圖片用的編碼器還需要 [P-Image-OSS](image.zh-TW.md)。先看一次數字，再轉換：
++
++```bash
++python scripts/convert_community_model.py v3 --dry-run
++python scripts/convert_community_model.py v3
++```
++
++| 部分 | 下載 | 轉換後佔用 |
++|---|---|---|
++| 影片模型（`transformer`、`w8a8`） | 66.3 GB | 47.0 GB |
++| 影片的文字編碼器（`text_encoder`） | 51.5 GB | 14.2 GB |
++| 圖片的文字編碼器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用來比對 | 2.2 GB，其餘是指向 P-Image-OSS 的連結 |
++
++磁碟上只寫入結果，下載的檔案不保留（加上 `--keep-original DIR` 才保留）。sha256 和公布的不同時，整個執行會停下，什麼都不改。
++中斷過的話，再執行一次就會接著做還沒有的部分；網路慢時，可以先用 `hf download` 下載檔案，再把路徑交給它。
++轉換用 CPU 執行，依計算大約需要 6 GB 記憶體。
++
++某一部分想維持官方版本，或想用別的檔案：
++
++```bash
++python scripts/convert_community_model.py v3 --image-encoder official
++python scripts/convert_community_model.py mine --dit my_h3_bf16.safetensors
++python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.safetensors
++```
++
++檔案必須是完整的 H3 影片模型、Qwen3-VL-32B 文字編碼器或 Qwen3-VL-4B 文字編碼器，精度為 BF16、FP16 或 FP32。
++INT8、FP8、GGUF 檔和刪減過的模型會被拒絕，並說明原因。不在清單上的檔案，請先到它的頁面看授權：腳本無從得知。
++
++結果放在 `models/community/<名稱>/`，每個資料夾裡有一份 `SOURCE.json`，寫明來源檔案、commit 與 sha256；`set.json` 則寫明這一組有哪些部分。
++
++## 使用
++
++和官方模型相比只換四個選項，其他照舊。純文字生成影片：
++
++```bash
++python scripts/generate.py 'A red fox trots through fresh snow at dawn, its breath steaming.' \
++  --checkpoint models/MiniMax-H3/FL2VA \
++  --transformer models/community/v3/transformer --w8a8-weights models/community/v3/w8a8 \
++  --text-encoder models/community/v3/text_encoder --vision-encoder models/MiniMax-H3/FL2VA/text_encoder \
++  --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --steps 9 \
++  --low-memory --stream-blocks --memory-pressure-guard --video-vae-dtype bfloat16 \
++  --resolution 864x480 --duration 5 --output out.mp4
++```
++
++- V3 來自 Ref2VA 模型，所以同樣兩個資料夾也能跑有參考素材的影片：把它們放進[參考素材與延伸](references.zh-TW.md)的指令，搭配那裡寫的 Ref2V 轉接器。
++- `--transformer` 和 `--w8a8-weights` 一定要用同一個模型的。兩者不是同一組，或轉換後的模型沒有搭配它的權重檔時，引擎會拒絕執行。
++- 圖片：`python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。圖片模型本身仍是 P-Image-OSS。
++- 轉接器都是用官方模型訓練的。搭配 V3 實際用過的是 8 次前向的 Turbo v4（`--steps 9`）和 4 次前向的 Ref2V 轉接器（`--steps 5`）；從圖片開始的影片所用的 3 次前向轉接器，還沒有在 V3 上比較過。
++
++## 測過什麼
++
++M5 Ultra 256 GB，各跑一次，2026-12-23 與 24 日，用 AI agent skill 的指令，加上 `--memory-limit-gb 32 --dit-resident-gb 24 --sdpa-serial-heads 0`：
++
++| 用 V3 生成的影片 | 每步時間 |
++|---|---|
++| 一張參考圖，704x1280，124 幀，4 次前向 | 46.1 秒（不加這三個選項為 51.1 秒），整段 236 秒 |
++| 純文字，480x864，124 幀，8 次前向 | 22.8 秒（不加為 25.0 秒） |
++
++- 轉換：用這支腳本從公布的檔案算出四個區塊和兩個文字編碼器的部分資料列，和生成上述影片所用的權重逐位元相同（99 項比對）。
++- **還沒測：V3 的畫面是否比官方模型好，以及 V3 在 24 GB Mac 上的表現。** V3 的作者用六組影片和 Ref2VA 比較，由語言模型評分：平均 3.22 對 3.06（滿分 5），
++  動作、畫面與聲音較好，與參考圖的一致性（3.00 對 3.42）和穩定度（2.75 對 3.08）較差。這些是作者自己的數字。
++
++---
++
++← 上一步：[轉換工具](conversion.zh-TW.md) · 下一步：[排錯](troubleshooting.zh-TW.md) →
+diff --git a/docs/conversion.md b/docs/conversion.md
+index 77b47ef..79a23b0 100644
+--- a/docs/conversion.md
++++ b/docs/conversion.md
+@@ -13,6 +13,7 @@ Every tool that builds or converts weights, and where its command is:
+ | `scripts/convert_comfy_lora_to_mlx.py` | Ref2V Turbo adapters in the engine's layout | [References and extend](references.md) |
+ | `scripts/build_stream_quant.py` | the 4-bit Ref2VA DiT for voice lines | [Voice lines](voice.md) |
+ | `scripts/fetch_p_image.py`, `scripts/build_p_image_w8a8.py` | P-Image-OSS weights and its merged W8A8 store | [Images](image.md) |
++| `scripts/convert_community_model.py` | a video model or text encoder that others published for ComfyUI, such as Singularity V3 | [Community models](community-models.md) |
+ | `scripts/convert_turbo_lora_to_mlx.py` | the native MLX Turbo-v4 adapter, from the original release | below |
+ 
+ ## 5. Reproducible Turbo conversion tool
+@@ -32,4 +33,4 @@ Conversion changes only the MLX packaging and index layout; it does not change t
+ 
+ ---
+ 
+-← Prev: [INT8 route](int8.md) · Next: [Troubleshooting](troubleshooting.md) →
++← Prev: [INT8 route](int8.md) · Next: [Community models](community-models.md) → · [Troubleshooting](troubleshooting.md)
+diff --git a/docs/conversion.zh-CN.md b/docs/conversion.zh-CN.md
+index 1772c60..a0b3e04 100644
+--- a/docs/conversion.zh-CN.md
++++ b/docs/conversion.zh-CN.md
+@@ -13,6 +13,7 @@
+ | `scripts/convert_comfy_lora_to_mlx.py` | 转成引擎格式的 Ref2V Turbo 适配器 | [参考素材与续写](references.zh-CN.md) |
+ | `scripts/build_stream_quant.py` | 配音用的 4-bit Ref2VA DiT | [配音](voice.zh-CN.md) |
+ | `scripts/fetch_p_image.py`、`scripts/build_p_image_w8a8.py` | P-Image-OSS 权重与合并的 W8A8 权重 | [图片](image.zh-CN.md) |
++| `scripts/convert_community_model.py` | 别人为 ComfyUI 发布的视频模型或文本编码器，例如 Singularity V3 | [社区模型](community-models.zh-CN.md) |
+ | `scripts/convert_turbo_lora_to_mlx.py` | 从原始版本转出的原生 MLX Turbo-v4 适配器 | 见下方 |
+ 
+ ## 5. 可复现的 Turbo 转换工具
+@@ -32,4 +33,4 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ 
+ ---
+ 
+-← 上一步：[INT8 路线](int8.zh-CN.md) · 下一步：[排错](troubleshooting.zh-CN.md) →
++← 上一步：[INT8 路线](int8.zh-CN.md) · 下一步：[社区模型](community-models.zh-CN.md) → · [排错](troubleshooting.zh-CN.md)
+diff --git a/docs/conversion.zh-TW.md b/docs/conversion.zh-TW.md
+index 1152fe7..4e4c272 100644
+--- a/docs/conversion.zh-TW.md
++++ b/docs/conversion.zh-TW.md
+@@ -13,6 +13,7 @@
+ | `scripts/convert_comfy_lora_to_mlx.py` | 轉成引擎格式的 Ref2V Turbo 轉接器 | [參考素材與延伸](references.zh-TW.md) |
+ | `scripts/build_stream_quant.py` | 配音用的 4-bit Ref2VA DiT | [配音](voice.zh-TW.md) |
+ | `scripts/fetch_p_image.py`、`scripts/build_p_image_w8a8.py` | P-Image-OSS 權重與合併的 W8A8 權重檔 | [圖片](image.zh-TW.md) |
++| `scripts/convert_community_model.py` | 別人為 ComfyUI 發布的影片模型或文字編碼器，例如 Singularity V3 | [社群模型](community-models.zh-TW.md) |
+ | `scripts/convert_turbo_lora_to_mlx.py` | 從原始版本轉出的原生 MLX Turbo-v4 轉接器 | 見下方 |
+ 
+ ## 5. 可重現的 Turbo 轉換工具
+@@ -32,4 +33,4 @@ python scripts/convert_turbo_lora_to_mlx.py \
+ 
+ ---
+ 
+-← 上一步：[INT8 路線](int8.zh-TW.md) · 下一步：[排錯](troubleshooting.zh-TW.md) →
++← 上一步：[INT8 路線](int8.zh-TW.md) · 下一步：[社群模型](community-models.zh-TW.md) → · [排錯](troubleshooting.zh-TW.md)
+diff --git a/docs/credits.md b/docs/credits.md
+index bc9a2ca..586a0a4 100644
+--- a/docs/credits.md
++++ b/docs/credits.md
+@@ -26,7 +26,7 @@
+ ## Licences of the linked models
+ 
+ Every Hugging Face repository this project links to, what it is used for and the licence it declares. "HF tag" is
+-the `license` field Hugging Face reported on 2026-12-22, copied as is (with `license_name` when the tag is `other`);
++the `license` field Hugging Face reported on 2026-12-22 (the four community models: 2026-12-27), copied as is (with `license_name` when the tag is `other`);
+ "none" means no tag or no file. "MiniMax text" is a LICENSE file identical to the MiniMax-H3 one (sha256
+ `59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44`), the text `scripts/accept_license.py` shows.
+ Nothing is mirrored here; every row links to its source.
+@@ -42,10 +42,14 @@ Nothing is mirrored here; every row links to its source.
+ | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | Ref2V Turbo 4-step v0.1 LoRA | `4b53a351` | `other` (minimax-h3-community-license-agreement; links the MiniMax-H3 LICENSE) | none |
+ | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) | P-Image-OSS image model | `e6030847` | `other` (minimax-h3-community-license-agreement) | LICENSE (MiniMax text), LICENSE-APACHE, NOTICE |
+ | [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) | P-Image-OSS LoRA | `177745a6` | `other` (minimax-h3-community-license-agreement) | LICENSE (MiniMax text), LICENSE-APACHE, NOTICE |
+-| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | base of the P-Image-OSS text encoder; linked, not downloaded | – | `apache-2.0` | none |
++| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | base of the P-Image-OSS text encoder; downloaded only to convert a community text encoder for pictures | `ebb281ec` | `apache-2.0` | none |
++| [DataifyResearch/Minimax-h3_Singularity_V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | Singularity V3, a video model you can choose and convert | `6a071b1c` | none | LICENSE (MiniMax text), NOTICE |
++| [ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) | text encoder of clips that you can choose and convert | `e8967f6a` | `apache-2.0` | none |
++| [llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) | the model that text encoder is made from; linked, not downloaded | – | `apache-2.0` | none |
++| [DreamFast/Qwen3-VL-4b-Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | text encoder of pictures that you can choose and convert | `d8af0c92` | `apache-2.0` | none |
+ | [pipenetwork/MiniMax-H3-MLX-4bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-4bit), [-6bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-6bit), [-8bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-8bit), [-bf16](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-bf16), [-f32](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-f32) | upstream MLX DiT stores (asset catalogue, upstream upload scripts) | 4bit `ca27876d`; others not pinned | `other` (minimax-h3-community-license) | LICENSE (MiniMax text) |
+ 
+-The tags are what each publisher declares. Apart from MiniMax-H3 itself and Qwen3-VL-4B, every repository above
++The tags are what each publisher declares. Apart from MiniMax-H3 itself and the Qwen3-VL models, every repository above
+ holds weights derived from MiniMax-H3: we treat these as Model Derivatives (section I.11 of the licence) and use them
+ under the MiniMax licence as well as their own tag; see [License](#license).
+ 
+diff --git a/docs/credits.zh-CN.md b/docs/credits.zh-CN.md
+index ceb5ed7..3ce4a1b 100644
+--- a/docs/credits.zh-CN.md
++++ b/docs/credits.zh-CN.md
+@@ -24,7 +24,7 @@
+ 
+ ## 链接模型的许可证
+ 
+-本项目链接到的每个 Hugging Face 仓库、用途和它声明的许可证。“HF 标签”是 Hugging Face 在 2026-12-22 返回的
++本项目链接到的每个 Hugging Face 仓库、用途和它声明的许可证。“HF 标签”是 Hugging Face 在 2026-12-22（四个社区模型为 2026-12-27）返回的
+ `license` 字段，原样照抄（标签是 `other` 时附上 `license_name`）；“无”表示没有标签或没有文件。“MiniMax 原文”是和
+ MiniMax-H3 完全相同的 LICENSE 文件（sha256 `59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44`），也就是 `scripts/accept_license.py` 显示的那份。这里不镜像任何文件，
+ 每一行都链接到出处。
+@@ -40,10 +40,14 @@ MiniMax-H3 完全相同的 LICENSE 文件（sha256 `59b99642b95ea21630e311198ddb
+ | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | Ref2V Turbo 4-step v0.1 LoRA | `4b53a351` | `other`（minimax-h3-community-license-agreement；链接到 MiniMax-H3 的 LICENSE） | 无 |
+ | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) | P-Image-OSS 图片模型 | `e6030847` | `other` (minimax-h3-community-license-agreement) | LICENSE（MiniMax 原文）, LICENSE-APACHE, NOTICE |
+ | [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) | P-Image-OSS LoRA | `177745a6` | `other` (minimax-h3-community-license-agreement) | LICENSE（MiniMax 原文）, LICENSE-APACHE, NOTICE |
+-| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | P-Image-OSS 文本编码器的基础；只链接，不下载 | – | `apache-2.0` | 无 |
++| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | P-Image-OSS 文本编码器的基础；只有转换社区的图片文本编码器时才下载 | `ebb281ec` | `apache-2.0` | 无 |
++| [DataifyResearch/Minimax-h3_Singularity_V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | Singularity V3，可以自己选用并转换的视频模型 | `6a071b1c` | 无 | LICENSE（MiniMax 原文）, NOTICE |
++| [ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) | 可以自己选用并转换的视频文本编码器 | `e8967f6a` | `apache-2.0` | 无 |
++| [llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) | 上面那个文本编码器的来源模型；只链接，不下载 | – | `apache-2.0` | 无 |
++| [DreamFast/Qwen3-VL-4b-Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | 可以自己选用并转换的图片文本编码器 | `d8af0c92` | `apache-2.0` | 无 |
+ | [pipenetwork/MiniMax-H3-MLX-4bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-4bit), [-6bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-6bit), [-8bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-8bit), [-bf16](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-bf16), [-f32](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-f32) | 上游的 MLX DiT 权重（资产目录、上游上传脚本） | 4bit `ca27876d`；其他未固定 | `other` (minimax-h3-community-license) | LICENSE（MiniMax 原文） |
+ 
+-标签是各发布者自己声明的。除了 MiniMax-H3 本身和 Qwen3-VL-4B，上表每个仓库的权重都衍生自 MiniMax-H3：我们把它们
++标签是各发布者自己声明的。除了 MiniMax-H3 本身和各个 Qwen3-VL 模型，上表每个仓库的权重都衍生自 MiniMax-H3：我们把它们
+ 视为 Model Derivatives（许可证第 I.11 条），除了它们自己的标签，也按 MiniMax 许可证使用；见下方[许可证](#许可证)。
+ 
+ ---
+diff --git a/docs/credits.zh-TW.md b/docs/credits.zh-TW.md
+index 671e807..26e54f0 100644
+--- a/docs/credits.zh-TW.md
++++ b/docs/credits.zh-TW.md
+@@ -24,7 +24,7 @@
+ 
+ ## 連結模型的授權
+ 
+-本專案連到的每個 Hugging Face 儲存庫、用途與它宣告的授權。「HF 標籤」是 Hugging Face 在 2026-12-22 回報的
++本專案連到的每個 Hugging Face 儲存庫、用途與它宣告的授權。「HF 標籤」是 Hugging Face 在 2026-12-22（四個社群模型為 2026-12-27）回報的
+ `license` 欄位，原樣照抄（標籤是 `other` 時附上 `license_name`）；「無」表示沒有標籤或沒有檔案。「MiniMax 原文」是和
+ MiniMax-H3 一模一樣的 LICENSE 檔（sha256 `59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44`），也就是 `scripts/accept_license.py` 顯示的那份。這裡不鏡像任何檔案，
+ 每一列都連到出處。
+@@ -40,10 +40,14 @@ MiniMax-H3 一模一樣的 LICENSE 檔（sha256 `59b99642b95ea21630e311198ddbfff
+ | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | Ref2V Turbo 4-step v0.1 LoRA | `4b53a351` | `other`（minimax-h3-community-license-agreement；連到 MiniMax-H3 的 LICENSE） | 無 |
+ | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) | P-Image-OSS 圖片模型 | `e6030847` | `other` (minimax-h3-community-license-agreement) | LICENSE（MiniMax 原文）, LICENSE-APACHE, NOTICE |
+ | [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) | P-Image-OSS LoRA | `177745a6` | `other` (minimax-h3-community-license-agreement) | LICENSE（MiniMax 原文）, LICENSE-APACHE, NOTICE |
+-| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | P-Image-OSS 文字編碼器的基礎；只連結，不下載 | – | `apache-2.0` | 無 |
++| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | P-Image-OSS 文字編碼器的基礎；只有轉換社群的圖片文字編碼器時才下載 | `ebb281ec` | `apache-2.0` | 無 |
++| [DataifyResearch/Minimax-h3_Singularity_V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | Singularity V3，可以自己選用並轉換的影片模型 | `6a071b1c` | 無 | LICENSE（MiniMax 原文）, NOTICE |
++| [ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) | 可以自己選用並轉換的影片文字編碼器 | `e8967f6a` | `apache-2.0` | 無 |
++| [llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic](https://huggingface.co/llmfan46/Qwen3-VL-32B-Instruct-ultra-uncensored-heretic) | 上面那個文字編碼器的來源模型；只連結，不下載 | – | `apache-2.0` | 無 |
++| [DreamFast/Qwen3-VL-4b-Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | 可以自己選用並轉換的圖片文字編碼器 | `d8af0c92` | `apache-2.0` | 無 |
+ | [pipenetwork/MiniMax-H3-MLX-4bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-4bit), [-6bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-6bit), [-8bit](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-8bit), [-bf16](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-bf16), [-f32](https://huggingface.co/pipenetwork/MiniMax-H3-MLX-f32) | 上游的 MLX DiT 權重（資產目錄、上游上傳腳本） | 4bit `ca27876d`；其他未固定 | `other` (minimax-h3-community-license) | LICENSE（MiniMax 原文） |
+ 
+-標籤是各發布者自己宣告的。除了 MiniMax-H3 本身和 Qwen3-VL-4B，上表每個儲存庫的權重都衍生自 MiniMax-H3：我們把它們
++標籤是各發布者自己宣告的。除了 MiniMax-H3 本身和各個 Qwen3-VL 模型，上表每個儲存庫的權重都衍生自 MiniMax-H3：我們把它們
+ 當成 Model Derivatives（授權第 I.11 條），除了它們自己的標籤，也依 MiniMax 授權使用；見下方[授權](#授權)。
+ 
+ ---
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 7d32dd0..b53f742 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -80,4 +80,4 @@ change, checks the diff and its claims. Single-run figures, such as the per-swit
+ 
+ ---
+ 
+-← Prev: [Conversion tools](conversion.md) · Next: [Credits and licence](credits.md) →
++← Prev: [Community models](community-models.md) · Next: [Credits and licence](credits.md) →
+diff --git a/docs/troubleshooting.zh-CN.md b/docs/troubleshooting.zh-CN.md
+index 73ad236..a0ba87b 100644
+--- a/docs/troubleshooting.zh-CN.md
++++ b/docs/troubleshooting.zh-CN.md
+@@ -62,4 +62,4 @@ macOS 虚拟机报告的芯片名称可能和宿主机不同，这时也只加
+ 
+ ---
+ 
+-← 上一步：[转换工具](conversion.zh-CN.md) · 下一步：[致谢与许可](credits.zh-CN.md) →
++← 上一步：[社区模型](community-models.zh-CN.md) · 下一步：[致谢与许可](credits.zh-CN.md) →
+diff --git a/docs/troubleshooting.zh-TW.md b/docs/troubleshooting.zh-TW.md
+index 2df1fa4..cc20fd2 100644
+--- a/docs/troubleshooting.zh-TW.md
++++ b/docs/troubleshooting.zh-TW.md
+@@ -62,4 +62,4 @@ macOS 虛擬機回報的晶片名稱可能和主機不同，這時也只加共
+ 
+ ---
+ 
+-← 上一步：[轉換工具](conversion.zh-TW.md) · 下一步：[致謝與授權](credits.zh-TW.md) →
++← 上一步：[社群模型](community-models.zh-TW.md) · 下一步：[致謝與授權](credits.zh-TW.md) →
+diff --git a/tests/test_docs_links.py b/tests/test_docs_links.py
+index 3f6fea2..d6cf1bc 100644
+--- a/tests/test_docs_links.py
++++ b/tests/test_docs_links.py
+@@ -22,7 +22,7 @@ SOURCE_LANG_MARK = {"zh-TW": ("英文",), "zh-CN": ("英文",), "ja": ("英語",
+ # The task pages in reading order; each has the header (Home / group / page + languages) and the footer
+ # (Prev / Next / Troubleshooting; the Troubleshooting page itself needs no self link) in every language.
+ TASK_ORDER = ["start", "install", "first-video", "bench-method", "optimizations", "quality", "keyframes", "references",
+-              "voice", "lip-sync", "image", "image-edit", "bf16", "int8", "conversion", "troubleshooting", "credits"]
++              "voice", "lip-sync", "image", "image-edit", "bf16", "int8", "conversion", "community-models", "troubleshooting", "credits"]
+ MAX_DEPTH = 2
+ 
+ 

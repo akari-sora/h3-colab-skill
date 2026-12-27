@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:37:39 +0800
+Subject: [PATCH] Docs: a clip that ends on a picture takes four steps, and one
+ measure for the sharpness
+
+In three steps a raised, waving hand came out orange-red in 7 of 8 clips that end on a picture, in four steps in none of the same clips.
+The sharpness of the four pairs is now the same on both pages, with its measure: variance of the Laplacian divided by that of the brightness.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/community-models.md       |  9 +++++----
+ docs/community-models.zh-CN.md |  4 ++--
+ docs/community-models.zh-TW.md |  4 ++--
+ docs/credits.md                |  4 ++--
+ docs/credits.zh-CN.md          |  2 +-
+ docs/credits.zh-TW.md          |  2 +-
+ docs/keyframes.md              |  2 +-
+ docs/keyframes.zh-CN.md        |  2 +-
+ docs/keyframes.zh-TW.md        |  2 +-
+ docs/quality.md                | 24 +++++++++++++++++-------
+ docs/quality.zh-CN.md          | 14 ++++++++++----
+ docs/quality.zh-TW.md          | 14 ++++++++++----
+ 12 files changed, 53 insertions(+), 30 deletions(-)
+
+diff --git a/docs/community-models.md b/docs/community-models.md
+index 01ab8f9..9aba43b 100644
+--- a/docs/community-models.md
++++ b/docs/community-models.md
+@@ -73,7 +73,8 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ 
+ - **References:** V3 descends from the Ref2VA model, so the same two folders go into the commands of
+   [References and extend](references.md), with the Ref2V adapter named there.
+-- **From a picture:** three forwards with the FL2V adapter, as in [Clips that start from a picture](quality.md#clips-that-start-from-a-picture).
++- **From a picture:** with a first picture only, three forwards with the FL2V adapter, as in
++  [Clips that start from a picture](quality.md#clips-that-start-from-a-picture); that page also says when to take four.
+ - **Pictures:** `--p-image models/community/v3/p-image` with `python -m minimax_h3_mlx.image_cli`. The picture model itself stays
+   P-Image-OSS.
+ - `--transformer` and `--w8a8-weights` belong together: the engine stops if one of them is a converted model and the other was not made
+@@ -87,9 +88,9 @@ All on an M5 Ultra with 256 GB, one run each:
+   --sdpa-serial-heads 0`), 2026-12-23.
+ - **From a picture, three forwards with the FL2V adapter against four with Turbo v4:** 864x480 and 480x864, 124 frames, two pictures with
+   two seeds each, 2026-12-25. Likeness to the face in the picture (SFace cosine, mean over the clip) .556 .555 .720 .767 against
+-  .538 .556 .699 .736; 36 to 41 s against 43 to 44 s for the clip. The three forwards are the recipe of the quality page, with
+-  `--sharpen 0.15`; both ran with the first forward on two thirds of each side, `--memory-limit-gb 16`, no resident blocks, and two
+-  development builds from before v0.4.0.
++  .538 .556 .699 .736; 36 to 41 s against 43 to 44 s for the clip. Only the three-forward clips had `--sharpen 0.15`; with it their
++  sharpness was +15, +6, -2 and +7 % against four (variance of the Laplacian divided by that of the brightness). Both ran with the first
++  forward on two thirds of each side, `--memory-limit-gb 16`, no resident blocks, and two development builds from before v0.4.0.
+ - **The conversion:** rows of four blocks and of both text encoders, computed by this script from the published files, are bit for
+   bit those of the weights these clips were made with (99 comparisons).
+ - **V3 against Ref2VA, by V3's author:** six pairs of clips with a language model as the judge, 3.22 against 3.06 of 5 on average;
+diff --git a/docs/community-models.zh-CN.md b/docs/community-models.zh-CN.md
+index 11f0835..a4781f4 100644
+--- a/docs/community-models.zh-CN.md
++++ b/docs/community-models.zh-CN.md
+@@ -67,7 +67,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ ```
+ 
+ - **参考素材：** V3 来自 Ref2VA 模型，所以把同样两个文件夹放进[参考素材与续写](references.zh-CN.md)的命令就行，搭配那里写的 Ref2V 适配器。
+-- **从图片开始：** 用 FL2V 适配器跑三次前向，做法见[从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
++- **从图片开始：** 只有首图时，用 FL2V 适配器跑三次前向，做法和什么时候要走四次见[从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
+ - **图片：** `python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。图片模型本身仍是 P-Image-OSS。
+ - `--transformer` 和 `--w8a8-weights` 是一对：其中一个是转换来的模型，而另一个不是从同一个文件做的，引擎就会停下来。
+ 
+@@ -78,7 +78,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ - **纯文本：** 480x864，124 帧，8 次前向，每步 22.8 秒（不加 `--memory-limit-gb 32 --dit-resident-gb 24 --sdpa-serial-heads 0` 为 25.0 秒），2026-12-23。
+ - **从图片开始，FL2V 适配器三次前向对 Turbo v4 四次前向：** 864x480 与 480x864，124 帧，两张图片各两个种子，2026-12-25。
+   和图片中人脸的相似度（SFace 余弦，整段平均）.556 .555 .720 .767 对 .538 .556 .699 .736；整段 36 到 41 秒对 43 到 44 秒。
+-  三次前向用的是质量页的做法，含 `--sharpen 0.15`；两边的第一次前向都在长宽各三分之二的画布上，`--memory-limit-gb 16`，DiT 不留在内存，用的是 v0.4.0 之前的两个开发版本。
++  只有三次前向的视频加了 `--sharpen 0.15`；加了之后，清晰度和四次相比是 +15、+6、-2、+7 %（拉普拉斯方差除以亮度的方差）。两边的第一次前向都在长宽各三分之二的画布上，`--memory-limit-gb 16`，DiT 不留在内存，用的是 v0.4.0 之前的两个开发版本。
+ - **转换：** 用这个脚本从公布的文件算出四个块和两个文本编码器的部分数据行，和生成上述视频所用的权重逐位相同（99 项比对）。
+ - **V3 对 Ref2VA，V3 作者的数字：** 六组视频由语言模型评分，平均 3.22 对 3.06（满分 5）；动作、画面与声音较好，
+   与参考图的一致性（3.00 对 3.42）和稳定度（2.75 对 3.08）较低。
+diff --git a/docs/community-models.zh-TW.md b/docs/community-models.zh-TW.md
+index aab179d..d31ec7b 100644
+--- a/docs/community-models.zh-TW.md
++++ b/docs/community-models.zh-TW.md
+@@ -67,7 +67,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ ```
+ 
+ - **參考素材：** V3 來自 Ref2VA 模型，所以把同樣兩個資料夾放進[參考素材與延伸](references.zh-TW.md)的指令就行，搭配那裡寫的 Ref2V 轉接器。
+-- **從圖片開始：** 用 FL2V 轉接器跑三次前向，做法見[從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
++- **從圖片開始：** 只有首圖時，用 FL2V 轉接器跑三次前向，做法和什麼時候要走四次見[從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
+ - **圖片：** `python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。圖片模型本身仍是 P-Image-OSS。
+ - `--transformer` 和 `--w8a8-weights` 是一對：其中一個是轉換來的模型，而另一個不是從同一個檔案做的，引擎就會停下來。
+ 
+@@ -78,7 +78,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ - **純文字：** 480x864，124 幀，8 次前向，每步 22.8 秒（不加 `--memory-limit-gb 32 --dit-resident-gb 24 --sdpa-serial-heads 0` 為 25.0 秒），2026-12-23。
+ - **從圖片開始，FL2V 轉接器三次前向對 Turbo v4 四次前向：** 864x480 與 480x864，124 幀，兩張圖片各兩個種子，2026-12-25。
+   和圖片中人臉的相似度（SFace 餘弦，整段平均）.556 .555 .720 .767 對 .538 .556 .699 .736；整段 36 到 41 秒對 43 到 44 秒。
+-  三次前向用的是品質頁的做法，含 `--sharpen 0.15`；兩邊的第一次前向都在長寬各三分之二的畫布上，`--memory-limit-gb 16`，DiT 不留在記憶體，用的是 v0.4.0 之前的兩個開發版本。
++  只有三次前向的片子加了 `--sharpen 0.15`；加了之後，清晰度和四次相比是 +15、+6、-2、+7 %（拉普拉斯變異數除以亮度的變異數）。兩邊的第一次前向都在長寬各三分之二的畫布上，`--memory-limit-gb 16`，DiT 不留在記憶體，用的是 v0.4.0 之前的兩個開發版本。
+ - **轉換：** 用這支腳本從公布的檔案算出四個區塊和兩個文字編碼器的部分資料列，和生成上述影片所用的權重逐位元相同（99 項比對）。
+ - **V3 對 Ref2VA，V3 作者的數字：** 六組影片由語言模型評分，平均 3.22 對 3.06（滿分 5）；動作、畫面與聲音較好，
+   與參考圖的一致性（3.00 對 3.42）和穩定度（2.75 對 3.08）較低。
+diff --git a/docs/credits.md b/docs/credits.md
+index 586a0a4..2e83596 100644
+--- a/docs/credits.md
++++ b/docs/credits.md
+@@ -16,7 +16,7 @@
+ - Upstream MiniMax-H3: <https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - Argus calibrated MLX INT8 DiT: <https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8>
+ - Argus native MLX BF16 Turbo: <https://huggingface.co/water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX>
+-- LightX2V Turbo v1.0 768p, the Ref2V Turbo 4-step v1.0 768p LoRA (optional for reference-mode video), and the FL2V Turbo 4-step v1.3 768p LoRA (optional for clips from a first or last picture): <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
++- LightX2V Turbo v1.0 768p, the Ref2V Turbo 4-step v1.0 768p LoRA (optional for reference-mode video), and the FL2V Turbo 4-step v1.3 768p LoRA (optional for clips from a first picture): <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Original Larry Turbo LoRA release: <https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA (fast path): <https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
+ - Comfy-Org Ref2V Turbo 4-step v0.1 LoRA (the default for reference-mode video and voice lines): <https://huggingface.co/Comfy-Org/MiniMax-H3>
+@@ -65,7 +65,7 @@ This project builds on the work of the following projects and teams:
+ - **PipeNetwork:** the early MiniMax-H3 MLX port and community foundation that provided an important basis for this Mac localization: <https://github.com/PipeNetwork/minimax-h3-mlx>
+ - **Pruna AI:** P-Image-OSS, the image model the image path runs: <https://huggingface.co/PrunaAI/P-Image-OSS>
+ - **Comfy-Org:** the Ref2V Turbo v0.1 LoRA, the default for reference-mode video and voice lines: <https://huggingface.co/Comfy-Org/MiniMax-H3>
+-- **LightX2V:** the 768p Turbo, the Ref2V Turbo 4-step v1.0 768p LoRA, optional for reference-mode video, and the FL2V Turbo 4-step v1.3 768p LoRA, optional for clips from a picture: <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
++- **LightX2V:** the 768p Turbo, the Ref2V Turbo 4-step v1.0 768p LoRA, optional for reference-mode video, and the FL2V Turbo 4-step v1.3 768p LoRA, optional for clips from a first picture: <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - **Hugging Face diffusers** (the P-Image-OSS reference pipeline) and **mlx-vlm** (the Qwen3-VL text encoders in MLX).
+ 
+ Powered by MiniMax H3.
+diff --git a/docs/credits.zh-CN.md b/docs/credits.zh-CN.md
+index 3ce4a1b..a0fd849 100644
+--- a/docs/credits.zh-CN.md
++++ b/docs/credits.zh-CN.md
+@@ -15,7 +15,7 @@
+ - MiniMax-H3 官方权重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - Argus 校准 MLX INT8 DiT：<https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8>
+ - Argus 原生 MLX BF16 Turbo：<https://huggingface.co/water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX>
+-- LightX2V Turbo v1.0 768p，Ref2V Turbo 4-step v1.0 768p LoRA（参考模式视频可选用），以及 FL2V Turbo 4-step v1.3 768p LoRA（从首帧或尾帧图片生成时可选用）：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
++- LightX2V Turbo v1.0 768p，Ref2V Turbo 4-step v1.0 768p LoRA（参考模式视频可选用），以及 FL2V Turbo 4-step v1.3 768p LoRA（从首帧图片生成时可选用）：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Larry Turbo LoRA 原始发布：<https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA（快速路径）：<https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
+ - Comfy-Org Ref2V Turbo 4-step v0.1 LoRA（参考模式视频和配音的默认）：<https://huggingface.co/Comfy-Org/MiniMax-H3>
+diff --git a/docs/credits.zh-TW.md b/docs/credits.zh-TW.md
+index 26e54f0..36175fb 100644
+--- a/docs/credits.zh-TW.md
++++ b/docs/credits.zh-TW.md
+@@ -15,7 +15,7 @@
+ - MiniMax-H3 官方權重：<https://huggingface.co/MiniMaxAI/MiniMax-H3>
+ - Argus 校準 MLX INT8 DiT：<https://huggingface.co/water1234/MiniMax-H3-MLX-Argus-Calibrated-INT8>
+ - Argus 原生 MLX BF16 Turbo：<https://huggingface.co/water1234/MiniMax-H3-Turbo-v4-step600-EMA-MLX>
+-- LightX2V Turbo v1.0 768p，Ref2V Turbo 4-step v1.0 768p LoRA（參考模式影片可選用），以及 FL2V Turbo 4-step v1.3 768p LoRA（從首格或尾格圖片生成時可選用）：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
++- LightX2V Turbo v1.0 768p，Ref2V Turbo 4-step v1.0 768p LoRA（參考模式影片可選用），以及 FL2V Turbo 4-step v1.3 768p LoRA（從首格圖片生成時可選用）：<https://huggingface.co/lightx2v/Minimax-h3-Turbo>
+ - Larry Turbo LoRA 原始發布：<https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora>
+ - pDMD 2-NFE LoRA（快速路徑）：<https://huggingface.co/pdmd2026/pdmd_2NFE_lora>
+ - Comfy-Org Ref2V Turbo 4-step v0.1 LoRA（參考模式影片與配音的預設）：<https://huggingface.co/Comfy-Org/MiniMax-H3>
+diff --git a/docs/keyframes.md b/docs/keyframes.md
+index 504851b..dfc9018 100644
+--- a/docs/keyframes.md
++++ b/docs/keyframes.md
+@@ -25,7 +25,7 @@ the M4 Pro ([INT8 route](int8.md#4-measured-result-on-the-24-gb-m4-pro); 2.1x):
+ 
+ ![Wall clock and peak memory of each mode on the M6](img/m6-24gb-modes.svg)
+ 
+-Quicker since then: a 5 s clip from a first picture in three steps, and longer ones in four:
++Quicker since then: a 5 s clip from a first picture only in three steps, longer ones and clips with a last picture in four:
+ [Clips that start from a picture](quality.md#clips-that-start-from-a-picture).
+ 
+ Measurements, flags and what each fix was: [docs/apple-m6-24gb.md](apple-m6-24gb.md).
+diff --git a/docs/keyframes.zh-CN.md b/docs/keyframes.zh-CN.md
+index 90b3de6..04cb0d3 100644
+--- a/docs/keyframes.zh-CN.md
++++ b/docs/keyframes.zh-CN.md
+@@ -24,7 +24,7 @@ INT8 配方要 650 秒，M4 Pro 要 1,378 秒（[INT8 路线](int8.zh-CN.md#4-24
+ 
+ ![M6 上各模式的耗时与峰值内存](img/m6-24gb-modes.svg)
+ 
+-后来有更快的做法，从首图开始的 5 秒视频跑三步，更长的跑四步：[从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
++后来有更快的做法，只有首图的 5 秒视频跑三步，更长的和有尾图的跑四步：[从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
+ 
+ 实测数据、参数与每项修复：[docs/apple-m6-24gb.md](apple-m6-24gb.md)（英文）。
+ 
+diff --git a/docs/keyframes.zh-TW.md b/docs/keyframes.zh-TW.md
+index 562311b..a4f1a0e 100644
+--- a/docs/keyframes.zh-TW.md
++++ b/docs/keyframes.zh-TW.md
+@@ -24,7 +24,7 @@
+ 
+ ![M6 上各模式的耗時與峰值記憶體](img/m6-24gb-modes.svg)
+ 
+-後來有更快的做法，從首圖開始的 5 秒片子跑三步，更長的跑四步：[從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
++後來有更快的做法，只有首圖的 5 秒片子跑三步，更長的和有尾圖的跑四步：[從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
+ 
+ 實測資料、參數與每項修正：[docs/apple-m6-24gb.md](apple-m6-24gb.md)（英文）。
+ 
+diff --git a/docs/quality.md b/docs/quality.md
+index f7bfd6f..3782bdb 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -170,7 +170,8 @@ of 10 s.
+ 
+ ## Clips that start from a picture
+ 
+-Three steps with lightx2v's LoRA for first and last pictures, the first of them on two thirds of each side. The presets do not accept a
++Three steps with lightx2v's LoRA for first and last pictures, the first of them on two thirds of each side, for clips of about 5 s with a
++first picture only. Longer clips and clips that end on a picture take [four](#when-to-take-four-steps). The presets do not accept a
+ picture. Print the full command with `--preset fast-24gb --print-argv`, take out what belongs to its two steps (`--turbo-lora` with
+ `--turbo-lora-scale` and `--turbo-lora-alpha`, `--steps`, both `--sigma-shift-` flags, both `--draft-` flags, both `--audio-extra-`
+ flags) and add these:
+@@ -192,10 +193,11 @@ fits three. What the levels do, on the same seeds:
+ | **1, 0.973, 0.75** | **the hands and colours of four steps** |
+ 
+ The face keeps a little closer to the picture's than with the four steps of Turbo v4: 0.65 against 0.63 (SFace cosine, mean over four clips of
+-two people, made with [Singularity V3](community-models.md); closer in three of them, level in one). Fine detail comes out 8 to 23 % lower (variance of the Laplacian), and `--sharpen 0.15` puts it back:
+-a 3x3 mask on the brightness while the mp4 is written, which leaves the frames themselves as they are. With it the four clips were
+-+10, +2, -7 and +2 % against four steps, without halos along hair or more noise in dark places. In the fastest moment of a wave the
+-fingers can merge for a frame or two, as with four steps.
++two people, made with [Singularity V3](community-models.md); closer in three of them, level in one). Fine detail comes out 8 to 23 % lower
++(variance of the Laplacian), and `--sharpen 0.15` puts it back: a 3x3 mask on the brightness while the mp4 is written, which leaves the
++frames themselves as they are. With it the four clips were +15, +6, -2 and +7 % against four steps, which had no sharpening (variance of
++the Laplacian divided by that of the brightness), without halos along hair or more noise in dark places. In the fastest moment of a wave
++the fingers can merge for a frame or two, as with four steps.
+ 
+ To make the LoRA (a download of 2.0 GB):
+ 
+@@ -214,14 +216,22 @@ python scripts/convert_comfy_lora_to_mlx.py \
+ three steps a subtitle can come out badly: one clip in six of a scene had three garbled lines across the mouth, and none in four steps.
+ A clip without speech does not need it.
+ 
+-Keep three steps to clips of about 5 s. Of four clips of 10 s one had a garbled subtitle and one a half transparent hand that came into the
+-picture; the same seeds in the four steps of Turbo v4 had neither. Longer clips take those four steps, which need no second LoRA:
++### When to take four steps
++
++The four steps of Turbo v4 need no second LoRA. Take them for:
++
++- **Clips that end on a picture**, alone or with a first one. In three steps a raised, waving hand came out orange-red in 7 of 8 clips (480p,
++  5 s, M5 Ultra 256 GB); in four steps it did in none of the same clips. They cost about 6 to 9 s more per clip there.
++- **Clips longer than about 5 s.** Of four clips of 10 s one had a garbled subtitle and one a half transparent hand that came into the
++  picture; the same seeds in four steps had neither.
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
++For a last picture add `--image last.png --anchor last`, or put it in place of the first one.
++
+ **Why only the first step is small.** With the four steps, `--draft-steps 2` saves another 29 s of a 5 s clip on the M6 but can leave
+ garbled letters: H3 draws its [subtitles](#spoken-words-that-come-up-as-subtitles) in the second step, and letters do not survive the
+ enlargement. Seven seeds of a scene with a spoken line gave white strokes across the face once and a second, garbled line under the
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 7cc8c0f..1b14b49 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -147,7 +147,7 @@ python scripts/generate.py \
+ 
+ ## 从一张图开始的视频
+ 
+-用 lightx2v 专为首图、尾图训练的 LoRA 跑三步，第一步在长宽各三分之二的画布上算。预设不收图片，所以先用
++只有首图、5 秒左右的视频，用 lightx2v 专为首图、尾图训练的 LoRA 跑三步，第一步在长宽各三分之二的画布上算。更长的、或结尾是图片的，走[四步](#什么时候走四步)。预设不收图片，所以先用
+ `--preset fast-24gb --print-argv` 打印完整命令，拿掉属于它那两步的参数（`--turbo-lora` 和 `--turbo-lora-scale`、`--turbo-lora-alpha`，
+ `--steps`，两个 `--sigma-shift-` 开头的，两个 `--draft-` 开头的，两个 `--audio-extra-` 开头的），再加上这些：
+ 
+@@ -167,7 +167,7 @@ python scripts/generate.py \
+ | **1, 0.973, 0.75** | **手和颜色都和四步一样** |
+ 
+ 脸比 Turbo v4 的四步稍微更像图片里的人：0.65 比 0.63（SFace 余弦相似度，两个人、四段视频的平均，用 [Singularity V3](community-models.zh-CN.md) 做的；三段较像，一段相同）。细节会少 8 到 23 %（拉普拉斯方差），
+-由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和四步相比是 +10、+2、-7、+2 %，
++由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和没有锐化的四步相比是 +15、+6、-2、+7 %（拉普拉斯方差除以亮度的方差），
+ 头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
+ 
+ LoRA 这样做（下载 2.0 GB）：
+@@ -186,14 +186,20 @@ python scripts/convert_comfy_lora_to_mlx.py \
+ **视频里有人说话时**，照[上面](#台词变成字幕)加上 `--sound-lora` 和 `--picture-prompt`。三步画出来的字幕可能很糟：有一个场景，六段里有一段
+ 嘴巴上盖着三行乱码，四步没有。没有人说话的视频不需要。
+ 
+-三步只用在 5 秒左右的视频。10 秒的四段视频里，一段的字幕是乱码，一段有一只半透明的手伸进画面；同样的种子用 Turbo v4 的四步都没有。
+-比较长的视频就用那四步，不需要第二个 LoRA：
++### 什么时候走四步
++
++Turbo v4 的四步不需要第二个 LoRA。这些视频用它：
++
++- **结尾是图片的视频**，不管有没有首图。走三步时，举起来挥动的手在 8 段里有 7 段变成橘红色（480p、5 秒，M5 Ultra 256 GB）；同样的视频走四步，一段都没有。在那台 Mac 上每段多花约 6 到 9 秒。
++- **比 5 秒左右更长的视频。** 10 秒的四段视频里，一段的字幕是乱码，一段有一只半透明的手伸进画面；同样的种子走四步都没有。
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
++有尾图时加上 `--image last.png --anchor last`；只有尾图时，用它取代首图那一组。
++
+ **为什么只有第一步是小的。** 四步的做法加上 `--draft-steps 2`，在 M6 上 5 秒的视频再省 29 s，但可能留下乱字：
+ H3 在第二步就画出[字幕](#台词变成字幕)，而字放大之后会坏掉。
+ 有台词的场景试了七个种子：一个在脸上画出白色笔画，三个在字幕下面多出一行乱码。没有人说话、提示词也没提到任何文字的场景，六个种子里有一个出现乱码字幕。
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 9f91a39..5163898 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -147,7 +147,7 @@ python scripts/generate.py \
+ 
+ ## 從一張圖開始的片子
+ 
+-用 lightx2v 專為首圖、尾圖訓練的 LoRA 跑三步，第一步在長寬各三分之二的畫布上算。預設組合不收圖片，所以先用
++只有首圖、5 秒左右的片子，用 lightx2v 專為首圖、尾圖訓練的 LoRA 跑三步，第一步在長寬各三分之二的畫布上算。更長的、或結尾是圖片的，走[四步](#什麼時候走四步)。預設組合不收圖片，所以先用
+ `--preset fast-24gb --print-argv` 印出完整指令，拿掉屬於它那兩步的參數（`--turbo-lora` 和 `--turbo-lora-scale`、`--turbo-lora-alpha`，
+ `--steps`，兩個 `--sigma-shift-` 開頭的，兩個 `--draft-` 開頭的，兩個 `--audio-extra-` 開頭的），再加上這些：
+ 
+@@ -167,7 +167,7 @@ python scripts/generate.py \
+ | **1, 0.973, 0.75** | **手和顏色都和四步一樣** |
+ 
+ 臉比 Turbo v4 的四步稍微更像圖片裡的人：0.65 比 0.63（SFace 餘弦相似度，兩個人、四支片子的平均，用 [Singularity V3](community-models.zh-TW.md) 做的；三支較像，一支相同）。細節會少 8 到 23 %（拉普拉斯變異數），
+-由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和四步相比是 +10、+2、-7、+2 %，
++由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和沒有銳化的四步相比是 +15、+6、-2、+7 %（拉普拉斯變異數除以亮度的變異數），
+ 頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
+ 
+ LoRA 這樣做（下載 2.0 GB）：
+@@ -186,14 +186,20 @@ python scripts/convert_comfy_lora_to_mlx.py \
+ **片子裡有人說話時**，照[上面](#台詞變成字幕)加上 `--sound-lora` 和 `--picture-prompt`。三步畫出來的字幕可能很糟：有一個場景，六支裡有一支
+ 嘴巴上蓋著三行亂碼，四步沒有。沒有人說話的片子不需要。
+ 
+-三步只用在 5 秒左右的片子。10 秒的四支片子裡，一支的字幕是亂碼，一支有一隻半透明的手伸進畫面；同樣的種子用 Turbo v4 的四步都沒有。
+-比較長的片子就用那四步，不需要第二個 LoRA：
++### 什麼時候走四步
++
++Turbo v4 的四步不需要第二個 LoRA。這些片子用它：
++
++- **結尾是圖片的片子**，不管有沒有首圖。走三步時，舉起來揮動的手在 8 支裡有 7 支變成橘紅色（480p、5 秒，M5 Ultra 256 GB）；同樣的片子走四步，一支都沒有。在那台 Mac 上每支多花約 6 到 9 秒。
++- **比 5 秒左右更長的片子。** 10 秒的四支片子裡，一支的字幕是亂碼，一支有一隻半透明的手伸進畫面；同樣的種子走四步都沒有。
+ 
+ ```
+ --resolution 864x480 --draft-resolution 576x320 --draft-steps 1 --draft-upsample learned --draft-carry-noise \
+ --steps 5 --turbo-lora models/MiniMax-H3-Turbo-v4-step600-EMA-MLX --image first.png --anchor first
+ ```
+ 
++有尾圖時加上 `--image last.png --anchor last`；只有尾圖時，用它取代首圖那一組。
++
+ **為什麼只有第一步是小的。** 四步的做法加上 `--draft-steps 2`，在 M6 上 5 秒的片子再省 29 s，但可能留下亂字：
+ H3 在第二步就畫出[字幕](#台詞變成字幕)，而字放大之後會壞掉。
+ 有台詞的場景試了七個種子：一個在臉上畫出白色筆畫，三個在字幕下面多出一行亂碼。沒有人說話、提示詞也沒提到任何文字的場景，六個種子裡有一個出現亂碼字幕。

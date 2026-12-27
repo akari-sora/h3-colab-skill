@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:03:07 +0800
+Subject: [PATCH] Docs: community models: a plainer page, and its place in the
+ script table and the architecture page
+
+The page says that the next run removes what a stopped run left on the disk, and links to the pages that already
+describe clips from a picture and with references instead of repeating them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/architecture.md           |  2 ++
+ docs/architecture.zh-CN.md     |  1 +
+ docs/architecture.zh-TW.md     |  1 +
+ docs/community-models.md       | 49 +++++++++++++++-------------------
+ docs/community-models.zh-CN.md | 31 ++++++++++-----------
+ docs/community-models.zh-TW.md | 31 ++++++++++-----------
+ scripts/README.md              |  1 +
+ 7 files changed, 59 insertions(+), 57 deletions(-)
+
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 4ccf60f..9c41e94 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -79,6 +79,8 @@ next one loads.
+ - **Without `--stream-mux`** the picture is decoded first, then the sound, and `media.py` writes the file at the end.
+ - **Several clips:** each run of `generate.py` starts from nothing. `scripts/generate_worker.py` keeps parts loaded between clips
+   ([Several clips in a row](clip-worker.md)).
++- **Another model:** `--transformer` with its `--w8a8-weights`, `--text-encoder` and, for pictures, `--p-image` take other folders of the
++  same layout. `scripts/convert_community_model.py` makes them from models that others published ([Community models](community-models.md)).
+ - **Still pictures** (P-Image-OSS) go through the same DiT code from `image_pipeline.py`, with a text encoder and a decoder of
+   their own.
+ 
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+index a8c56a1..6a03fe2 100644
+--- a/docs/architecture.zh-CN.md
++++ b/docs/architecture.zh-CN.md
+@@ -65,6 +65,7 @@ DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就
+ - **内存比较大：** `--dit-resident-gb N` 让用过的 block 留在内存，最多 N GB。`--no-low-memory` 让文本编码器和两个解码器也一直加载着；DiT 还是逐个 block 加载，除非再加 `--no-stream-blocks` 而且不用 LoRA。
+ - **没有 `--stream-mux` 时**，先解码画面，再解码声音，最后由 `media.py` 写文件。
+ - **一次做好几个：** `generate.py` 每次都从头开始；`scripts/generate_worker.py` 会让一些部分在两个视频之间留在内存（[连续做好几个](clip-worker.md)，英文）。
++- **换一个模型：** `--transformer` 和它的 `--w8a8-weights`、`--text-encoder`，以及图片用的 `--p-image`，都可以指到同样格式的其他文件夹；`scripts/convert_community_model.py` 会把别人发布的模型转成这种文件夹（[社区模型](community-models.zh-CN.md)）。
+ - **图片**（P-Image-OSS）从 `image_pipeline.py` 走同一套 DiT 代码，文本编码器和解码器是它自己的。
+ 
+ ## 模块
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+index 5379b05..bab5abc 100644
+--- a/docs/architecture.zh-TW.md
++++ b/docs/architecture.zh-TW.md
+@@ -65,6 +65,7 @@ DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就
+ - **記憶體比較大：** `--dit-resident-gb N` 讓用過的 block 留在記憶體，最多 N GB。`--no-low-memory` 讓文字編碼器和兩個解碼器也一直載著；DiT 還是逐個 block 載入，除非再加 `--no-stream-blocks` 而且不用 LoRA。
+ - **沒有 `--stream-mux` 時**，先解碼畫面，再解碼聲音，最後由 `media.py` 寫檔。
+ - **一次做好幾支：** `generate.py` 每次都從頭開始；`scripts/generate_worker.py` 會讓一些部分在兩支影片之間留在記憶體（[連續做好幾支](clip-worker.md)，英文）。
++- **換一個模型：** `--transformer` 和它的 `--w8a8-weights`、`--text-encoder`，以及圖片用的 `--p-image`，都可以指到同樣格式的其他資料夾；`scripts/convert_community_model.py` 會把別人發布的模型轉成這種資料夾（[社群模型](community-models.zh-TW.md)）。
+ - **圖片**（P-Image-OSS）從 `image_pipeline.py` 走同一套 DiT 程式，文字編碼器和解碼器是它自己的。
+ 
+ ## 模組
+diff --git a/docs/community-models.md b/docs/community-models.md
+index 177d179..c541957 100644
+--- a/docs/community-models.md
++++ b/docs/community-models.md
+@@ -18,10 +18,8 @@ from their authors, and `scripts/convert_community_model.py` checks and converts
+ 
+ The set `v3` is all three. Each file is pinned by commit, size and sha256 in the script; `--list` prints them.
+ 
+-Singularity V3 is derived from MiniMax-H3, so the MiniMax H3 Community License, with its territories and its Acceptable
+-Use Policy, applies to it as to the official model; its author says so too. The same licence covers P-Image-OSS and the
+-official parts every set uses. The script asks for your acceptance like every other builder. See
+-[Credits and licence](credits.md#license).
++Each model keeps its author's licence. V3, like P-Image-OSS and the official parts of a set, is under the MiniMax H3 Community
++License: [Credits and licence](credits.md#license).
+ 
+ ## Convert
+ 
+@@ -38,11 +36,11 @@ python scripts/convert_community_model.py v3
+ | text encoder of clips (`text_encoder`) | 51.5 GB | 14.2 GB |
+ | text encoder of pictures (`p-image`) | 8.9 GB, and 8.9 GB of Qwen3-VL-4B-Instruct to compare with | 2.2 GB (the dry run says at most 2.5), the rest are links to P-Image-OSS |
+ 
+-Only the result is written; the downloads are not kept (`--keep-original DIR` keeps them, one folder per repository). A file whose sha256 is not the
+-published one stops the run and changes nothing. A run that broke off goes on with the parts that are not there yet; a part
+-that was not finished starts again from its first byte. On a slow line you can fetch a file with `hf download` first and give
+-its path (only Qwen3-VL-4B-Instruct is always fetched by the script). It runs on the CPU. By calculation it holds
+-about 6 GB in memory.
++The files in the list are checked against their published sha256, and only the result is written (`--keep-original DIR` keeps the downloads too,
++one folder per repository). If a run is stopped, start it again: it removes what the stopped run left on the disk and goes on
++with the parts that are not finished, each from its first byte. On a slow line you can fetch a file with `hf download` first and
++give its path (only Qwen3-VL-4B-Instruct is always fetched by the script). The conversion runs on the CPU; by calculation it
++holds about 6 GB in memory.
+ 
+ Leave a part official, or take another file:
+ 
+@@ -52,9 +50,8 @@ python scripts/convert_community_model.py mine --dit my_h3_bf16.safetensors
+ python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.safetensors
+ ```
+ 
+-The file has to be a whole H3 video model, a Qwen3-VL-32B text encoder or a Qwen3-VL-4B one, in BF16, FP16 or FP32.
+-INT8, FP8 and GGUF files and pruned models are refused with the reason. For a file that is not in the list, read its page
+-for the licence first: the script cannot know it.
++The file has to be a whole H3 video model, a Qwen3-VL-32B text encoder or a Qwen3-VL-4B one, in BF16, FP16 or FP32. INT8, FP8 and
++GGUF files and pruned models do not work; the script says so.
+ 
+ The result is `models/community/<name>/`, with a `SOURCE.json` in every folder that names the file, its commit and its
+ sha256, and a `set.json` that says which parts the set has.
+@@ -74,13 +71,12 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+   --resolution 864x480 --duration 5 --output out.mp4
+ ```
+ 
+-- V3 descends from the Ref2VA model, so the same two folders also run clips with references: put them into the commands of
++- **References:** V3 descends from the Ref2VA model, so the same two folders go into the commands of
+   [References and extend](references.md), with the Ref2V adapter named there.
+-- Always give `--transformer` and `--w8a8-weights` of the same model. The engine refuses two that do not belong together,
+-  and a converted model without its store.
+-- Pictures: `--p-image models/community/v3/p-image` with `python -m minimax_h3_mlx.image_cli`. The picture model itself stays P-Image-OSS.
+-- The adapters were trained for the official models. With V3, Turbo v4 at 8 forwards (`--steps 9`) and the Ref2V
+-  adapter at 4 (`--steps 5`) have been in use; the three-forward adapter for clips from a picture was compared on four pairs (below).
++- **From a picture:** three forwards with the FL2V adapter, as in [Clips that start from a picture](quality.md#clips-that-start-from-a-picture).
++- **Pictures:** `--p-image models/community/v3/p-image` with `python -m minimax_h3_mlx.image_cli`. The picture model itself stays
++  P-Image-OSS.
++- `--transformer` and `--w8a8-weights` belong together; the engine stops if they come from different models.
+ 
+ ## What was measured
+ 
+@@ -92,16 +88,15 @@ On an M5 Ultra with 256 GB, one run each, 2026-12-23 and 24, the agent skill's c
+ | one reference picture, 704x1280, 124 frames, 4 forwards | 46.1 s (51.1 s without these three options), 236 s for the clip |
+ | from text, 480x864, 124 frames, 8 forwards | 22.8 s (25.0 s without them) |
+ 
+-- Clips from a picture, three forwards with the adapter made for them against four with Turbo v4, 864x480, 124 frames, two
+-  pictures with two seeds each, 2026-12-25: likeness to the picture (SFace cosine, mean over the clip) .556 .555 .720 .767
+-  against .538 .556 .699 .736, sharpness -2 to +15 %, 36 to 41 s against 43 to 44 s for the clip. These ran
+-  with the first forward on 576x320, with `--memory-limit-gb 16` and no resident blocks, on two development builds from before
+-  v0.4.0. No clip from a picture was compared between V3 and the official model.
+-- The conversion: rows of four blocks and of both text encoders, computed by this script from the published files, are bit for
++- **From a picture, three forwards with the FL2V adapter against four with Turbo v4:** 864x480, 124 frames, two pictures with two
++  seeds each, one run each, 2026-12-25. Likeness to the face in the picture (SFace cosine, mean over the clip) .556 .555 .720 .767
++  against .538 .556 .699 .736; sharpness -2 to +15 %; 36 to 41 s against 43 to 44 s for the clip. First forward on 576x320,
++  `--memory-limit-gb 16`, no resident blocks, two development builds from before v0.4.0.
++- **The conversion:** rows of four blocks and of both text encoders, computed by this script from the published files, are bit for
+   bit those of the weights these clips were made with (99 comparisons).
+-- **Not measured: whether V3 looks better than the official model, and V3 on a 24 GB Mac.** V3's author compared six pairs of clips
+-  against Ref2VA with a language model as the judge: 3.22 against 3.06 of 5 on average, better in motion, look and sound, worse
+-  in staying true to the reference (3.00 against 3.42) and in stability (2.75 against 3.08). Those are the author's numbers.
++- **V3 against Ref2VA, by V3's author:** six pairs of clips with a language model as the judge, 3.22 against 3.06 of 5 on average;
++  better in motion, look and sound, lower in staying true to the reference (3.00 against 3.42) and in stability (2.75 against 3.08).
++- Not measured by us: V3 against the official model, and V3 on a 24 GB Mac.
+ 
+ ---
+ 
+diff --git a/docs/community-models.zh-CN.md b/docs/community-models.zh-CN.md
+index 70ddcc4..95ee501 100644
+--- a/docs/community-models.zh-CN.md
++++ b/docs/community-models.zh-CN.md
+@@ -17,8 +17,7 @@
+ 
+ `v3` 这一组就是以上三个。每个文件都在脚本里固定了 commit、大小与 sha256，`--list` 会列出来。
+ 
+-Singularity V3 衍生自 MiniMax-H3，所以和官方模型一样适用 MiniMax H3 Community License，包括其中的适用地区与可接受使用政策；作者自己也这样写。
+-P-Image-OSS 和每一组都会用到的官方部分也是同一份许可证。这个脚本和其他构建工具一样，会先请你接受许可证。见[致谢与许可](credits.zh-CN.md#许可证)。
++每个模型沿用作者的许可证。V3 和 P-Image-OSS、每一组里的官方部分一样，适用 MiniMax H3 Community License：见[致谢与许可](credits.zh-CN.md#许可证)。
+ 
+ ## 转换
+ 
+@@ -35,8 +34,9 @@ python scripts/convert_community_model.py v3
+ | 视频的文本编码器（`text_encoder`） | 51.5 GB | 14.2 GB |
+ | 图片的文本编码器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用来比对 | 2.2 GB（试算显示最多 2.5 GB），其余是指向 P-Image-OSS 的链接 |
+ 
+-磁盘上只写入结果，下载的文件不保留（加上 `--keep-original DIR` 才保留，每个来源一个文件夹）。sha256 和公布的不同时，整个运行会停下，什么都不改。
+-中断过的话，再运行一次就会接着做还没有的部分；做到一半的那个部分会从头下载。网络慢时，可以先用 `hf download` 下载文件，再把路径交给它（只有 Qwen3-VL-4B-Instruct 一定由脚本下载）。
++列表上的文件都会和公布的 sha256 比对，磁盘上只写入结果（加上 `--keep-original DIR` 会连下载的文件一起保留，每个来源一个文件夹）。
++中途停掉的话，再运行一次即可：它会先清掉上次留在磁盘上的半成品，再把还没完成的部分各自从头做完。
++网络慢时，可以先用 `hf download` 下载文件，再把路径交给它（只有 Qwen3-VL-4B-Instruct 一定由脚本下载）。
+ 转换用 CPU 运行，按计算大约需要 6 GB 内存。
+ 
+ 某一部分想保持官方版本，或想用别的文件：
+@@ -48,7 +48,7 @@ python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.s
+ ```
+ 
+ 文件必须是完整的 H3 视频模型、Qwen3-VL-32B 文本编码器或 Qwen3-VL-4B 文本编码器，精度为 BF16、FP16 或 FP32。
+-INT8、FP8、GGUF 文件和删减过的模型会被拒绝，并说明原因。不在列表上的文件，请先到它的页面看许可证：脚本无从得知。
++INT8、FP8、GGUF 文件和删减过的模型不能用，脚本会说明原因。
+ 
+ 结果放在 `models/community/<名称>/`，每个文件夹里有一份 `SOURCE.json`，写明来源文件、commit 与 sha256；`set.json` 则写明这一组有哪些部分。
+ 
+@@ -66,10 +66,10 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+   --resolution 864x480 --duration 5 --output out.mp4
+ ```
+ 
+-- V3 来自 Ref2VA 模型，所以同样两个文件夹也能跑有参考素材的视频：把它们放进[参考素材与续写](references.zh-CN.md)的命令，搭配那里写的 Ref2V 适配器。
+-- `--transformer` 和 `--w8a8-weights` 一定要用同一个模型的。两者不是同一组，或转换后的模型没有搭配它的权重时，引擎会拒绝运行。
+-- 图片：`python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。图片模型本身仍是 P-Image-OSS。
+-- 适配器都是用官方模型训练的。搭配 V3 实际用过的是 8 次前向的 Turbo v4（`--steps 9`）和 4 次前向的 Ref2V 适配器（`--steps 5`）；从图片开始的视频所用的 3 次前向适配器，在 V3 上比较过四对（见下）。
++- **参考素材：** V3 来自 Ref2VA 模型，所以把同样两个文件夹放进[参考素材与续写](references.zh-CN.md)的命令就行，搭配那里写的 Ref2V 适配器。
++- **从图片开始：** 用 FL2V 适配器跑三次前向，做法见[从一张图开始的视频](quality.zh-CN.md#从一张图开始的视频)。
++- **图片：** `python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。图片模型本身仍是 P-Image-OSS。
++- `--transformer` 和 `--w8a8-weights` 是一对；两者来自不同模型时，引擎会停下来。
+ 
+ ## 测过什么
+ 
+@@ -80,12 +80,13 @@ M5 Ultra 256 GB，各跑一次，2026-12-23 与 24 日，用 AI agent skill 的
+ | 一张参考图，704x1280，124 帧，4 次前向 | 46.1 秒（不加这三个选项为 51.1 秒），整段 236 秒 |
+ | 纯文本，480x864，124 帧，8 次前向 | 22.8 秒（不加为 25.0 秒） |
+ 
+-- 从图片开始的视频，专用适配器 3 次前向对 Turbo v4 的 4 次前向，864x480，124 帧，两张图片各两个种子，2026-12-25：和图片中人脸的相似度（SFace 余弦，整段平均）
+-  .556 .555 .720 .767 对 .538 .556 .699 .736，清晰度 -2% 到 +15%，整段 36 到 41 秒对 43 到 44 秒。
+-  这几段的第一次前向在 576x320，`--memory-limit-gb 16`，DiT 不留在内存，用的是 v0.4.0 之前的两个开发版本。V3 和官方模型之间，没有比较过从图片开始的视频。
+-- 转换：用这个脚本从公布的文件算出四个块和两个文本编码器的部分数据行，和生成上述视频所用的权重逐位相同（99 项比对）。
+-- **还没测：V3 的画面是否比官方模型好，以及 V3 在 24 GB Mac 上的表现。** V3 的作者用六组视频和 Ref2VA 比较，由语言模型评分：平均 3.22 对 3.06（满分 5），
+-  动作、画面与声音较好，与参考图的一致性（3.00 对 3.42）和稳定度（2.75 对 3.08）较差。这些是作者自己的数字。
++- **从图片开始，FL2V 适配器三次前向对 Turbo v4 四次前向：** 864x480，124 帧，两张图片各两个种子，各跑一次，2026-12-25。
++  和图片中人脸的相似度（SFace 余弦，整段平均）.556 .555 .720 .767 对 .538 .556 .699 .736；清晰度 -2% 到 +15%；整段 36 到 41 秒对 43 到 44 秒。
++  第一次前向在 576x320，`--memory-limit-gb 16`，DiT 不留在内存，用的是 v0.4.0 之前的两个开发版本。
++- **转换：** 用这个脚本从公布的文件算出四个块和两个文本编码器的部分数据行，和生成上述视频所用的权重逐位相同（99 项比对）。
++- **V3 对 Ref2VA，V3 作者的数字：** 六组视频由语言模型评分，平均 3.22 对 3.06（满分 5）；动作、画面与声音较好，
++  与参考图的一致性（3.00 对 3.42）和稳定度（2.75 对 3.08）较低。
++- 我们还没测：V3 对官方模型的比较，以及 V3 在 24 GB Mac 上的表现。
+ 
+ ---
+ 
+diff --git a/docs/community-models.zh-TW.md b/docs/community-models.zh-TW.md
+index 798b214..c8c154a 100644
+--- a/docs/community-models.zh-TW.md
++++ b/docs/community-models.zh-TW.md
+@@ -17,8 +17,7 @@
+ 
+ `v3` 這一組就是以上三個。每個檔案都在腳本裡固定了 commit、大小與 sha256，`--list` 會列出來。
+ 
+-Singularity V3 衍生自 MiniMax-H3，所以和官方模型一樣適用 MiniMax H3 Community License，包括其中的適用地區與可接受使用政策；作者自己也這樣寫。
+-P-Image-OSS 和每一組都會用到的官方部分也是同一份授權。這支腳本和其他建構工具一樣，會先請你接受授權。見[致謝與授權](credits.zh-TW.md#授權)。
++每個模型沿用作者的授權。V3 和 P-Image-OSS、每一組裡的官方部分一樣，適用 MiniMax H3 Community License：見[致謝與授權](credits.zh-TW.md#授權)。
+ 
+ ## 轉換
+ 
+@@ -35,8 +34,9 @@ python scripts/convert_community_model.py v3
+ | 影片的文字編碼器（`text_encoder`） | 51.5 GB | 14.2 GB |
+ | 圖片的文字編碼器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用來比對 | 2.2 GB（試算顯示最多 2.5 GB），其餘是指向 P-Image-OSS 的連結 |
+ 
+-磁碟上只寫入結果，下載的檔案不保留（加上 `--keep-original DIR` 才保留，每個來源一個資料夾）。sha256 和公布的不同時，整個執行會停下，什麼都不改。
+-中斷過的話，再執行一次就會接著做還沒有的部分；做到一半的那個部分會從頭下載。網路慢時，可以先用 `hf download` 下載檔案，再把路徑交給它（只有 Qwen3-VL-4B-Instruct 一定由腳本下載）。
++清單上的檔案都會和公布的 sha256 比對，磁碟上只寫入結果（加上 `--keep-original DIR` 會連下載的檔案一起保留，每個來源一個資料夾）。
++中途停掉的話，再執行一次即可：它會先清掉上次留在磁碟上的半成品，再把還沒完成的部分各自從頭做完。
++網路慢時，可以先用 `hf download` 下載檔案，再把路徑交給它（只有 Qwen3-VL-4B-Instruct 一定由腳本下載）。
+ 轉換用 CPU 執行，依計算大約需要 6 GB 記憶體。
+ 
+ 某一部分想維持官方版本，或想用別的檔案：
+@@ -48,7 +48,7 @@ python scripts/convert_community_model.py mine --dit hf:OWNER/NAME@COMMIT/FILE.s
+ ```
+ 
+ 檔案必須是完整的 H3 影片模型、Qwen3-VL-32B 文字編碼器或 Qwen3-VL-4B 文字編碼器，精度為 BF16、FP16 或 FP32。
+-INT8、FP8、GGUF 檔和刪減過的模型會被拒絕，並說明原因。不在清單上的檔案，請先到它的頁面看授權：腳本無從得知。
++INT8、FP8、GGUF 檔和刪減過的模型不能用，腳本會說明原因。
+ 
+ 結果放在 `models/community/<名稱>/`，每個資料夾裡有一份 `SOURCE.json`，寫明來源檔案、commit 與 sha256；`set.json` 則寫明這一組有哪些部分。
+ 
+@@ -66,10 +66,10 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+   --resolution 864x480 --duration 5 --output out.mp4
+ ```
+ 
+-- V3 來自 Ref2VA 模型，所以同樣兩個資料夾也能跑有參考素材的影片：把它們放進[參考素材與延伸](references.zh-TW.md)的指令，搭配那裡寫的 Ref2V 轉接器。
+-- `--transformer` 和 `--w8a8-weights` 一定要用同一個模型的。兩者不是同一組，或轉換後的模型沒有搭配它的權重檔時，引擎會拒絕執行。
+-- 圖片：`python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。圖片模型本身仍是 P-Image-OSS。
+-- 轉接器都是用官方模型訓練的。搭配 V3 實際用過的是 8 次前向的 Turbo v4（`--steps 9`）和 4 次前向的 Ref2V 轉接器（`--steps 5`）；從圖片開始的影片所用的 3 次前向轉接器，在 V3 上比較過四對（見下）。
++- **參考素材：** V3 來自 Ref2VA 模型，所以把同樣兩個資料夾放進[參考素材與延伸](references.zh-TW.md)的指令就行，搭配那裡寫的 Ref2V 轉接器。
++- **從圖片開始：** 用 FL2V 轉接器跑三次前向，做法見[從一張圖開始的片子](quality.zh-TW.md#從一張圖開始的片子)。
++- **圖片：** `python -m minimax_h3_mlx.image_cli` 加上 `--p-image models/community/v3/p-image`。圖片模型本身仍是 P-Image-OSS。
++- `--transformer` 和 `--w8a8-weights` 是一對；兩者來自不同模型時，引擎會停下來。
+ 
+ ## 測過什麼
+ 
+@@ -80,12 +80,13 @@ M5 Ultra 256 GB，各跑一次，2026-12-23 與 24 日，用 AI agent skill 的
+ | 一張參考圖，704x1280，124 幀，4 次前向 | 46.1 秒（不加這三個選項為 51.1 秒），整段 236 秒 |
+ | 純文字，480x864，124 幀，8 次前向 | 22.8 秒（不加為 25.0 秒） |
+ 
+-- 從圖片開始的影片，專用轉接器 3 次前向對 Turbo v4 的 4 次前向，864x480，124 幀，兩張圖片各兩個種子，2026-12-25：和圖片中人臉的相似度（SFace 餘弦，整段平均）
+-  .556 .555 .720 .767 對 .538 .556 .699 .736，清晰度 -2% 到 +15%，整段 36 到 41 秒對 43 到 44 秒。
+-  這幾支的第一次前向在 576x320，`--memory-limit-gb 16`，DiT 不留在記憶體，用的是 v0.4.0 之前的兩個開發版本。V3 和官方模型之間，沒有比較過從圖片開始的影片。
+-- 轉換：用這支腳本從公布的檔案算出四個區塊和兩個文字編碼器的部分資料列，和生成上述影片所用的權重逐位元相同（99 項比對）。
+-- **還沒測：V3 的畫面是否比官方模型好，以及 V3 在 24 GB Mac 上的表現。** V3 的作者用六組影片和 Ref2VA 比較，由語言模型評分：平均 3.22 對 3.06（滿分 5），
+-  動作、畫面與聲音較好，與參考圖的一致性（3.00 對 3.42）和穩定度（2.75 對 3.08）較差。這些是作者自己的數字。
++- **從圖片開始，FL2V 轉接器三次前向對 Turbo v4 四次前向：** 864x480，124 幀，兩張圖片各兩個種子，各跑一次，2026-12-25。
++  和圖片中人臉的相似度（SFace 餘弦，整段平均）.556 .555 .720 .767 對 .538 .556 .699 .736；清晰度 -2% 到 +15%；整段 36 到 41 秒對 43 到 44 秒。
++  第一次前向在 576x320，`--memory-limit-gb 16`，DiT 不留在記憶體，用的是 v0.4.0 之前的兩個開發版本。
++- **轉換：** 用這支腳本從公布的檔案算出四個區塊和兩個文字編碼器的部分資料列，和生成上述影片所用的權重逐位元相同（99 項比對）。
++- **V3 對 Ref2VA，V3 作者的數字：** 六組影片由語言模型評分，平均 3.22 對 3.06（滿分 5）；動作、畫面與聲音較好，
++  與參考圖的一致性（3.00 對 3.42）和穩定度（2.75 對 3.08）較低。
++- 我們還沒測：V3 對官方模型的比較，以及 V3 在 24 GB Mac 上的表現。
+ 
+ ---
+ 
+diff --git a/scripts/README.md b/scripts/README.md
+index ac08c3f..54d47dc 100644
+--- a/scripts/README.md
++++ b/scripts/README.md
+@@ -27,6 +27,7 @@ Which one you need for which job: [Conversion tools](../docs/conversion.md).
+ | `assets.py` | lists, downloads and verifies the files of the release manifest |
+ | `preflight_assets.py` | checks local model folders by their file headers |
+ | `convert_turbo_lora_to_mlx.py` | checks the Turbo LoRA and writes it in the engine's layout |
++| `convert_community_model.py` | downloads, checks and converts a video model or text encoder that others published for ComfyUI, such as Singularity V3 ([Community models](../docs/community-models.md)) |
+ | `convert_comfy_lora_to_mlx.py` | the same for a LoRA in ComfyUI's format |
+ | `convert_p_image_lora.py` | writes the P-Image LoRA in the layout the engine reads, merged with more LoRAs if you like |
+ | `build_p_image_w8a8.py` | builds the int8 store for P-Image with its LoRA merged |

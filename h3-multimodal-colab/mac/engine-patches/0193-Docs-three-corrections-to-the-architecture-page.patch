@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:55:33 +0800
+Subject: [PATCH] Docs: three corrections to the architecture page
+
+The sixth ComfyUI node checks the installation and writes no job; which switches keep the output is in the page's own
+lists, not always in --help; no version is named for the other two projects.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/architecture.md       | 10 +++++-----
+ docs/architecture.zh-CN.md |  6 +++---
+ docs/architecture.zh-TW.md |  6 +++---
+ 3 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/docs/architecture.md b/docs/architecture.md
+index b818bff..4ccf60f 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -31,11 +31,11 @@ flowchart TD
+   and runs the jobs, from the command line, on a web page on your Mac, or for an AI agent over MCP. Its
+   [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json) names the engine
+   commit; the setup builds that engine from the upstream commit and a list of patches.
+-- **[ComfyUI nodes](https://github.com/akari-sora/minimax-h3-mac/tree/comfyui-mac):** six thin nodes. Each writes a job for the skill
+-  and hands back its video, sound or picture. Their
++- **[ComfyUI nodes](https://github.com/akari-sora/minimax-h3-mac/tree/comfyui-mac):** six thin nodes. Five write a job for the skill
++  and hand back its video, sound or picture; the sixth checks the installation. Their
+   [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json) names the skill commit and the engine commit.
+ 
+-A new engine release reaches the other two only when these files change. On 2026-12-27 both named v0.3.0. None of the three contains
++A new engine release reaches the other two only when these files change. None of the three contains
+ weights; those have [their own licence](credits.md#license).
+ 
+ ## From prompt to clip
+@@ -198,8 +198,8 @@ weights: an INT8 DiT, a 4-bit text encoder and a bfloat16 picture decoder. Both
+ The last switches of a preset, and those it adds on an M6 or an M5 Ultra, are of the first kind: they make the preset faster and
+ leave its files as they were.
+ 
+-Where a switch is explained: `python scripts/generate.py --help` has all of them, and says "same output" or "bit-identical" where that
+-holds. What the ones for speed do and save is in [the switches](optimizations.md#the-switches), and what the lossy ones cost in
++Where a switch is explained: `python scripts/generate.py --help` has all of them; the lists above say which keep the
++output. What the ones for speed do and save is in [the switches](optimizations.md#the-switches), and what the lossy ones cost in
+ [Quality](quality.md).
+ 
+ ## How a change is proved
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+index b3deb30..a8c56a1 100644
+--- a/docs/architecture.zh-CN.md
++++ b/docs/architecture.zh-CN.md
+@@ -25,9 +25,9 @@ flowchart TD
+ 
+ - **引擎**，也就是本仓库：在 [MLX](https://github.com/ml-explore/mlx) 上运行的 Python 与 Metal 代码，把权重和提示词变成视频、配音或图片。不装另外两个也能用。它是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 fork。
+ - **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)：** 安装引擎和权重、挑选设置、执行任务。可以用命令行、用你 Mac 上的网页，或让 AI agent 通过 MCP 调用。用哪个引擎版本写在它的 [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json)；安装时用上游的 commit 加上一串补丁组出那个引擎。
+-- **[ComfyUI 节点](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-CN.md)：** 六个很薄的节点，各自写一份任务单给 skill，再把视频、声音或图片交回来。skill 和引擎的 commit 都写在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
++- **[ComfyUI 节点](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-CN.md)：** 六个很薄的节点：五个各自写一份任务单给 skill，再把视频、声音或图片交回来；第六个检查安装。skill 和引擎的 commit 都写在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
+ 
+-引擎出新版时，要等这两个文件改了，另外两个项目才会用到。2026-12-27 时两边写的都是 v0.3.0。三个项目都不含权重；权重有[自己的许可证](credits.zh-CN.md#许可证)。
++引擎出新版时，要等这两个文件改了，另外两个项目才会用到。三个项目都不含权重；权重有[自己的许可证](credits.zh-CN.md#许可证)。
+ 
+ ## 从提示词到视频
+ 
+@@ -173,7 +173,7 @@ DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就
+ 
+ 预设最后面那几个开关，以及它在 M6 或 M5 Ultra 上多加的，都属于第一种：跑得更快，文件不变。
+ 
+-开关的说明在哪里：`python scripts/generate.py --help` 列出全部；输出不变的会写“same output”或“bit-identical”。跟速度有关的开关做什么、省多少，在[各个开关](optimizations.zh-CN.md#各个开关)；有损的开关代价是什么，在[质量](quality.zh-CN.md)。
++开关的说明在哪里：`python scripts/generate.py --help` 列出全部；哪些输出不变，看上面的清单。跟速度有关的开关做什么、省多少，在[各个开关](optimizations.zh-CN.md#各个开关)；有损的开关代价是什么，在[质量](quality.zh-CN.md)。
+ 
+ ## 怎么证明一项改动
+ 
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+index fea18e8..5379b05 100644
+--- a/docs/architecture.zh-TW.md
++++ b/docs/architecture.zh-TW.md
+@@ -25,9 +25,9 @@ flowchart TD
+ 
+ - **引擎**，也就是本儲存庫：在 [MLX](https://github.com/ml-explore/mlx) 上跑的 Python 與 Metal 程式，把權重和提示詞變成影片、配音或圖片。不裝另外兩個也能用。它是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 fork。
+ - **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)：** 安裝引擎和權重、挑選設定、執行工作。可以用命令列、用你 Mac 上的網頁，或讓 AI agent 透過 MCP 呼叫。用哪個引擎版本寫在它的 [`mac/engine.json`](https://github.com/akari-sora/h3-colab-skill/blob/mac-mlx/h3-multimodal-colab/mac/engine.json)；安裝時用上游的 commit 加上一串修補檔組出那個引擎。
+-- **[ComfyUI 節點](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-TW.md)：** 六個很薄的節點，各自寫一份工作單給 skill，再把影片、聲音或圖片交回來。skill 和引擎的 commit 都寫在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
++- **[ComfyUI 節點](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-TW.md)：** 六個很薄的節點：五個各自寫一份工作單給 skill，再把影片、聲音或圖片交回來；第六個檢查安裝。skill 和引擎的 commit 都寫在 [`pin.json`](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/pin.json)。
+ 
+-引擎出新版時，要等這兩個檔案改了，另外兩個專案才會用到。2026-12-27 時兩邊寫的都是 v0.3.0。三個專案都不含權重；權重有[自己的授權](credits.zh-TW.md#授權)。
++引擎出新版時，要等這兩個檔案改了，另外兩個專案才會用到。三個專案都不含權重；權重有[自己的授權](credits.zh-TW.md#授權)。
+ 
+ ## 從提示詞到影片
+ 
+@@ -173,7 +173,7 @@ DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就
+ 
+ 預設組合最後面那幾個開關，以及它在 M6 或 M5 Ultra 上多加的，都屬於第一種：跑得更快，檔案不變。
+ 
+-開關的說明在哪裡：`python scripts/generate.py --help` 列出全部；輸出不變的會寫「same output」或「bit-identical」。跟速度有關的開關做什麼、省多少，在[開關](optimizations.zh-TW.md#開關)；有損的開關代價是什麼，在[品質](quality.zh-TW.md)。
++開關的說明在哪裡：`python scripts/generate.py --help` 列出全部；哪些輸出不變，看上面的清單。跟速度有關的開關做什麼、省多少，在[開關](optimizations.zh-TW.md#開關)；有損的開關代價是什麼，在[品質](quality.zh-TW.md)。
+ 
+ ## 怎麼證明一項改動
+ 

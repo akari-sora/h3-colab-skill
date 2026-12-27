@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:30:32 +0800
+Subject: [PATCH] Docs: correct pointers to text that has moved
+
+The image and optimizations pages sent readers to the performance page, which only points back; the examples and the
+M6 page named recipes the README no longer holds. The timing report asked for an MP4 checksum that engines from
+v0.4.0 on cannot give, because the sound now ends with the picture: it asks for the checksum of the picture.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .github/ISSUE_TEMPLATE/timing-report.yml | 8 +++++---
+ docs/apple-m6-24gb.md                    | 2 +-
+ docs/clip-worker.md                      | 2 ++
+ docs/image.md                            | 2 +-
+ docs/image.zh-CN.md                      | 2 +-
+ docs/image.zh-TW.md                      | 2 +-
+ docs/moved.md                            | 1 +
+ docs/moved.zh-CN.md                      | 1 +
+ docs/moved.zh-TW.md                      | 1 +
+ docs/optimizations.md                    | 7 ++++---
+ docs/optimizations.zh-CN.md              | 6 +++---
+ docs/optimizations.zh-TW.md              | 6 +++---
+ examples/m6-24gb-fox-fast/README.md      | 2 +-
+ examples/m6-24gb-fox/README.md           | 6 ++++--
+ 14 files changed, 29 insertions(+), 19 deletions(-)
+
+diff --git a/.github/ISSUE_TEMPLATE/timing-report.yml b/.github/ISSUE_TEMPLATE/timing-report.yml
+index 08577ae..c69e4f1 100644
+--- a/.github/ISSUE_TEMPLATE/timing-report.yml
++++ b/.github/ISSUE_TEMPLATE/timing-report.yml
+@@ -6,7 +6,7 @@ body:
+     attributes:
+       value: |
+         Thanks for measuring. The README's numbers come from an Apple M6 with 24 GB and an M5 Ultra with 256 GB, so
+-        every other chip and memory size helps. To compare with the README's 91.5 s, run the command on
++        every other chip and memory size helps. To compare with the README's table, run the command on
+         [Your first video](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/first-video.md) as written
+         (fox prompt, seed 43) and time it with `/usr/bin/time -l`. Please run it at least twice and report every run:
+         the first run builds caches.
+@@ -73,8 +73,10 @@ body:
+     attributes:
+       label: Output check (optional)
+       description: >-
+-        For the fast-path command, the md5 of the mp4 (`md5 out/fox-fast.mp4`). On the README's M6 every run gave
+-        259629a781a296bb05424e4647cd76e6; another chip may differ. Also any warnings or errors.
++        For `--preset fast-24gb`, the md5 of the picture:
++        `ffmpeg -v error -i out/fox-fast.mp4 -map 0:v -c copy -f md5 -`. The value to compare with is on the
++        [benchmark page](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md#reproduce-the-m5-ultra-commands);
++        another chip may differ. Also any warnings or errors.
+   - type: textarea
+     id: notes
+     attributes:
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index ea10979..cdcb5a1 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -19,7 +19,7 @@ every layer that carries a LoRA (`... and lora is None` in `dit.py`), which with
+ 
+ | setting | NFE | s / NFE | total | peak | result |
+ |---|---:|---:|---:|---:|---|
+-| `--steps 9` (README recipe) | 8 | 70.0 | 650 s | 13.2 GB | same composition and motion as the README sample (M4 Pro, 1,378 s); pixels differ, PSNR 18.6 dB / SSIM 0.57 |
++| `--steps 9` ([INT8 recipe](int8.md#3-production-int8--native-mlx-turbo-command)) | 8 | 70.0 | 650 s | 13.2 GB | same composition and motion as the sample of that recipe (M4 Pro, 1,378 s); pixels differ, PSNR 18.6 dB / SSIM 0.57 |
+ | `--steps 5` | 4 | 70.7 | 373 s | 13.4 GB | clean, softer, less motion |
+ | `--steps 4` | 3 | 70.6 | 302 s | 13.4 GB | stripe artifacts in fur (below the Turbo LoRA's 4-step minimum) |
+ | `--steps 13` | 12 | 69.9 | 929 s | 13.7 GB | no visible gain over 8 |
+diff --git a/docs/clip-worker.md b/docs/clip-worker.md
+index a001fc4..d0d8ee3 100644
+--- a/docs/clip-worker.md
++++ b/docs/clip-worker.md
+@@ -1,3 +1,5 @@
++[Home](../README.md) / [Architecture](architecture.md) / Clips in a kept worker · English only
++
+ # Clips in a kept worker
+ 
+ `scripts/generate_worker.py` runs `scripts/generate.py`'s clips in one process, so what every clip loads again (the
+diff --git a/docs/image.md b/docs/image.md
+index 285e4b4..8413225 100644
+--- a/docs/image.md
++++ b/docs/image.md
+@@ -23,7 +23,7 @@ Weights (official links only; this repository mirrors none):
+ | Images | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) and its LoRA in [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), pinned in `minimax_h3_mlx/p_image_assets.json` and fetched with `scripts/fetch_p_image.py` (about 15 GB); optionally a merged W8A8 store from `scripts/build_p_image_w8a8.py` | MiniMax H3 Community License; the text encoder's Qwen3-VL-4B parts Apache-2.0 |
+ 
+ Switches, recipes, quality gates and every measurement: [docs/audio-jobs.md](audio-jobs.md),
+-[docs/p-image.md](p-image.md), and the performance page [docs/performance.en.md](bench-method.md#voice-lines-recording-driven-clips-and-images).
++[docs/p-image.md](p-image.md), and [Benchmarks and method](bench-method.md#voice-lines-recording-driven-clips-and-images).
+ 
+ After [installation](install.md), run this once from the repository root to download and verify the image weights and convert the LoRA.
+ 
+diff --git a/docs/image.zh-CN.md b/docs/image.zh-CN.md
+index 00d78bb..fdebbdf 100644
+--- a/docs/image.zh-CN.md
++++ b/docs/image.zh-CN.md
+@@ -21,7 +21,7 @@ M5 Ultra 上，PyTorch（MPS，BF16）上的 diffusers 生成一张 1K 图片需
+ | 图片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 及其 LoRA（[PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy)），版本固定在 `minimax_h3_mlx/p_image_assets.json` 中，用 `scripts/fetch_p_image.py` 下载（约 15 GB）；可选：用 `scripts/build_p_image_w8a8.py` 构建合并后的 W8A8 权重目录 | MiniMax H3 Community License；文本编码器中 Qwen3-VL-4B 的部分为 Apache-2.0 |
+ 
+ 开关、做法、质量检查与全部测量：[docs/audio-jobs.md](audio-jobs.md)、[docs/p-image.md](p-image.md)（英文），
+-以及性能页 [docs/performance.zh-CN.md](performance.zh-CN.md)。
++以及[测速与方法](bench-method.zh-CN.md#配音录音驱动的视频与图片)。
+ 
+ 完成[安装](install.zh-CN.md)后，在仓库根目录运行以下命令一次，下载并验证图片权重，再转换 LoRA。
+ 
+diff --git a/docs/image.zh-TW.md b/docs/image.zh-TW.md
+index b8d6c40..ab78e87 100644
+--- a/docs/image.zh-TW.md
++++ b/docs/image.zh-TW.md
+@@ -22,7 +22,7 @@
+ | 圖片 | [PrunaAI/P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS) 與它在 [PrunaAI/P-Image-OSS-Comfy](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) 中的 LoRA，固定版本記錄在 `minimax_h3_mlx/p_image_assets.json`，以 `scripts/fetch_p_image.py` 下載（約 15 GB）；可選擇用 `scripts/build_p_image_w8a8.py` 建構合併的 W8A8 權重檔 | MiniMax H3 Community License；文字編碼器中的 Qwen3-VL-4B 部分為 Apache-2.0 |
+ 
+ 開關、做法、品質檢查與每一項量測：[docs/audio-jobs.md](audio-jobs.md)、[docs/p-image.md](p-image.md)（英文），
+-以及效能頁 [docs/performance.zh-TW.md](performance.zh-TW.md)。
++以及[測速與方法](bench-method.zh-TW.md#配音錄音驅動的影片與圖片)。
+ 
+ 完成[安裝](install.zh-TW.md)後，在儲存庫根目錄執行以下指令一次，下載並驗證圖片權重，再轉換 LoRA。
+ 
+diff --git a/docs/moved.md b/docs/moved.md
+index 06efa3a..63bd87d 100644
+--- a/docs/moved.md
++++ b/docs/moved.md
+@@ -3,6 +3,7 @@
+ # Moved sections
+ 
+ The README was split into task pages on 2026-12-22 (UTC+8). Each old section link is listed here with its new place and the v0.1.0 permalink.
++Old links into the performance page still open [that page](performance.en.md); each of its headings names the new place.
+ 
+ | Old README section | Now | As published in v0.1.0 |
+ |---|---|---|
+diff --git a/docs/moved.zh-CN.md b/docs/moved.zh-CN.md
+index 5bd6c40..4e84c4a 100644
+--- a/docs/moved.zh-CN.md
++++ b/docs/moved.zh-CN.md
+@@ -3,6 +3,7 @@
+ # 已搬移的章节
+ 
+ README 在 2026-12-22（UTC+8）拆成任务分页。每个旧章节链接都列在这里，附新位置和 v0.1.0 的固定链接。
++旧的性能页链接仍会打开[该页](performance.zh-CN.md)，每个标题下都写着新位置。
+ 
+ | 旧 README 章节 | 现在的位置 | v0.1.0 版的原文 |
+ |---|---|---|
+diff --git a/docs/moved.zh-TW.md b/docs/moved.zh-TW.md
+index 5d6ca85..9d5bfd5 100644
+--- a/docs/moved.zh-TW.md
++++ b/docs/moved.zh-TW.md
+@@ -3,6 +3,7 @@
+ # 已搬移的章節
+ 
+ README 在 2026-12-22（UTC+8）拆成任務分頁。每個舊章節連結都列在這裡，附新位置與 v0.1.0 的固定連結。
++舊的效能頁連結仍會開啟[該頁](performance.zh-TW.md)，每個標題下都寫著新位置。
+ 
+ | 舊 README 章節 | 現在的位置 | v0.1.0 版的原文 |
+ |---|---|---|
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index 17cecb8..cee07a4 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -21,9 +21,10 @@ against stock) has not been measured yet, so no share is given here.
+ 
+ ![Audio quality: DNSMOS SIG and OVRL](img/perf-audio.svg)
+ 
+-The full preset command, the weights (official links only), the per-switch A/B, the stage breakdown, the quality
+-method and the limits are in **[docs/performance.en.md](performance.en.md)**. All of it was measured on one
+-device with one seed for timing; the stock path is unchanged.
++Below: the [stage breakdown](#where-the-time-goes), the [full preset command and the weights](#preset) (official links only)
++and the [per-switch A/B](#the-switches). How quality was judged is in [Quality checks](quality.md#how-quality-was-judged),
++the timing method and its limits in [Benchmarks and method](bench-method.md#method). One seed was used for timing; the
++stock path is unchanged.
+ 
+ ## What the fast path is
+ 
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index 3ff3034..0995def 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -19,9 +19,9 @@
+ 
+ ![音频质量：DNSMOS SIG 与 OVRL](img/perf-audio.svg)
+ 
+-完整的预设命令、权重（只给官方链接）、逐个开关的 A/B、阶段耗时拆分、质量评判方法和局限，见
+-**[docs/performance.zh-CN.md](performance.zh-CN.md)**。全部结果都在一台设备上测得，计时只用一个种子；
+-原版路径保持不变。
++以下依次是[阶段耗时拆分](#时间花在哪里)、[完整的预设命令与权重](#预设)（只给官方链接）、[逐个开关的 A/B](#各个开关)。
++质量评判方法见[质量检查](quality.zh-CN.md#质量如何评判)，计时方法与局限见[测速与方法](bench-method.zh-CN.md#方法)。
++计时只用一个种子；原版路径保持不变。
+ 
+ ## 快速路径是什么
+ 
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index 06f9f7c..e17840d 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -19,9 +19,9 @@
+ 
+ ![音訊品質：DNSMOS SIG 與 OVRL](img/perf-audio.svg)
+ 
+-完整的預設組合指令、權重（只附官方連結）、逐一開關的 A/B、各階段耗時、品質評判方法與限制，請見
+-**[docs/performance.zh-TW.md](performance.zh-TW.md)**。全部數據都在一台裝置上量測，計時只用一個 seed；
+-原始路徑不變。
++以下依序是[各階段耗時](#時間花在哪裡)、[完整的預設組合指令與權重](#預設組合)（只附官方連結）、[逐一開關的 A/B](#開關)。
++品質評判方法見[品質檢查](quality.zh-TW.md#如何評判品質)，計時方法與限制見[測速與方法](bench-method.zh-TW.md#方法)。
++計時只用一個 seed；原始路徑不變。
+ 
+ ## 快速路徑是什麼
+ 
+diff --git a/examples/m6-24gb-fox-fast/README.md b/examples/m6-24gb-fox-fast/README.md
+index 43c3cf6..f9abad9 100644
+--- a/examples/m6-24gb-fox-fast/README.md
++++ b/examples/m6-24gb-fox-fast/README.md
+@@ -22,7 +22,7 @@ output (not re-encoded), md5 `259629a781a296bb05424e4647cd76e6`, sha256 in `SHA2
+ prompt and seed, from the same session: 441.3 s median (441.29, 441.37, 440.22 s), every repeat the same file. Same
+ format, md5 `bbe70b798306fb2cee767f3922403b8b`, sha256 in `SHA256SUMS`.
+ 
+-The side-by-side in the README ([`docs/img/m6-fox-same-session.webp`](../../docs/img/m6-fox-same-session.webp)) is
++The side-by-side on [Benchmarks and method](../../docs/bench-method.md) ([`docs/img/m6-fox-same-session.webp`](../../docs/img/m6-fox-same-session.webp)) is
+ these two clips, built with `scripts/make_fox_compare.sh` (see
+ [Reproducing the figures](../../docs/bench-method.md#reproducing-the-figures)).
+ 
+diff --git a/examples/m6-24gb-fox/README.md b/examples/m6-24gb-fox/README.md
+index d4dc755..358a422 100644
+--- a/examples/m6-24gb-fox/README.md
++++ b/examples/m6-24gb-fox/README.md
+@@ -1,6 +1,7 @@
+ # One fox, three modes, on a 24 GB Apple M6
+ 
+-Mac mini, Apple M6 (12-core GPU), 24 GB, branch `mac-m6`. Same route as the README's INT8 recipe:
++Mac mini, Apple M6 (12-core GPU), 24 GB, branch `mac-m6`. Same route as the
++[INT8 recipe](../../docs/int8.md#3-production-int8--native-mlx-turbo-command):
+ Argus calibrated INT8 DiT, 4-bit streamed text encoder, native MLX Turbo v4, `--low-memory --stream-blocks
+ --memory-pressure-guard`, MLX 0.32.0, seed 42. Times are wall clock from `/usr/bin/time -l`, memory its
+ "peak memory footprint". No run increased swap.
+@@ -26,7 +27,8 @@ ffmpeg -i t2va-768x448-8nfe.mp4 -vf "select=eq(n\,123)" -frames:v 1 last.png
+ 
+ ## Commands
+ 
+-Text clip: the README's INT8 command (`prompt-t2va.txt`, `--steps 9`).
++Text clip: the command of the [INT8 recipe](../../docs/int8.md#3-production-int8--native-mlx-turbo-command)
++(`prompt-t2va.txt`, `--steps 9`).
+ 
+ Keyframe clips (`prompt-i2va.txt` / `prompt-fl2va.txt`):
+ 

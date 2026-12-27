@@ -1,0 +1,538 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:41:14 +0800
+Subject: [PATCH] Docs: current times on one page
+
+The times of v0.4.0 and v0.3.0 are on the fox benchmark page, with every run and the memory; the other pages link
+there. First video keeps a rough duration, the README its table.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/architecture.md              |  6 ++----
+ docs/architecture.zh-CN.md        |  5 ++---
+ docs/architecture.zh-TW.md        |  5 ++---
+ docs/bench-method.md              |  5 +++--
+ docs/bench-method.zh-CN.md        |  4 ++--
+ docs/bench-method.zh-TW.md        |  4 ++--
+ docs/first-video.ja.md            |  9 +++------
+ docs/first-video.md               | 11 ++++-------
+ docs/first-video.zh-CN.md         |  6 ++----
+ docs/first-video.zh-TW.md         |  6 ++----
+ docs/fox-benchmark.md             | 22 ++++++++++++++++++++++
+ docs/optimizations.md             |  4 ++--
+ docs/optimizations.zh-CN.md       |  4 ++--
+ docs/optimizations.zh-TW.md       |  4 ++--
+ docs/performance.en.md            | 12 +-----------
+ docs/performance.zh-CN.md         | 12 +-----------
+ docs/performance.zh-TW.md         | 12 +-----------
+ docs/quality.md                   |  6 ++----
+ docs/quality.zh-CN.md             |  3 +--
+ docs/quality.zh-TW.md             |  3 +--
+ docs/troubleshooting.md           |  2 +-
+ docs/troubleshooting.zh-CN.md     |  4 ++--
+ docs/troubleshooting.zh-TW.md     |  4 ++--
+ tests/test_generate_cli_preset.py | 30 +++++++++++++++++++++---------
+ 24 files changed, 85 insertions(+), 98 deletions(-)
+
+diff --git a/docs/architecture.md b/docs/architecture.md
+index b6f08f2..cde52b4 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -167,11 +167,9 @@ Both presets run one measured case: text to video, 864x480, 5 s. The differences
+ | First of the two picture steps | on 448x256 | on the full 864x480, `--draft-carry-noise` |
+ | Strength of the 2-step LoRA | 1.0 | 0.7 |
+ | Sound | one more step without the picture, `--audio-extra-steps 1` | made first by the 4-step LoRA, `--sound-lora` |
+-| M6, 24 GB (2026-12-25) | 84.5 s | 132 s |
+-| M5 Ultra, 256 GB (2026-12-26) | 19.1 s | 27.7 s |
++| Time for a clip | the quicker one | about one and a half times as long |
+ 
+-Times: v0.4.0, medians of three, both presets in turn in one session per Mac ([M6](data/m6-clean-preset.json),
+-[M5 Ultra](data/m5-ultra-clean-preset.json)).
++Times on both Macs: [the fox benchmark](fox-benchmark.md).
+ 
+ A switch for speed is one of two kinds.
+ 
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+index 8ae8154..6c4c6d5 100644
+--- a/docs/architecture.zh-CN.md
++++ b/docs/architecture.zh-CN.md
+@@ -150,10 +150,9 @@ DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就
+ | 两步画面的第一步 | 448x256 | 完整的 864x480，加 `--draft-carry-noise` |
+ | 2 步 LoRA 的强度 | 1.0 | 0.7 |
+ | 声音 | 多跑一步不含画面的，`--audio-extra-steps 1` | 先用 4 步 LoRA 做好，`--sound-lora` |
+-| M6，24 GB（2026-12-25） | 84.5 秒 | 132 秒 |
+-| M5 Ultra，256 GB（2026-12-26） | 19.1 秒 | 27.7 秒 |
++| 一段视频的时间 | 比较快 | 约一倍半 |
+ 
+-时间是 v0.4.0 的三次中位数，每台 Mac 在同一会话里轮流跑两个预设（[M6](data/m6-clean-preset.json)、[M5 Ultra](data/m5-ultra-clean-preset.json)）。
++两台 Mac 的时间：[狐狸测速](fox-benchmark.md)（英文）。
+ 
+ 跟速度有关的开关分两种。
+ 
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+index a0f6390..671fdca 100644
+--- a/docs/architecture.zh-TW.md
++++ b/docs/architecture.zh-TW.md
+@@ -150,10 +150,9 @@ DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就
+ | 兩步畫面的第一步 | 448x256 | 完整的 864x480，加 `--draft-carry-noise` |
+ | 2 步 LoRA 的強度 | 1.0 | 0.7 |
+ | 聲音 | 多跑一步不含畫面的，`--audio-extra-steps 1` | 先用 4 步 LoRA 做好，`--sound-lora` |
+-| M6，24 GB（2026-12-25） | 84.5 秒 | 132 秒 |
+-| M5 Ultra，256 GB（2026-12-26） | 19.1 秒 | 27.7 秒 |
++| 一支影片的時間 | 比較快 | 約一倍半 |
+ 
+-時間是 v0.4.0 的三次中位數，每台 Mac 在同一工作階段裡輪流跑兩個預設組合（[M6](data/m6-clean-preset.json)、[M5 Ultra](data/m5-ultra-clean-preset.json)）。
++兩台 Mac 的時間：[狐狸測速](fox-benchmark.md)（英文）。
+ 
+ 跟速度有關的開關分兩種。
+ 
+diff --git a/docs/bench-method.md b/docs/bench-method.md
+index 8a60a1e..1be70c6 100644
+--- a/docs/bench-method.md
++++ b/docs/bench-method.md
+@@ -52,7 +52,7 @@ published figure, read from its README on 2026-12-21; we have not re-run them.
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun) (EvolvingLMMs-Lab; ComfyUI, MLX, SolAttn) | its README | Apple M3 Ultra test machine (512 GB); its 24 GB workflow is not yet verified on a physical 24 GB Mac, as its README says | 864x480, about 5 s | Turbo4, 4 steps | 239.27 s (24 GB workflow), 216.60 s (32 GB, resident), 208.98 s (48/64 GB, BF16-pruned) |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn) (yshenaw; ComfyUI, MLX, SolAttn) | its README | Apple M3 Ultra test host; its 24 GB preset "has not been run on a physical 24 GB Mac" | 864x480, 124 frames | Turbo4, 4 steps | 239.27 s (24 GB preset; the same figure as the row above) |
+-| This fork | this repository | Apple M6 Mac mini, 24 GB | 864x480, 124 frames (5.17 s) | pDMD, 2 steps (the first on a 448x256 draft) + 1 audio-only step | 91.5 s (fast path); the stock 4-step Turbo command 441.3 s in the same session |
++| This fork | this repository | Apple M6 Mac mini, 24 GB | 864x480, 124 frames (5.17 s) | pDMD, 2 steps (the first on a 448x256 draft) + 1 audio-only step | 91.5 s (fast path); the stock 4-step Turbo command 441.3 s in the same session (v0.2.0; [current times](fox-benchmark.md)) |
+ 
+ Different chips and step counts; not a like-for-like speed ratio.
+ 
+@@ -66,7 +66,8 @@ Different chips and step counts; not a like-for-like speed ratio.
+ - **Wall clock:** `real` from `/usr/bin/time -l` around the whole `generate.py` process. It includes model loading,
+   the text encoder, the DiT, the VAE decode, the audio decode and the MP4 mux. Peak is macOS's peak memory
+   footprint.
+-- **Profiling:** every run, control and candidate alike, used `--forward-profile-json`. It synchronises the GPU
++- **Profiling:** every run, control and candidate alike, used `--forward-profile-json`. (Since v0.3.0 the
++  [published times](fox-benchmark.md) are without it.) It synchronises the GPU
+   around each profiled call, so absolute times include that overhead on both sides. The stage charts come from
+   these profiles.
+ - **Control:** the production command line (Turbo-v4 LoRA, 4 NFE, INT8 DiT) on the same engine build as the fast
+diff --git a/docs/bench-method.zh-CN.md b/docs/bench-method.zh-CN.md
+index eca02ea..d96fd7e 100644
+--- a/docs/bench-method.zh-CN.md
++++ b/docs/bench-method.zh-CN.md
+@@ -46,7 +46,7 @@
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun)（EvolvingLMMs-Lab；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 测试机（512 GB）；其 README 注明 24 GB 工作流尚未在实体 24 GB Mac 上验证 | 864x480，约 5 秒 | Turbo4，4 步 | 239.27 秒（24 GB 工作流）、216.60 秒（32 GB，常驻）、208.98 秒（48/64 GB，BF16-pruned） |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn)（yshenaw；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 测试机；其 README 注明 24 GB 预设尚未在实体 24 GB Mac 上运行过 | 864x480，124 帧 | Turbo4，4 步 | 239.27 秒（24 GB 预设；与上一行是同一个数字） |
+-| 本 fork | 本仓库 | Apple M6 Mac mini，24 GB | 864x480，124 帧（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算声音 | 91.5 秒（快速路径）；同一会话中原版 4 步 Turbo 命令 441.3 秒 |
++| 本 fork | 本仓库 | Apple M6 Mac mini，24 GB | 864x480，124 帧（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算声音 | 91.5 秒（快速路径）；同一会话中原版 4 步 Turbo 命令 441.3 秒（v0.2.0；[当前的时间](fox-benchmark.md)，英文） |
+ 
+ 芯片和步数都不同，不能直接当作速度倍数比较。
+ 
+@@ -59,7 +59,7 @@
+ - **耗时：** 包住整个 `generate.py` 进程的 `/usr/bin/time -l` 的 `real`。包括模型加载、文本编码器、DiT、VAE 解码、
+   音频解码和 MP4 封装。峰值是 macOS 的 peak memory footprint。
+ - **剖析：** 每次运行（对照组与候选一样）都开启了 `--forward-profile-json`。它会在每个被剖析的调用前后同步 GPU，
+-  所以两边的绝对时间都包含这部分开销。阶段图表来自这些剖析数据。
++  所以两边的绝对时间都包含这部分开销（v0.3.0 起[公布的时间](fox-benchmark.md)不开剖析，英文）。阶段图表来自这些剖析数据。
+ - **对照：** 生产环境使用的命令（Turbo-v4 LoRA、4 NFE、INT8 DiT），与快速路径使用同一个引擎版本，新开关全部关闭。
+ - **结论轮次：** 原版与快速路径在同一会话中交替运行，每个提示词各 3 次。比值为
+   median(原版) / median(快速路径)。每组重复运行的输出 md5 都相同，所以各次之间的差异只来自计时。
+diff --git a/docs/bench-method.zh-TW.md b/docs/bench-method.zh-TW.md
+index f32b906..2b3d051 100644
+--- a/docs/bench-method.zh-TW.md
++++ b/docs/bench-method.zh-TW.md
+@@ -46,7 +46,7 @@
+ |---|---|---|---|---|---|
+ | [MacOS-H3-Speedrun](https://github.com/EvolvingLMMs-Lab/MacOS-H3-Speedrun)（EvolvingLMMs-Lab；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 測試機（512 GB）；其 README 註明 24 GB 工作流尚未在實體 24 GB Mac 上驗證 | 864x480，約 5 秒 | Turbo4，4 步 | 239.27 秒（24 GB 工作流）、216.60 秒（32 GB，常駐）、208.98 秒（48/64 GB，BF16-pruned） |
+ | [ComfyUI-MiniMax-H3-MLX-SolAttn](https://github.com/yshenaw/ComfyUI-MiniMax-H3-MLX-SolAttn)（yshenaw；ComfyUI、MLX、SolAttn） | 其 README | Apple M3 Ultra 測試機；其 README 註明 24 GB 預設尚未在實體 24 GB Mac 上跑過 | 864x480，124 格 | Turbo4，4 步 | 239.27 秒（24 GB 預設；與上一列同一個數字） |
+-| 本 fork | 本儲存庫 | Apple M6 Mac mini，24 GB | 864x480，124 格（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算聲音 | 91.5 秒（快速路徑）；同一工作階段的原始 4 步 Turbo 指令 441.3 秒 |
++| 本 fork | 本儲存庫 | Apple M6 Mac mini，24 GB | 864x480，124 格（5.17 秒） | pDMD 2 步（第一步在 448x256 草稿上）＋1 次只算聲音 | 91.5 秒（快速路徑）；同一工作階段的原始 4 步 Turbo 指令 441.3 秒（v0.2.0；[目前的時間](fox-benchmark.md)，英文） |
+ 
+ 晶片與步數都不同，不能直接當成速度倍數比較。
+ 
+@@ -59,7 +59,7 @@
+ - **總耗時：** 以 `/usr/bin/time -l` 包住整個 `generate.py` 行程所得的 `real`。包含模型載入、文字編碼器、DiT、
+   VAE 解碼、音訊解碼與 MP4 封裝。峰值是 macOS 的 peak memory footprint。
+ - **剖析：** 每次執行（對照組與候選組都一樣）都開啟 `--forward-profile-json`。它在每個被剖析的呼叫前後同步 GPU，
+-  所以兩邊的絕對時間都包含這項開銷。階段圖表來自這些剖析資料。
++  所以兩邊的絕對時間都包含這項開銷（v0.3.0 起[公布的時間](fox-benchmark.md)不開剖析，英文）。階段圖表來自這些剖析資料。
+ - **對照組：** 正式使用的指令（Turbo-v4 LoRA、4 NFE、INT8 DiT），與快速路徑使用同一個引擎版本，新開關全部關閉。
+ - **加速倍數量測：** 原始設定與快速路徑在同一工作階段中交錯執行，每個提示詞各 3 次。倍數為
+   median(原始設定) / median(快速路徑)。每組重複執行的輸出 md5 都相同，所以各次之間的差異只來自計時。
+diff --git a/docs/first-video.ja.md b/docs/first-video.ja.md
+index 94159d6..35220f2 100644
+--- a/docs/first-video.ja.md
++++ b/docs/first-video.ja.md
+@@ -7,8 +7,8 @@
+ [インストール](install.ja.md)のあと、下のコマンドで MiniMax H3 による AI 生成のキツネの動画を作ります。
+ 864×480 の映像と 5.17 秒のステレオ音声を `out/fox-fast.mp4` に書き出します（seed 43）。共有するときは AI 生成の表示を残してください。
+ 
+-[公開したベンチマーク](fox-benchmark.md)（英語）の中央値（ウォームアップ後）は、24 GB の M6 で 85.2 秒、256 GB の M5 Ultra で
+-18.2 秒です（v0.3.0）。最初の実行では 2 つのキャッシュを作るため、もう少し時間がかかります。
++24 GB の M6 で約 1 分半、256 GB の M5 Ultra で約 20 秒かかります（[すべての計測値](fox-benchmark.md)、英語）。
++最初の実行では 2 つのキャッシュを作るため、もう少し時間がかかります。
+ 
+ [サンプルフォルダー](../examples/m6-24gb-fox-fast/)には、この動画と、同じ seed の標準の動画、それぞれのチェックサムがあります。
+ 
+@@ -101,10 +101,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 2 ステップ LoRA の強さを 0.7 にすること、4 ステップ LoRA で先に音を作ることです。ほかは `fast-24gb` と同じです。この 4 ステップ LoRA は
+ 追加のダウンロードで、約 0.8 GB です（[インストール](install.ja.md)）。
+ 
+-1 本の時間は 24 GB の M6 で 132 秒、256 GB の M5 Ultra で 27.7 秒です（3 回の中央値。交互に計測した `fast-24gb` は 84.5 秒と 19.1 秒）。
+-最初の 1 本は、次回以降に使うキャッシュも作るので 140 秒と 31.7 秒です。メモリ使用量のピークは M6 で 9.6 GB、M5 Ultra で 9.4 GB です。
+-この計測の日、M5 Ultra は上の 18.2 秒を計測したときより遅くなっていました。原因はわかっていません。同じ日に同じ Mac で v0.3.0 と v0.4.0 を
+-交互に実行すると、時間はほぼ同じでした（18.9〜20.1 秒と 18.8〜19.9 秒）。
++1 本にかかる時間は `fast-24gb` の約 1.5 倍、メモリ使用量のピークは 9.6 GB です（[2 台の Mac の計測値](fox-benchmark.md)、英語）。
+ 比べた動画と、黒い点の原因：[Quality](quality.md#dots-and-strokes-on-faces)（英語）。
+ 
+ どちらのプリセットも、作るのはテキストからの動画だけです。画像から始める動画には別の設定を使ってください。2 ステップ LoRA では
+diff --git a/docs/first-video.md b/docs/first-video.md
+index c286194..da8ba0e 100644
+--- a/docs/first-video.md
++++ b/docs/first-video.md
+@@ -7,8 +7,8 @@ Commands on this page run from the repository root.
+ After [installation](install.md), run the command below to make the AI-generated fox clip with MiniMax H3.
+ It writes 864×480 video with 5.17 s of stereo audio to `out/fox-fast.mp4` (seed 43). Keep the AI label when sharing.
+ 
+-The [published benchmark](fox-benchmark.md) has medians, after a warm-up, of 85.2 s on the 24 GB M6 and 18.2 s on the 256 GB
+-M5 Ultra (v0.3.0). Your first run takes longer: it builds two caches.
++It takes about a minute and a half on a 24 GB M6 and about 20 seconds on a 256 GB M5 Ultra ([all times](fox-benchmark.md)).
++Your first run takes longer: it builds two caches.
+ 
+ [The example folder](../examples/m6-24gb-fox-fast/) holds this clip, the stock clip of the same seed and their checksums.
+ 
+@@ -101,11 +101,8 @@ It makes the same size and length (864x480, 5 s, text to video) and takes longer
+ works at 0.7 of its strength, and the 4-step LoRA makes the sound first; everything else is as in `fast-24gb`. It needs that LoRA as
+ one more download, about 0.8 GB ([Install](install.md)).
+ 
+-A clip takes 132 s on the 24 GB M6 and 27.7 s on the 256 GB M5 Ultra (medians of three; `fast-24gb`, taken in turn, 84.5 and 19.1 s).
+-The first clip took 140 and 31.7 s, because it also builds caches that later clips read. Memory use peaks at 9.6 GB on the M6 and
+-9.4 GB on the M5 Ultra. On the day of these runs the M5 Ultra was slower than in the session behind the 18.2 s above; the cause is
+-not known. v0.3.0, run in turn with v0.4.0 on it that day, took about the same time: 18.9 to 20.1 s against 18.8 to 19.9 s.
+-What was compared, and where the dots come from:
++A clip takes about one and a half times as long as with `fast-24gb`, and memory use peaks at 9.6 GB
++([times on both Macs](fox-benchmark.md)). What was compared, and where the dots come from:
+ [Quality](quality.md#dots-and-strokes-on-faces).
+ 
+ Both presets make clips from text only. A clip that starts from a picture needs other flags, because the 2-step LoRA draws another
+diff --git a/docs/first-video.zh-CN.md b/docs/first-video.zh-CN.md
+index 99694b4..f378912 100644
+--- a/docs/first-video.zh-CN.md
++++ b/docs/first-video.zh-CN.md
+@@ -7,7 +7,7 @@
+ 完成[安装](install.zh-CN.md)后，用下方命令就能生成首页的狐狸视频。文件会保存到 `out/fox-fast.mp4`，使用种子 43，
+ 画面为 864×480，含 5.17 秒立体声。分享时请标明视频由 MiniMax H3 以 AI 生成。
+ 
+-[公开测速](fox-benchmark.md)（英文）先预热一次之后的中位数：24 GB M6 为 85.2 秒，256 GB M5 Ultra 为 18.2 秒（v0.3.0）。
++在 24 GB M6 上约一分半钟，在 256 GB M5 Ultra 上约 20 秒（[所有时间](fox-benchmark.md)，英文）。
+ 第一次运行会比较久，因为要建立两个缓存。
+ 
+ [示例文件夹](../examples/m6-24gb-fox-fast/)（英文）里有这段视频、同一种子的原版视频，以及它们的哈希。
+@@ -94,9 +94,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 做出来的画面尺寸和长度一样（864x480、5 秒、文生视频），花的时间更长。区别是：两步都在全尺寸上算，两步 LoRA 只用 0.7 的强度，
+ 声音先由四步 LoRA 做好；其他都和 `fast-24gb` 相同。这个四步 LoRA 要另外下载，约 0.8 GB（[安装](install.zh-CN.md)）。
+ 
+-一段视频在 24 GB M6 上花 132 秒，在 256 GB M5 Ultra 上花 27.7 秒（三次的中位数；轮流跑的 `fast-24gb` 是 84.5 秒和 19.1 秒）。
+-第一段还要建缓存给之后的视频用，花 140 秒和 31.7 秒。内存用量的峰值，M6 是 9.6 GB，M5 Ultra 是 9.4 GB。
+-这次量的那天，M5 Ultra 比量出上面 18.2 秒的那一场慢，原因不明。同一天在同一台上轮流跑 v0.3.0 和 v0.4.0，时间差不多：18.9 到 20.1 秒，和 18.8 到 19.9 秒。
++一段视频花的时间约是 `fast-24gb` 的一倍半，内存峰值 9.6 GB（[两台 Mac 的时间](fox-benchmark.md)，英文）。
+ 比较过哪些视频、黑点从哪里来：[质量](quality.zh-CN.md#脸上的黑点和笔画)。
+ 
+ 两个预设都只做文生视频。从一张图开始的视频要用另一组参数，因为两步 LoRA 会画成另一个人：
+diff --git a/docs/first-video.zh-TW.md b/docs/first-video.zh-TW.md
+index ce8717e..acdb74f 100644
+--- a/docs/first-video.zh-TW.md
++++ b/docs/first-video.zh-TW.md
+@@ -7,7 +7,7 @@
+ 完成[安裝](install.zh-TW.md)後，用下方指令就能生成首頁的狐狸影片。檔案會存到 `out/fox-fast.mp4`，使用 seed 43，
+ 畫面為 864×480，含 5.17 秒立體聲。分享時請標明影片由 MiniMax H3 以 AI 生成。
+ 
+-[公開測速](fox-benchmark.md)（英文）先暖機一次之後的中位數：24 GB M6 是 85.2 秒，256 GB M5 Ultra 是 18.2 秒（v0.3.0）。
++在 24 GB M6 上約一分半鐘，在 256 GB M5 Ultra 上約 20 秒（[所有時間](fox-benchmark.md)，英文）。
+ 第一次執行會比較久，因為要建立兩個快取。
+ 
+ [範例資料夾](../examples/m6-24gb-fox-fast/)（英文）裡有這段影片、同一 seed 的原始設定影片，以及它們的雜湊。
+@@ -94,9 +94,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 做出來的畫面大小和長度一樣（864x480、5 秒、文字生成影片），花的時間比較久。差別是：兩步都在全尺寸上算，兩步 LoRA 只用 0.7 的強度，
+ 聲音先由四步 LoRA 做好；其他都和 `fast-24gb` 相同。這個四步 LoRA 要另外下載，約 0.8 GB（[安裝](install.zh-TW.md)）。
+ 
+-一支片子在 24 GB M6 上花 132 秒，在 256 GB M5 Ultra 上花 27.7 秒（三次的中位數；輪流跑的 `fast-24gb` 是 84.5 秒和 19.1 秒）。
+-第一支還要建快取給之後的片子用，花 140 秒和 31.7 秒。記憶體用量的峰值，M6 是 9.6 GB，M5 Ultra 是 9.4 GB。
+-這次量的那天，M5 Ultra 比量出上面 18.2 秒的那一場慢，原因不明。同一天在同一台上輪流跑 v0.3.0 和 v0.4.0，時間差不多：18.9 到 20.1 秒，和 18.8 到 19.9 秒。
++一支片子花的時間約是 `fast-24gb` 的一倍半，記憶體峰值 9.6 GB（[兩台 Mac 的時間](fox-benchmark.md)，英文）。
+ 比較過哪些片子、黑點從哪裡來：[品質](quality.zh-TW.md#臉上的黑點和筆畫)。
+ 
+ 兩個預設組合都只從文字生成影片。從一張圖開始的片子要用另一組參數，因為兩步 LoRA 會畫成另一個人：
+diff --git a/docs/fox-benchmark.md b/docs/fox-benchmark.md
+index 90c68c1..f9e1d53 100644
+--- a/docs/fox-benchmark.md
++++ b/docs/fox-benchmark.md
+@@ -8,6 +8,28 @@ How long does one local text-to-video request take, including stereo audio? Both
+ [fox prompt](../examples/int8-turbo-768x448/prompt.txt), seed 43 and 864×480 canvas. A 5 s request produces
+ 124 frames at 24 fps (5.17 s). The fox clip has ambience and music, with no dialogue.
+ 
++## v0.4.0, both presets, profiler off
++
++| Machine | `fast-24gb` | `clean-24gb` |
++|---|---:|---:|
++| Apple M6 Mac mini, 24 GB | **84.47 s** | **131.83 s** |
++| Apple M5 Ultra, 256 GB | **19.10 s** | **27.71 s** |
++
++Medians of three runs per preset, taken in turn in one session per Mac (M6 2026-12-25, M5 Ultra 2026-12-26) after one
++warm-up each. Fresh process per clip; the clock runs from model loading through MP4 mux. No stock run belongs to these
++sessions, so there is no multiple. Both presets are lossy relative to stock.
++
++| Machine | Preset | Warm-up | Runs (s) | Peak footprint (GB) |
++|---|---|---|---|---|
++| M6 ([data](data/m6-clean-preset.json)) | `fast-24gb` | 88.64 s, 9.32 GB | 84.60, 84.34, 84.47 | 9.32, 9.33, 9.32 |
++| M6 | `clean-24gb` | 140.50 s, 9.64 GB | 132.18, 130.78, 131.83 | 9.32, 9.28, 9.34 |
++| M5 Ultra ([data](data/m5-ultra-clean-preset.json)) | `fast-24gb` | 20.43 s, 9.33 GB | 19.07, 19.10, 19.17 | 9.33, 9.32, 9.34 |
++| M5 Ultra | `clean-24gb` | 31.73 s, 9.42 GB | 27.71, 27.65, 27.74 | 9.33, 9.33, 9.33 |
++
++- **Warm-up:** the first clip also builds caches that later clips read.
++- **The M5 Ultra was slower that day** than in the v0.3.0 session below; the cause is not known. `fast-24gb` of v0.3.0 and
++  v0.4.0, run in turn a few minutes later, took about the same: 18.88 to 20.09 s and 18.84 to 19.93 s.
++
+ ## v0.3.0, profiler off
+ 
+ | Machine | Stock Turbo-v4, 4 video evaluations | v0.2.0 preset | v0.3.0 preset | Stock / v0.3.0 |
+diff --git a/docs/optimizations.md b/docs/optimizations.md
+index cee07a4..f7f8617 100644
+--- a/docs/optimizations.md
++++ b/docs/optimizations.md
+@@ -6,8 +6,8 @@ Commands on this page run from the repository root.
+ 
+ ### Where the 4.82x comes from
+ 
+-In the same-session control on the 24 GB M6, the stock command took 441.3 s, the fast path 94.3 s with default GEMM tiles and 91.5 s
+-with `--w8a8-tile 128/64/4/2` (n=3 each, interleaved). Every item below is a command-line switch and off by default.
++In the [control session](bench-method.md#same-session-control-2026-12-21) of v0.2.0 on the 24 GB M6, the stock command took 441.3 s, the fast
++path 94.3 s with default GEMM tiles and 91.5 s with `--w8a8-tile 128/64/4/2`. [Current times](fox-benchmark.md). Every item below is a command-line switch and off by default.
+ By what they do to the output, they fall into three groups:
+ 
+ | Group | Switches | Output | Measured |
+diff --git a/docs/optimizations.zh-CN.md b/docs/optimizations.zh-CN.md
+index 0995def..20d2fc7 100644
+--- a/docs/optimizations.zh-CN.md
++++ b/docs/optimizations.zh-CN.md
+@@ -6,8 +6,8 @@
+ 
+ ### 4.82x 从哪里来
+ 
+-在 24GB M6 上同一会话的对照中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 为 91.5 秒
+-（各 3 次，交替运行）。下面每一项都是命令行开关，默认关闭。按它们对输出的影响，分成三组：
++在 v0.2.0 的[对照场次](bench-method.zh-CN.md#同一会话的对照2026-12-21)（24GB M6）中，原版命令 441.3 秒，快速路径用默认 GEMM tile 为 94.3 秒，加上
++`--w8a8-tile 128/64/4/2` 为 91.5 秒。[当前的时间](fox-benchmark.md)（英文）。下面每一项都是命令行开关，默认关闭。按它们对输出的影响，分成三组：
+ 
+ | 组别 | 开关 | 输出 | 测量 |
+ |---|---|---|---|
+diff --git a/docs/optimizations.zh-TW.md b/docs/optimizations.zh-TW.md
+index e17840d..3ecfc6c 100644
+--- a/docs/optimizations.zh-TW.md
++++ b/docs/optimizations.zh-TW.md
+@@ -6,8 +6,8 @@
+ 
+ ### 4.82x 從哪裡來
+ 
+-在 24GB M6 上同一工作階段的對照中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上 `--w8a8-tile 128/64/4/2` 為 91.5 秒
+-（各 3 次，交錯執行）。下面每一項都是命令列開關，預設關閉。依它們對輸出的影響，分成三組：
++在 v0.2.0 的[對照場次](bench-method.zh-TW.md#同一工作階段的對照2026-12-21)（24GB M6）中，原始指令 441.3 秒，快速路徑用預設 GEMM tile 為 94.3 秒，加上
++`--w8a8-tile 128/64/4/2` 為 91.5 秒。[目前的時間](fox-benchmark.md)（英文）。下面每一項都是命令列開關，預設關閉。依它們對輸出的影響，分成三組：
+ 
+ | 組別 | 開關 | 輸出 | 量測 |
+ |---|---|---|---|
+diff --git a/docs/performance.en.md b/docs/performance.en.md
+index 30ce496..1b6afdc 100644
+--- a/docs/performance.en.md
++++ b/docs/performance.en.md
+@@ -2,17 +2,7 @@
+ 
+ # Two-step fast path on an Apple M6 Mac mini, 24 GB
+ 
+-Dates on this page are Taipei time (UTC+8).
+-
+-**Latest, v0.3.0 with the profiler off (lossy relative to stock):** 85.2 s on a 24 GB M6 (stock 427.8 s) and 18.2 s on a 256 GB M5 Ultra (stock 118.9 s): [every run](fox-benchmark.md).
+-The video times on the rest of this page are from v0.2.0 and earlier, with the profiler on.
+-
+-On an Apple M6 Mac mini with 24 GB, the fast path with the full fast settings makes an 864x480, 5-second clip with stereo
+-audio in **91.5 s instead of 441.3 s (4.82x)** for the fox prompt, against a same-session control (below). Every
+-switch is a command-line flag and is off by default, so the stock path is unchanged.
+-
+-The first claim (2026-12-20), with the preset alone, was **113.2 s instead of 443.1 s (3.91x)** for the fox prompt and
+-**113.0 s instead of 443.9 s (3.93x)** for a speech prompt; most of this page documents that claim and its method.
++This page keeps old links working: each heading says where its text is now. Current times: [the fox benchmark](fox-benchmark.md).
+ 
+ ## Same-session control (2026-12-21)
+ 
+diff --git a/docs/performance.zh-CN.md b/docs/performance.zh-CN.md
+index f301b27..d2b1d3a 100644
+--- a/docs/performance.zh-CN.md
++++ b/docs/performance.zh-CN.md
+@@ -2,17 +2,7 @@
+ 
+ # 24GB Apple M6 Mac mini 上的两步快速路径
+ 
+-本页日期为台北时间（UTC+8）。
+-
+-**最新，v0.3.0、不开性能分析（相对原版有损）：** 24 GB M6 是 85.2 秒（原版 427.8 秒），256 GB M5 Ultra 是 18.2 秒（原版 118.9 秒）：[每次运行的时间](fox-benchmark.md)（英文）。
+-本页其余的视频时间来自 v0.2.0 和更早的版本，开着性能分析。
+-
+-在一台 24GB 内存的 Apple M6 Mac mini 上，用完整快速设置的快速路径生成一段 864x480、5 秒、带立体声音频的视频：
+-狐狸提示词用时 **91.5 s，而不是 441.3 s（4.82x）**，对照在同一会话中（见下）。每个开关都是命令行参数，默认关闭，
+-所以原版路径保持不变。
+-
+-第一次结论（2026-12-20）只用预设：狐狸提示词用时 **113.2 s，而不是 443.1 s（3.91x）**；语音提示词用时
+-**113.0 s，而不是 443.9 s（3.93x）**。本页大部分内容记录的是那次结论及其方法。
++本页让旧链接继续有效：每个标题下都写着内容现在的位置。当前的时间：[狐狸测速](fox-benchmark.md)（英文）。
+ 
+ ## 同一会话的对照（2026-12-21）
+ 
+diff --git a/docs/performance.zh-TW.md b/docs/performance.zh-TW.md
+index 9bafe12..daafa4b 100644
+--- a/docs/performance.zh-TW.md
++++ b/docs/performance.zh-TW.md
+@@ -2,17 +2,7 @@
+ 
+ # 在 24GB Apple M6 Mac mini 上的兩步快速路徑
+ 
+-本頁日期為台北時間（UTC+8）。
+-
+-**最新，v0.3.0、不開效能分析（相對原始指令有損）：** 24 GB M6 是 85.2 秒（原始 427.8 秒），256 GB M5 Ultra 是 18.2 秒（原始 118.9 秒）：[每次執行的時間](fox-benchmark.md)（英文）。
+-本頁其餘的影片時間來自 v0.2.0 和更早的版本，開著效能分析。
+-
+-在 24GB 記憶體的 Apple M6 Mac mini 上，用完整快速設定的快速路徑生成一段 864x480、5 秒、帶立體聲音訊的影片：
+-狐狸提示詞**只要 91.5 s，原本需 441.3 s（4.82x）**，對照組在同一工作階段（見下）。每個開關都是命令列參數，預設關閉，
+-所以原本的路徑完全不變。
+-
+-第一次加速宣稱（2026-12-20）只用預設組合：狐狸提示詞**只要 113.2 s，原本需 443.1 s（3.91x）**；語音提示詞
+-**只要 113.0 s，原本需 443.9 s（3.93x）**。本頁大部分內容記錄的是那次宣稱與它的方法。
++本頁讓舊連結繼續有效：每個標題下都寫著內容現在的位置。目前的時間：[狐狸測速](fox-benchmark.md)（英文）。
+ 
+ ## 同一工作階段的對照（2026-12-21）
+ 
+diff --git a/docs/quality.md b/docs/quality.md
+index e1200df..7f162a4 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -76,10 +76,8 @@ Whole clips, engine time with every load. Both picture steps run on the full can
+ | 1280x704, 10 s | | | | 246 s | |
+ 
+ The M6's 5 s are the first clip after an update: 6 s of it build a cache that later clips read.
+-`--preset clean-24gb` was timed on its own, medians of three: 132 s on the M6 with a memory peak of 9.3 GB, and 140 s and 9.6 GB for the
+-first clip ([data](data/m6-clean-preset.json)); 27.7 s and 9.3 GB on the M5 Ultra, and 31.7 s and 9.4 GB for the first clip
+-([data](data/m5-ultra-clean-preset.json)). The preset keeps its 16 GB memory limit there; the recipe in
+-the table had 64 GB.
++`--preset clean-24gb` was timed on its own ([times and memory](fox-benchmark.md)). On the M5 Ultra it keeps its 16 GB memory limit;
++the recipe in the table had 64 GB.
+ 
+ Making the sound first costs about 8 s more than the extra step in a 5 s clip on the M6. Keep the 4-step LoRA for 15 s: in the
+ clip we made with two steps, dark dots and strokes came back on the face and the speech fell apart (character error rate 1.27,
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 6c66696..e81c4aa 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -67,8 +67,7 @@ SyncNet 偏移保持在 -1 到 0 帧。
+ | 1280x704，10 秒 | | | | 246 s | |
+ 
+ M6 的 5 秒是更新后的第一段：其中 6 s 在建缓存，之后的视频直接读。
+-`--preset clean-24gb` 另外测过，都是三次的中位数：M6 上 132 s、内存峰值 9.3 GB，第一段 140 s、9.6 GB（[数据](data/m6-clean-preset.json)）；
+-M5 Ultra 上 27.7 s、9.3 GB，第一段 31.7 s、9.4 GB（[数据](data/m5-ultra-clean-preset.json)）。在 M5 Ultra 上，预设仍用 16 GB 的内存上限，表里的设置是 64 GB。
++`--preset clean-24gb` 另外测过（[时间与内存](fox-benchmark.md)，英文）。在 M5 Ultra 上，预设仍用 16 GB 的内存上限，表里的设置是 64 GB。
+ 
+ 先做声音，在 M6 上 5 秒的视频比多一步的做法多约 8 s。15 秒请用四步 LoRA：我们用两步做的那一段，脸上又出现深色的点和笔画，
+ 说话也散掉了（字错率 1.27，四步 0.18）。
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 138f685..8b0ecab 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -67,8 +67,7 @@ SyncNet 偏移維持在 -1 到 0 影格。
+ | 1280x704，10 秒 | | | | 246 s | |
+ 
+ M6 的 5 秒是更新後的第一支：其中 6 s 在建快取，之後的片子直接讀。
+-`--preset clean-24gb` 另外測過，都是三次的中位數：M6 上 132 s、記憶體峰值 9.3 GB，第一支 140 s、9.6 GB（[數據](data/m6-clean-preset.json)）；
+-M5 Ultra 上 27.7 s、9.3 GB，第一支 31.7 s、9.4 GB（[數據](data/m5-ultra-clean-preset.json)）。在 M5 Ultra 上，預設組合仍用 16 GB 的記憶體上限，表裡的設定是 64 GB。
++`--preset clean-24gb` 另外測過（[時間與記憶體](fox-benchmark.md)，英文）。在 M5 Ultra 上，預設組合仍用 16 GB 的記憶體上限，表裡的設定是 64 GB。
+ 
+ 先做聲音，在 M6 上 5 秒的片子比多一步的做法多約 8 s。15 秒請用四步 LoRA：我們用兩步做的那一支，臉上又出現深色的點和筆畫，
+ 講話也散掉了（字錯率 1.27，四步 0.18）。
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index fff0c59..7d32dd0 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -36,7 +36,7 @@ turned off with your own flag (`--no-…` for on/off switches, `--sdpa-serial-he
+ `--no-w8a8-fused-residual` also drops the preset's `--w8a8-fused-swiglu-quant`, which needs the fused residual.
+ 
+ **How is this developed and verified?** With AI coding agents, as upstream was built largely by the Argus agent. The
+-checks are fixed: the 4.82x (24 GB M6) comes from a same-session control (stock and fast path interleaved, n=3 each);
++checks are fixed: each headline multiple comes from one session with stock and fast path interleaved, n=3 each ([times](fox-benchmark.md));
+ every switch called bit-identical passes an md5 gate (the same mp4 and WAV with and without it); audio and lip sync are
+ scored with DNSMOS, SyncNet and Whisper; and before each push a separate verifier agent, not the one that wrote the
+ change, checks the diff and its claims. Single-run figures, such as the per-switch A/B, are labelled as such.
+diff --git a/docs/troubleshooting.zh-CN.md b/docs/troubleshooting.zh-CN.md
+index ccaa6b2..73ad236 100644
+--- a/docs/troubleshooting.zh-CN.md
++++ b/docs/troubleshooting.zh-CN.md
+@@ -27,8 +27,8 @@ macOS 虚拟机报告的芯片名称可能和宿主机不同，这时也只加
+ `--video-vae-gemm-tile off`），`--print-argv` 会显示结果。
+ `--no-w8a8-fused-residual` 会连同预设的 `--w8a8-fused-swiglu-quant` 一起去掉，因为后者需要融合残差。
+ 
+-**这是怎么开发和验证的？** 用 AI 编程代理开发，就像上游主要由 Argus Agent 完成。检查方法是固定的：4.82x（24GB M6）来自同一会话的
+-对照（原版命令与快速路径交替运行，各 3 次）；每个称为逐位一致的开关都要过 md5 关卡（开与不开，mp4 和 WAV 相同）；
++**这是怎么开发和验证的？** 用 AI 编程代理开发，就像上游主要由 Argus Agent 完成。检查方法是固定的：主要的加速倍数都来自同一会话的
++对照（原版命令与快速路径交替运行，各 3 次；[时间](fox-benchmark.md)，英文）；每个称为逐位一致的开关都要过 md5 关卡（开与不开，mp4 和 WAV 相同）；
+ 音频和口型同步用 DNSMOS、SyncNet 和 Whisper 评分；每次推送前，由另一个没有写这次改动的验证代理（verifier agent）检查差异和
+ 其中的说法。只跑一次的数字（例如逐个开关的 A/B）都会注明。
+ 
+diff --git a/docs/troubleshooting.zh-TW.md b/docs/troubleshooting.zh-TW.md
+index 228878f..2df1fa4 100644
+--- a/docs/troubleshooting.zh-TW.md
++++ b/docs/troubleshooting.zh-TW.md
+@@ -27,8 +27,8 @@ macOS 虛擬機回報的晶片名稱可能和主機不同，這時也只加共
+ `--video-vae-gemm-tile off`），`--print-argv` 會顯示結果。
+ `--no-w8a8-fused-residual` 會連預設組合的 `--w8a8-fused-swiglu-quant` 一起拿掉，因為後者需要融合殘差。
+ 
+-**這是怎麼開發和驗證的？** 用 AI 程式代理開發，就像上游主要由 Argus agent 打造。檢查方法是固定的：4.82x（24GB M6）來自同一工作階段的
+-對照（原始指令與快速路徑交錯執行，各 3 次）；每個稱為位元相同的開關都要過 md5 關卡（開與不開，mp4 與 WAV 相同）；
++**這是怎麼開發和驗證的？** 用 AI 程式代理開發，就像上游主要由 Argus agent 打造。檢查方法是固定的：主要的加速倍數都來自同一工作階段的
++對照（原始指令與快速路徑交錯執行，各 3 次；[時間](fox-benchmark.md)，英文）；每個稱為位元相同的開關都要過 md5 關卡（開與不開，mp4 與 WAV 相同）；
+ 音訊與唇形同步用 DNSMOS、SyncNet 與 Whisper 評分；每次推送前，由另一個沒有寫這次改動的驗證代理（verifier agent）檢查差異和
+ 其中的說法。只跑一次的數字（例如逐一開關的 A/B）都會註明。
+ 
+diff --git a/tests/test_generate_cli_preset.py b/tests/test_generate_cli_preset.py
+index 6ebacb5..9606d85 100644
+--- a/tests/test_generate_cli_preset.py
++++ b/tests/test_generate_cli_preset.py
+@@ -645,18 +645,30 @@ def test_the_pages_that_help_you_choose_name_the_clean_preset(page):
+     assert "--preset clean-24gb" in (ROOT / page).read_text()
+ 
+ 
+-@pytest.mark.parametrize("lang", ["", ".zh-TW", ".zh-CN", ".ja"])
+-def test_the_first_video_pages_give_the_presets_measured_times_and_memory(lang):
+-    text = (ROOT / "docs" / f"first-video{lang}.md").read_text().split("--preset clean-24gb", 1)[1]
++def test_the_fox_benchmark_page_gives_the_presets_measured_times_and_memory():
++    text = (ROOT / "docs/fox-benchmark.md").read_text().split("## v0.4.0", 1)[1].split("\n## ", 1)[0]
+     for path in (*CLEAN_480P_5S.evidence, "docs/data/m5-ultra-clean-preset.json"):
+         record = json.loads((ROOT / path).read_text())
+-        clean, fast = record["arms"]["clean-24gb"], record["arms"]["fast-24gb"]
+-        assert not nulls(record) and all(arm["median_s"] == statistics.median(arm["runs_s"]) for arm in (clean, fast)), path
+-        for seconds in (clean["median_s"], clean["warmup_s"], fast["median_s"]):
+-            assert (f"{seconds:.0f}" if seconds >= 100 else f"{seconds:.1f}") in text, (path, seconds)
+-        assert f"{max(clean['warmup_peak_footprint_bytes'], *clean['peak_footprint_bytes']) / 1e9:.1f} GB" in text, path
++        assert not nulls(record), path
++        for name in ("fast-24gb", "clean-24gb"):
++            arm = record["arms"][name]
++            assert arm["median_s"] == statistics.median(arm["runs_s"]), (path, name)
++            assert f"**{arm['median_s']:.2f} s**" in text, (path, name)
++            row = (f"| `{name}` | {arm['warmup_s']:.2f} s, {arm['warmup_peak_footprint_bytes'] / 1e9:.2f} GB "
++                   f"| {', '.join(f'{s:.2f}' for s in arm['runs_s'])} "
++                   f"| {', '.join(f'{b / 1e9:.2f}' for b in arm['peak_footprint_bytes'])} |")
++            assert row in text, (path, row)
+     for runs in record["v030_in_turn"]["runs_s"].values():
+-        assert f"{min(runs):.1f}" in text and f"{max(runs):.1f}" in text, runs
++        assert f"{min(runs):.2f} to {max(runs):.2f} s" in text, runs
++
++
++@pytest.mark.parametrize("lang", ["", ".zh-TW", ".zh-CN", ".ja"])
++def test_the_first_video_pages_link_the_times_and_give_the_clean_presets_memory(lang):
++    text = (ROOT / "docs" / f"first-video{lang}.md").read_text().split("--preset clean-24gb", 1)[1]
++    arms = [json.loads((ROOT / path).read_text())["arms"]["clean-24gb"]
++            for path in (*CLEAN_480P_5S.evidence, "docs/data/m5-ultra-clean-preset.json")]
++    peak = max(max(arm["warmup_peak_footprint_bytes"], *arm["peak_footprint_bytes"]) for arm in arms)
++    assert "(fox-benchmark.md)" in text and f"{peak / 1e9:.1f} GB" in text
+ 
+ 
+ # --- cells: only measured combinations expand ----------------------------------------------------------------------

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:25:52 +0800
+Subject: [PATCH] Docs: quality: the four clips from a picture were made with
+ Singularity V3, likeness scored again with SFace
+
+Three of the four are closer to the picture with three steps, one is level: 0.65 against 0.63 on average, where the page said
+0.60 against 0.55 from a network it did not name.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/quality.md       | 4 ++--
+ docs/quality.zh-CN.md | 2 +-
+ docs/quality.zh-TW.md | 2 +-
+ 3 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/docs/quality.md b/docs/quality.md
+index 7f162a4..f7bfd6f 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -191,8 +191,8 @@ fits three. What the levels do, on the same seeds:
+ | 1, 0.973, 0.65 and lower | sharp, but the fingers of a waving hand stick together |
+ | **1, 0.973, 0.75** | **the hands and colours of four steps** |
+ 
+-The face keeps closer to the picture's than with the four steps of Turbo v4: 0.60 against 0.55 (cosine of a face recognition network,
+-mean over four clips of two people). Fine detail comes out 8 to 23 % lower (variance of the Laplacian), and `--sharpen 0.15` puts it back:
++The face keeps a little closer to the picture's than with the four steps of Turbo v4: 0.65 against 0.63 (SFace cosine, mean over four clips of
++two people, made with [Singularity V3](community-models.md); closer in three of them, level in one). Fine detail comes out 8 to 23 % lower (variance of the Laplacian), and `--sharpen 0.15` puts it back:
+ a 3x3 mask on the brightness while the mp4 is written, which leaves the frames themselves as they are. With it the four clips were
+ +10, +2, -7 and +2 % against four steps, without halos along hair or more noise in dark places. In the fastest moment of a wave the
+ fingers can merge for a frame or two, as with four steps.
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index e81c4aa..7cc8c0f 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -166,7 +166,7 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 锐利，但挥手时手指粘在一起 |
+ | **1, 0.973, 0.75** | **手和颜色都和四步一样** |
+ 
+-脸比 Turbo v4 的四步更像图片里的人：0.60 比 0.55（人脸识别网络的余弦相似度，两个人、四段视频的平均）。细节会少 8 到 23 %（拉普拉斯方差），
++脸比 Turbo v4 的四步稍微更像图片里的人：0.65 比 0.63（SFace 余弦相似度，两个人、四段视频的平均，用 [Singularity V3](community-models.zh-CN.md) 做的；三段较像，一段相同）。细节会少 8 到 23 %（拉普拉斯方差），
+ 由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和四步相比是 +10、+2、-7、+2 %，
+ 头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
+ 
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 8b0ecab..9f91a39 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -166,7 +166,7 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 銳利，但揮手時手指黏在一起 |
+ | **1, 0.973, 0.75** | **手和顏色都和四步一樣** |
+ 
+-臉比 Turbo v4 的四步更像圖片裡的人：0.60 比 0.55（人臉辨識網路的餘弦相似度，兩個人、四支片子的平均）。細節會少 8 到 23 %（拉普拉斯變異數），
++臉比 Turbo v4 的四步稍微更像圖片裡的人：0.65 比 0.63（SFace 餘弦相似度，兩個人、四支片子的平均，用 [Singularity V3](community-models.zh-TW.md) 做的；三支較像，一支相同）。細節會少 8 到 23 %（拉普拉斯變異數），
+ 由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和四步相比是 +10、+2、-7、+2 %，
+ 頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
+ 

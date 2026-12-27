@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:00:50 +0800
+Subject: [PATCH] Docs: quality: three steps from a picture against four,
+ measured with the official model
+
+The face is about as close to the picture's (SFace cosine 0.68 against 0.65, four clips each of two people), not closer: the earlier
+figures came from clips made with a community model. Sharpness on the same clips.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/quality.md       | 12 ++++++------
+ docs/quality.zh-CN.md |  5 +++--
+ docs/quality.zh-TW.md |  5 +++--
+ 3 files changed, 12 insertions(+), 10 deletions(-)
+
+diff --git a/docs/quality.md b/docs/quality.md
+index 3782bdb..552c14f 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -192,12 +192,12 @@ fits three. What the levels do, on the same seeds:
+ | 1, 0.973, 0.65 and lower | sharp, but the fingers of a waving hand stick together |
+ | **1, 0.973, 0.75** | **the hands and colours of four steps** |
+ 
+-The face keeps a little closer to the picture's than with the four steps of Turbo v4: 0.65 against 0.63 (SFace cosine, mean over four clips of
+-two people, made with [Singularity V3](community-models.md); closer in three of them, level in one). Fine detail comes out 8 to 23 % lower
+-(variance of the Laplacian), and `--sharpen 0.15` puts it back: a 3x3 mask on the brightness while the mp4 is written, which leaves the
+-frames themselves as they are. With it the four clips were +15, +6, -2 and +7 % against four steps, which had no sharpening (variance of
+-the Laplacian divided by that of the brightness), without halos along hair or more noise in dark places. In the fastest moment of a wave
+-the fingers can merge for a frame or two, as with four steps.
++The face stays about as close to the picture's as with the four steps of Turbo v4: 0.68 against 0.65 (SFace cosine, mean over four clips of
++two people, M5 Ultra 256 GB; one of the two came out closer, the other level). The picture is softer: fine detail was 8 to 23 % lower in the
++same four clips made with [Singularity V3](community-models.md) (variance of the Laplacian). `--sharpen 0.15` puts it back: a 3x3 mask on
++the brightness while the mp4 is written, which leaves the frames themselves as they are. With it the four clips had 3 to 6 % more detail
++than four steps, which had no sharpening (variance of the Laplacian divided by that of the brightness), without halos along hair or more
++noise in dark places. In the fastest moment of a wave the fingers can merge for a frame or two, as with four steps.
+ 
+ To make the LoRA (a download of 2.0 GB):
+ 
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 1b14b49..0eba17f 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -166,8 +166,9 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 锐利，但挥手时手指粘在一起 |
+ | **1, 0.973, 0.75** | **手和颜色都和四步一样** |
+ 
+-脸比 Turbo v4 的四步稍微更像图片里的人：0.65 比 0.63（SFace 余弦相似度，两个人、四段视频的平均，用 [Singularity V3](community-models.zh-CN.md) 做的；三段较像，一段相同）。细节会少 8 到 23 %（拉普拉斯方差），
+-由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的掩模，帧本身不变。加上之后，四段视频和没有锐化的四步相比是 +15、+6、-2、+7 %（拉普拉斯方差除以亮度的方差），
++脸和 Turbo v4 的四步差不多像图片里的人：0.68 比 0.65（SFace 余弦相似度，两个人、四段视频的平均，M5 Ultra 256 GB；一个人比较像，另一个差不多）。
++画面比较软：同样四段视频用 [Singularity V3](community-models.zh-CN.md) 做时，细节少了 8 到 23 %（拉普拉斯方差）。由 `--sharpen 0.15` 补回来：写 mp4 时在亮度上套一个 3x3 的遮罩，帧本身不变。
++加上之后，四段视频的细节比没有锐化的四步多 3 到 6 %（拉普拉斯方差除以亮度的方差），
+ 头发边缘没有光晕，暗处的噪点也没有变多。手挥得最快的那一两帧，手指仍可能粘在一起，四步也一样。
+ 
+ LoRA 这样做（下载 2.0 GB）：
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 5163898..e6470e3 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -166,8 +166,9 @@ python scripts/generate.py \
+ | 1, 0.973, 0.65 以下 | 銳利，但揮手時手指黏在一起 |
+ | **1, 0.973, 0.75** | **手和顏色都和四步一樣** |
+ 
+-臉比 Turbo v4 的四步稍微更像圖片裡的人：0.65 比 0.63（SFace 餘弦相似度，兩個人、四支片子的平均，用 [Singularity V3](community-models.zh-TW.md) 做的；三支較像，一支相同）。細節會少 8 到 23 %（拉普拉斯變異數），
+-由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。加上之後，四支片子和沒有銳化的四步相比是 +15、+6、-2、+7 %（拉普拉斯變異數除以亮度的變異數），
++臉和 Turbo v4 的四步差不多像圖片裡的人：0.68 比 0.65（SFace 餘弦相似度，兩個人、四支片子的平均，M5 Ultra 256 GB；一個人比較像，另一個差不多）。
++畫面比較軟：同樣四支片子用 [Singularity V3](community-models.zh-TW.md) 做時，細節少了 8 到 23 %（拉普拉斯變異數）。由 `--sharpen 0.15` 補回來：寫 mp4 時在亮度上套一個 3x3 的遮罩，影格本身不變。
++加上之後，四支片子的細節比沒有銳化的四步多 3 到 6 %（拉普拉斯變異數除以亮度的變異數），
+ 頭髮邊緣沒有光暈，暗處的雜訊也沒有變多。手揮得最快的那一兩格，手指仍可能黏在一起，四步也一樣。
+ 
+ LoRA 這樣做（下載 2.0 GB）：

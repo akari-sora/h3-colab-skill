@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:48:12 +0800
+Subject: [PATCH] Docs: how to run the tests
+
+The command, what it needs and how long it takes, on the architecture page.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/architecture.md       | 12 ++++++++++++
+ docs/architecture.zh-CN.md | 11 +++++++++++
+ docs/architecture.zh-TW.md | 11 +++++++++++
+ 3 files changed, 34 insertions(+)
+
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 77f5421..b818bff 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -215,6 +215,18 @@ holds. What the ones for speed do and save is in [the switches](optimizations.md
+ 4. **Each chip is measured.** What helps the M5 Ultra can slow the M6 down. A preset gives a chip a switch of its own only after a run on
+    that chip showed the gain (`CHIP_FLAGS` in `cli_presets.py`). Today these are the M6 and the M5 Ultra.
+ 
++### Run the tests
++
++After the [installation](install.md), in the same environment:
++
++```bash
++pip install pytest
++python -m pytest tests
++```
++
++They need no weights and take about three minutes on a 24 GB M6. Comparisons with the PyTorch original are skipped unless torch and
++diffusers are installed.
++
+ ---
+ 
+ [Scripts](../scripts/README.md) · [Optimizations](optimizations.md) · [Quality](quality.md) · [Troubleshooting](troubleshooting.md)
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+index 03bcf9d..b3deb30 100644
+--- a/docs/architecture.zh-CN.md
++++ b/docs/architecture.zh-CN.md
+@@ -182,6 +182,17 @@ DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就
+ 3. **有损的改动要看过。** 和同一个模型、同一个种子、不走捷径的结果比：锐度、运动和闪烁有上下限，语音有评分，视频要有人看过（[质量如何评判](quality.zh-CN.md#质量如何评判)）。新的尺寸要通过这一关，并在 24 GB 的 Mac 上测过，才会进预设。
+ 4. **每种芯片都要测。** 对 M5 Ultra 有用的，可能让 M6 变慢。要在那种芯片上实际跑过、确定变快，预设才会给它自己的开关（`cli_presets.py` 里的 `CHIP_FLAGS`）。目前有 M6 和 M5 Ultra。
+ 
++### 运行测试
++
++完成[安装](install.zh-CN.md)后，在同一个环境里：
++
++```bash
++pip install pytest
++python -m pytest tests
++```
++
++不需要权重，在 24 GB 的 M6 上约三分钟。没有装 torch 和 diffusers 时，和 PyTorch 原版比对的测试会跳过。
++
+ ---
+ 
+ [脚本](../scripts/README.md)（英文）· [优化](optimizations.zh-CN.md) · [质量](quality.zh-CN.md) · [排错](troubleshooting.zh-CN.md)
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+index 21d904e..fea18e8 100644
+--- a/docs/architecture.zh-TW.md
++++ b/docs/architecture.zh-TW.md
+@@ -182,6 +182,17 @@ DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就
+ 3. **有損的改動要看過。** 和同一個模型、同一個 seed、不走捷徑的結果比：銳利度、動態和閃爍有上下限，語音有評分，影片要有人看過（[如何評判品質](quality.zh-TW.md#如何評判品質)）。新的尺寸要通過這一關，並在 24 GB 的 Mac 上量過，才會進預設組合。
+ 4. **每種晶片都要量。** 對 M5 Ultra 有用的，可能讓 M6 變慢。要在那種晶片上實際跑過、確定變快，預設組合才會給它自己的開關（`cli_presets.py` 裡的 `CHIP_FLAGS`）。目前有 M6 和 M5 Ultra。
+ 
++### 執行測試
++
++完成[安裝](install.zh-TW.md)後，在同一個環境裡：
++
++```bash
++pip install pytest
++python -m pytest tests
++```
++
++不需要權重，在 24 GB 的 M6 上約三分鐘。沒有裝 torch 和 diffusers 時，和 PyTorch 原版比對的測試會略過。
++
+ ---
+ 
+ [腳本](../scripts/README.md)（英文）· [最佳化](optimizations.zh-TW.md) · [品質](quality.zh-TW.md) · [排錯](troubleshooting.zh-TW.md)

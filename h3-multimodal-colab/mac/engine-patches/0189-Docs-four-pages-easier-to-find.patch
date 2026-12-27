@@ -1,0 +1,333 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:42:10 +0800
+Subject: [PATCH] Docs: four pages easier to find
+
+The pages with every switch for voice, lip-sync and pictures, the one with every video mode on 24 GB and the one on
+several clips in a row have titles that say so and a link in the README's task table. The old heading ids still work.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.ja.md               | 18 +++++++++---------
+ README.md                  | 12 ++++++------
+ README.zh-CN.md            | 16 ++++++++--------
+ README.zh-TW.md            | 16 ++++++++--------
+ docs/apple-m6-24gb.md      |  6 ++++--
+ docs/architecture.md       |  2 +-
+ docs/architecture.zh-CN.md |  2 +-
+ docs/architecture.zh-TW.md |  2 +-
+ docs/audio-jobs.md         |  6 ++++--
+ docs/clip-worker.md        |  6 ++++--
+ docs/p-image.md            |  6 ++++--
+ docs/voice.md              |  2 +-
+ scripts/README.md          |  2 +-
+ 13 files changed, 52 insertions(+), 44 deletions(-)
+
+diff --git a/README.ja.md b/README.ja.md
+index e916ecb..1bbb4cf 100644
+--- a/README.ja.md
++++ b/README.ja.md
+@@ -21,9 +21,9 @@ Apple Silicon の Mac で、ステレオ音声付きの動画をローカル生
+ | M5 Ultra、256 GB | 2026-12-22、v0.3.0 | 118.9 秒 | **18.2 秒** (6.5×) | – |
+ | M5 Ultra、256 GB | 2026-12-26、v0.4.0 | – | 19.1 秒 | **27.7 秒** |
+ 
+-1 行が 1 セッションです。時間は同じ行の中だけで比べてください。5.0× と 6.5× は、その行の標準コマンドに対する倍率です。M5 Ultra は、後の日には v0.3.0 でも遅めでした。
+-どの時間も、ウォームアップ 1 回のあと交互に 3 回実行した中央値です（プロファイラーなし）。動画はキツネの 864×480、5.17 秒、ステレオ音声付き、seed 43 です。高速パスの 2 つのプリセットはどちらも非可逆（lossy）で、seed が同じでも標準コマンドとは違う動画になります。
+-M1–M4 チップや 24 GB 未満の Mac では、同じ条件の計測がまだありません。[各実行の生データ、コマンドとチェックサム](docs/fox-benchmark.md)（英語）· [速さの理由](docs/optimizations.md)（英語）· [品質チェック](docs/quality.md)（英語）
++1 行が 1 セッションです。時間は同じ行だけで比べてください。5.0× と 6.5× は、その行の標準コマンドに対する倍率です。
++どの時間も、ウォームアップ 1 回のあと交互に 3 回実行した中央値です（プロファイラーなし）。動画はキツネの 864×480、5.17 秒、ステレオ音声付き、seed 43 です。2 つのプリセットはどちらも非可逆（lossy）で、seed が同じでも標準コマンドとは違う動画になります。
++M1–M4 チップや 24 GB 未満の Mac では、同じ条件の計測がありません。[生データ、コマンド、チェックサム](docs/fox-benchmark.md)（英語）
+ 
+ **[vpipe](https://github.com/tgo-app-dev/vpipe) と同じ Mac での比較：** <!-- gen:compare-vpipe -->Apple M5 Ultra 1 台（256 GB、同じプロンプト、同一セッション、各 3 回の中央値）で、このリポジトリの v0.3.0 高速パス（非可逆）は 18.19 秒、vpipe の pi-H3 グラフを私たちがこの動画に合わせて変更したものは int8 スイッチなし（D）で 29.21 秒、ありでは 23.12 秒でした（D8：M5 ではこちらがより近い比較対象、vpipe の文書では非可逆）。重みとサンプラーが異なるため、映像も異なります：[方法、メモリ、注意点](docs/compare-vpipe.md)（英語）。<!-- /gen:compare-vpipe -->
+ 
+@@ -67,17 +67,17 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ - **[ComfyUI ノード](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.ja.md)**（GPL-3.0）：6 つのワークフロー（skill を通して実行）
+ - **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)**（h3-colab-skill、MIT）：エンジンと重みをインストールし、コマンドライン、Web ページ、AI エージェントから実行します
+ 
+-[アーキテクチャ](docs/architecture.md)（英語）：プロンプトから動画までの図、全モジュールの一行説明、プリセットの中身。[スクリプト](scripts/README.md)（英語）：必要なものと、その他すべて。
++[アーキテクチャ](docs/architecture.md)（英語）：プロンプトから動画までの図、全モジュールの一行説明、プリセットの中身。[スクリプト](scripts/README.md)（英語）。
+ 
+ ## やりたいこと
+ 
+ | やりたいこと | ページ |
+ |---|---|
+-| 最初の動画を作る | [Mac を選ぶ](docs/start.ja.md) → [インストール](docs/install.ja.md) → [最初の動画](docs/first-video.ja.md) |
++| 最初の動画を作る | [Mac を選ぶ](docs/start.ja.md) → [インストール](docs/install.ja.md) → [最初の動画](docs/first-video.ja.md) · [続けて何本も](docs/clip-worker.md)（英語） |
+ | 数値を見る（英語） | [ベンチマークと方法](docs/bench-method.md) · [最適化](docs/optimizations.md) · [品質](docs/quality.md) |
+-| キーフレーム、参照素材（英語） | [キーフレーム](docs/keyframes.md) · [参照と延長](docs/references.md)（既知の問題：横に流れる） |
+-| セリフ音声、リップシンク（英語） | [セリフ音声](docs/voice.md) · [リップシンク](docs/lip-sync.md) |
+-| 画像の生成と編集（英語） | [画像](docs/image.md) · [画像編集](docs/image-edit.md) |
++| キーフレーム、参照素材（英語） | [キーフレーム](docs/keyframes.md) · [参照と延長](docs/references.md)（既知の問題：横に流れる） · [24 GB での全モード](docs/apple-m6-24gb.md) |
++| セリフ音声、リップシンク（英語） | [セリフ音声](docs/voice.md) · [リップシンク](docs/lip-sync.md) · [全スイッチ](docs/audio-jobs.md) |
++| 画像の生成と編集（英語） | [画像](docs/image.md) · [画像編集](docs/image-edit.md) · [全スイッチ](docs/p-image.md) |
+ | フル精度、INT8、変換（英語） | [フル精度（BF16）](docs/bf16.md) · [INT8 ルート](docs/int8.md) · [変換ツール](docs/conversion.md) |
+ | 問題の解決、クレジット（英語） | [トラブルシューティング](docs/troubleshooting.md) · [クレジットとライセンス](docs/credits.md) |
+ 
+@@ -87,7 +87,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 
+ ## このフォークについて
+ 
+-[Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）のフォークで、AI コーディングエージェントと一緒に開発しています。上流のキーフレームモードを 24 GB で動くように直し、高速パスと上の表のジョブを追加しました。上流のガイドは [フル精度（BF16）](docs/bf16.md)（英語）に残っています。旧単一ページ README へのリンク：[移動したセクション](docs/moved.md)（英語）。
++[Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）のフォークで、AI コーディングエージェントと一緒に開発しています。上流のキーフレームモードを 24 GB で動くように直し、高速パスと上の表のジョブを追加しました。上流のガイドは [フル精度（BF16）](docs/bf16.md)（英語）に残っています。旧 README のリンク：[移動したセクション](docs/moved.md)（英語）。
+ 
+ **土台にしているもの：** MiniMax の [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) ·
+ [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) の MLX 重みストリーミング実行環境 ·
+diff --git a/README.md b/README.md
+index 5076bbf..0c157fc 100644
+--- a/README.md
++++ b/README.md
+@@ -21,7 +21,7 @@ Generate video with stereo sound locally on Apple Silicon. [v0.4.0 release](http
+ | M5 Ultra, 256 GB | 2026-12-22, v0.3.0 | 118.9 s | **18.2 s** (6.5×) | – |
+ | M5 Ultra, 256 GB | 2026-12-26, v0.4.0 | – | 19.1 s | **27.7 s** |
+ 
+-Each row is one session: compare times only within a row; 5.0× and 6.5× are against that row's stock command. The later M5 Ultra session was slower with v0.3.0 too. All times are medians of three runs taken in turn after a warm-up, profiler off, for the fox clip: 864×480, 5.17 s of stereo audio, seed 43. Both presets of the fast path are lossy: from the same seed they make a different clip than stock. We have no comparable timings for M1–M4 chips or Macs with less than 24 GB. [Raw runs, commands and checksums](docs/fox-benchmark.md) · [where the speed comes from](docs/optimizations.md) · [quality checks](docs/quality.md)
++Each row is one session: compare times only within a row; 5.0× and 6.5× are against that row's stock command. All times are medians of three runs taken in turn after a warm-up, profiler off, for the fox clip: 864×480, 5.17 s of stereo audio, seed 43. Both presets of the fast path are lossy: from the same seed they make a different clip than stock. We have no comparable timings for M1–M4 chips or Macs with less than 24 GB. [Raw runs, commands and checksums](docs/fox-benchmark.md)
+ 
+ **Same Mac as [vpipe](https://github.com/tgo-app-dev/vpipe):** <!-- gen:compare-vpipe -->on one Apple M5 Ultra (256 GB; this prompt, one session, median of 3 runs each), our v0.3.0 fast path (lossy) took 18.19 s; our adaptation of vpipe's pi-H3 graph took 29.21 s without its int8 switch (D) and 23.12 s with it (D8, the closer comparison on an M5; lossy per vpipe's docs). Weights and samplers differ, so the pictures do too: [method, memory and caveats](docs/compare-vpipe.md).<!-- /gen:compare-vpipe -->
+ 
+@@ -71,11 +71,11 @@ This repository is the engine. Two other projects run it and name the engine ver
+ 
+ | I want to | Pages |
+ |---|---|
+-| Make my first video | [Choose a Mac](docs/start.md) → [Install](docs/install.md) → [First video](docs/first-video.md) |
++| Make my first video | [Choose a Mac](docs/start.md) → [Install](docs/install.md) → [First video](docs/first-video.md) · [several in a row](docs/clip-worker.md) |
+ | See the numbers | [Benchmarks and method](docs/bench-method.md) · [Optimizations](docs/optimizations.md) · [Quality](docs/quality.md) |
+-| Animate keyframes, use references | [Keyframes](docs/keyframes.md) · [References and extend](docs/references.md) (known issue: sideways drift) |
+-| Make voice lines, lip-sync | [Voice lines](docs/voice.md) · [Lip-sync](docs/lip-sync.md) |
+-| Make or edit images | [Images](docs/image.md) · [Image edits](docs/image-edit.md) |
++| Animate keyframes, use references | [Keyframes](docs/keyframes.md) · [References and extend](docs/references.md) (known issue: sideways drift) · [every mode on 24 GB](docs/apple-m6-24gb.md) |
++| Make voice lines, lip-sync | [Voice lines](docs/voice.md) · [Lip-sync](docs/lip-sync.md) · [every switch](docs/audio-jobs.md) |
++| Make or edit images | [Images](docs/image.md) · [Image edits](docs/image-edit.md) · [every switch](docs/p-image.md) |
+ | Run full precision, INT8, conversions | [Full precision (BF16)](docs/bf16.md) · [INT8 route](docs/int8.md) · [Conversion tools](docs/conversion.md) |
+ | Fix a problem, see credits | [Troubleshooting](docs/troubleshooting.md) · [Credits and licence](docs/credits.md) |
+ 
+@@ -86,7 +86,7 @@ This repository is the engine. Two other projects run it and name the engine ver
+ ## About this fork
+ 
+ A fork of [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) (Apache-2.0), developed with AI coding agents. It fixes the
+-upstream keyframe modes for 24 GB and adds the fast path and the other jobs above. The upstream guide: [Full precision (BF16)](docs/bf16.md). Links into the old single-page README: [Moved sections](docs/moved.md).
++upstream keyframe modes for 24 GB and adds the fast path and the other jobs above. The upstream guide: [Full precision (BF16)](docs/bf16.md). Old README links: [Moved sections](docs/moved.md).
+ 
+ **Built on:** [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax ·
+ the MLX weight-streaming runtime of [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) ·
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 202b5f8..504fb07 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -21,7 +21,7 @@
+ | M5 Ultra，256 GB | 2026-12-22，v0.3.0 | 118.9 秒 | **18.2 秒** (6.5×) | – |
+ | M5 Ultra，256 GB | 2026-12-26，v0.4.0 | – | 19.1 秒 | **27.7 秒** |
+ 
+-每一行是一个场次，时间只能在同一行里比；5.0× 和 6.5× 是对同一行的原版命令。M5 Ultra 后来那天比较慢，v0.3.0 也是。时间都是先预热一次、轮流跑三次的中位数，不开性能分析，做的是狐狸视频：864×480，5.17 秒立体声，种子 43。快速路径的两个预设都是有损的：种子相同，也会做出和原版命令不同的视频。M1–M4 芯片和内存不足 24 GB 的 Mac 暂无同条件实测。[原始时间、命令和哈希](docs/fox-benchmark.md)（英文）· [速度从哪里来](docs/optimizations.zh-CN.md) · [质量检查](docs/quality.zh-CN.md)
++每行是一个场次，时间只能在同一行里比；5.0× 和 6.5× 是对同一行的原版命令。时间是预热一次后轮流跑三次的中位数，不开性能分析；狐狸视频：864×480，5.17 秒立体声，种子 43。两个预设都是有损的：种子相同，视频也和原版命令的不同。M1–M4 芯片和内存不足 24 GB 的 Mac 暂无同条件实测。[原始时间、命令和哈希](docs/fox-benchmark.md)（英文）
+ 
+ **与 [vpipe](https://github.com/tgo-app-dev/vpipe) 同机比较**：<!-- gen:compare-vpipe -->在一台 Apple M5 Ultra 上（256 GB；同一个提示词、同一场次，各跑 3 次取中位数），我们 v0.3.0 的快速路径（有损）18.19 秒；我们把 vpipe 的 pi-H3 图改成这个视频的设置，不开 int8 开关（D）29.21 秒，打开（D8，在 M5 上是更接近的比较对象，vpipe 文档列为有损）23.12 秒。两边的权重和采样器不同，画面也就不同：[方法、内存与限制](docs/compare-vpipe.zh-CN.md)。<!-- /gen:compare-vpipe -->
+ 
+@@ -63,19 +63,19 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 本仓库是引擎。另外两个项目会用到它，各自指定引擎版本：
+ 
+ - **[ComfyUI 节点](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-CN.md)**（GPL-3.0）：六个工作流，经由 skill 执行
+-- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)**（h3-colab-skill，MIT）：装好引擎与权重，用命令行、本机网页或 AI agent 执行任务
++- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)**（h3-colab-skill，MIT）：装引擎与权重，用命令行、本机网页或 AI agent 执行任务
+ 
+-[架构](docs/architecture.zh-CN.md)：从提示词到视频的一张图、每个模块一行说明、预设开了什么。[脚本](scripts/README.md)（英文）：常用的几个，和其他全部。
++[架构](docs/architecture.zh-CN.md)：从提示词到视频的一张图、每个模块一行说明、预设开了什么。[脚本](scripts/README.md)（英文）。
+ 
+ ## 任务
+ 
+ | 我想要 | 页面 |
+ |---|---|
+-| 生成第一个视频 | [选择 Mac](docs/start.zh-CN.md) → [安装](docs/install.zh-CN.md) → [第一个视频](docs/first-video.zh-CN.md) |
++| 生成第一个视频 | [选择 Mac](docs/start.zh-CN.md) → [安装](docs/install.zh-CN.md) → [第一个视频](docs/first-video.zh-CN.md) · [连做几个](docs/clip-worker.md)（英文） |
+ | 看数据 | [测速与方法](docs/bench-method.zh-CN.md) · [优化](docs/optimizations.zh-CN.md) · [质量](docs/quality.zh-CN.md) |
+-| 用关键帧、参考素材 | [关键帧](docs/keyframes.zh-CN.md) · [参考素材与续写](docs/references.zh-CN.md)（已知问题：横向漂移） |
+-| 做配音、对口型 | [配音](docs/voice.zh-CN.md) · [对口型](docs/lip-sync.zh-CN.md) |
+-| 生成或编辑图片 | [图片](docs/image.zh-CN.md) · [图片编辑](docs/image-edit.zh-CN.md) |
++| 用关键帧、参考素材 | [关键帧](docs/keyframes.zh-CN.md) · [参考素材与续写](docs/references.zh-CN.md)（已知问题：横向漂移） · [24 GB 全部模式](docs/apple-m6-24gb.md)（英文） |
++| 做配音、对口型 | [配音](docs/voice.zh-CN.md) · [对口型](docs/lip-sync.zh-CN.md) · [全部开关](docs/audio-jobs.md)（英文） |
++| 生成或编辑图片 | [图片](docs/image.zh-CN.md) · [图片编辑](docs/image-edit.zh-CN.md) · [全部开关](docs/p-image.md)（英文） |
+ | 跑满精度、INT8、转换 | [满精度（BF16）](docs/bf16.zh-CN.md) · [INT8 路线](docs/int8.zh-CN.md) · [转换工具](docs/conversion.zh-CN.md) |
+ | 解决问题、看致谢 | [排错](docs/troubleshooting.zh-CN.md) · [致谢与许可](docs/credits.zh-CN.md) |
+ 
+@@ -86,7 +86,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ ## 关于这个 fork
+ 
+ 这是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork，用 AI 编程
+-代理开发。它修复上游的关键帧模式，让它在 24GB 上能跑，并新增快速路径与上面其他任务。上游的指南：[满精度（BF16）](docs/bf16.zh-CN.md)。旧版单页 README 的链接：[已搬移的章节](docs/moved.zh-CN.md)。
++代理开发。它修复上游的关键帧模式，让它在 24GB 上能跑，并新增快速路径与上面其他任务。上游的指南：[满精度（BF16）](docs/bf16.zh-CN.md)。旧链接：[已搬移的章节](docs/moved.zh-CN.md)。
+ 
+ **基于以下成果：** MiniMax 的 [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) ·
+ [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 MLX 权重流式运行时 ·
+diff --git a/README.zh-TW.md b/README.zh-TW.md
+index 73d16d8..9c2cbf7 100644
+--- a/README.zh-TW.md
++++ b/README.zh-TW.md
+@@ -21,7 +21,7 @@
+ | M5 Ultra，256 GB | 2026-12-22，v0.3.0 | 118.9 秒 | **18.2 秒** (6.5×) | – |
+ | M5 Ultra，256 GB | 2026-12-26，v0.4.0 | – | 19.1 秒 | **27.7 秒** |
+ 
+-每一列是一個場次，時間只能在同一列裡比；5.0× 和 6.5× 是對同一列的原始指令。M5 Ultra 後來那天比較慢，v0.3.0 也是。時間都是先暖機一次、輪流跑三次的中位數，不開效能分析，做的是狐狸影片：864×480，5.17 秒立體聲，seed 43。快速路徑的兩個預設組合都是有損的：種子相同，也會做出和原始指令不同的影片。M1–M4 晶片和記憶體未滿 24 GB 的 Mac 尚無同條件實測。[原始時間、指令與雜湊](docs/fox-benchmark.md)（英文）· [速度從哪裡來](docs/optimizations.zh-TW.md) · [品質檢查](docs/quality.zh-TW.md)
++每列是一個場次，時間只能在同一列裡比；5.0× 和 6.5× 是對同一列的原始指令。時間是暖機一次後輪流跑三次的中位數，不開效能分析；狐狸影片：864×480，5.17 秒立體聲，seed 43。兩個預設組合都是有損的：種子相同，影片也和原始指令的不同。M1–M4 晶片和記憶體未滿 24 GB 的 Mac 尚無同條件實測。[原始時間、指令與雜湊](docs/fox-benchmark.md)（英文）
+ 
+ **與 [vpipe](https://github.com/tgo-app-dev/vpipe) 同機比較**：<!-- gen:compare-vpipe -->在一台 Apple M5 Ultra 上（256 GB；同一個提示詞、同一場次，各跑 3 次取中位數），我們 v0.3.0 的快速路徑（有損）18.19 秒；我們把 vpipe 的 pi-H3 圖改成這支影片的設定，不開 int8 開關（D）29.21 秒，打開（D8，在 M5 上是較接近的比較對象，vpipe 文件列為有損）23.12 秒。兩邊的權重和取樣器不同，畫面也就不同：[方法、記憶體與限制](docs/compare-vpipe.zh-TW.md)。<!-- /gen:compare-vpipe -->
+ 
+@@ -63,19 +63,19 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ 本儲存庫是引擎。另外兩個專案會用到它，各自指定引擎版本：
+ 
+ - **[ComfyUI 節點](https://github.com/akari-sora/minimax-h3-mac/blob/comfyui-mac/README.zh-TW.md)**（GPL-3.0）：六個工作流，經由 skill 執行
+-- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)**（h3-colab-skill，MIT）：裝好引擎與權重，用命令列、本機網頁或 AI agent 執行工作
++- **[Agent skill](https://github.com/akari-sora/h3-colab-skill/tree/mac-mlx)**（h3-colab-skill，MIT）：裝引擎與權重，用命令列、本機網頁或 AI agent 執行工作
+ 
+-[架構](docs/architecture.zh-TW.md)：從提示詞到影片的一張圖、每個模組一行說明、預設組合開了什麼。[腳本](scripts/README.md)（英文）：常用的幾支，和其他全部。
++[架構](docs/architecture.zh-TW.md)：從提示詞到影片的一張圖、每個模組一行說明、預設組合開了什麼。[腳本](scripts/README.md)（英文）。
+ 
+ ## 任務
+ 
+ | 我想要 | 頁面 |
+ |---|---|
+-| 做出第一支影片 | [選擇 Mac](docs/start.zh-TW.md) → [安裝](docs/install.zh-TW.md) → [第一支影片](docs/first-video.zh-TW.md) |
++| 做出第一支影片 | [選擇 Mac](docs/start.zh-TW.md) → [安裝](docs/install.zh-TW.md) → [第一支影片](docs/first-video.zh-TW.md) · [連做幾支](docs/clip-worker.md)（英文） |
+ | 看數據 | [測速與方法](docs/bench-method.zh-TW.md) · [最佳化](docs/optimizations.zh-TW.md) · [品質](docs/quality.zh-TW.md) |
+-| 用關鍵影格、參考素材 | [關鍵影格](docs/keyframes.zh-TW.md) · [參考素材與延伸](docs/references.zh-TW.md)（已知問題：橫向漂移） |
+-| 做配音、對嘴 | [配音](docs/voice.zh-TW.md) · [對嘴到錄音](docs/lip-sync.zh-TW.md) |
+-| 生成或編輯圖片 | [圖片](docs/image.zh-TW.md) · [圖片編輯](docs/image-edit.zh-TW.md) |
++| 用關鍵影格、參考素材 | [關鍵影格](docs/keyframes.zh-TW.md) · [參考素材與延伸](docs/references.zh-TW.md)（已知問題：橫向漂移） · [24 GB 全部模式](docs/apple-m6-24gb.md)（英文） |
++| 做配音、對嘴 | [配音](docs/voice.zh-TW.md) · [對嘴到錄音](docs/lip-sync.zh-TW.md) · [全部開關](docs/audio-jobs.md)（英文） |
++| 生成或編輯圖片 | [圖片](docs/image.zh-TW.md) · [圖片編輯](docs/image-edit.zh-TW.md) · [全部開關](docs/p-image.md)（英文） |
+ | 跑滿精度、INT8、轉換 | [滿精度（BF16）](docs/bf16.zh-TW.md) · [INT8 路線](docs/int8.zh-TW.md) · [轉換工具](docs/conversion.zh-TW.md) |
+ | 解決問題、看致謝 | [排錯](docs/troubleshooting.zh-TW.md) · [致謝與授權](docs/credits.zh-TW.md) |
+ 
+@@ -86,7 +86,7 @@ python scripts/generate.py "A woman behind the counter of a small shop looks int
+ ## 關於這個 fork
+ 
+ 這是 [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac)（Apache-2.0）的 fork，用 AI 程式
+-代理開發。它修正上游的關鍵影格模式，讓它在 24GB 上能跑，並新增快速路徑與上面其他任務。上游的指南：[滿精度（BF16）](docs/bf16.zh-TW.md)。舊版單頁 README 的連結：[已搬移的章節](docs/moved.zh-TW.md)。
++代理開發。它修正上游的關鍵影格模式，讓它在 24GB 上能跑，並新增快速路徑與上面其他任務。上游的指南：[滿精度（BF16）](docs/bf16.zh-TW.md)。舊連結：[已搬移的章節](docs/moved.zh-TW.md)。
+ 
+ **建立在這些成果之上：** MiniMax 的 [MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) ·
+ [Argus-AiTeam/minimax-h3-mac](https://github.com/Argus-AiTeam/minimax-h3-mac) 的 MLX 權重串流執行環境 ·
+diff --git a/docs/apple-m6-24gb.md b/docs/apple-m6-24gb.md
+index cdcb5a1..7e7245e 100644
+--- a/docs/apple-m6-24gb.md
++++ b/docs/apple-m6-24gb.md
+@@ -1,6 +1,8 @@
+-[Home](../README.md) / [Video modes](../README.md#tasks) / Apple M6 24 GB: modes, measurements and fixes · English only
++[Home](../README.md) / [Video modes](../README.md#tasks) / Every mode on 24 GB · English only
+ 
+-# Measured on Apple M6, 24 GB
++<a id="measured-on-apple-m6-24-gb"></a>
++
++# Every video mode on 24 GB: settings, memory and times
+ 
+ Dates on this page are Taipei time (UTC+8).
+ 
+diff --git a/docs/architecture.md b/docs/architecture.md
+index cde52b4..ec58567 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -78,7 +78,7 @@ next one loads.
+   encoder and both decoders loaded too; the DiT stays streamed unless you add `--no-stream-blocks` and use no LoRA.
+ - **Without `--stream-mux`** the picture is decoded first, then the sound, and `media.py` writes the file at the end.
+ - **Several clips:** each run of `generate.py` starts from nothing. `scripts/generate_worker.py` keeps parts loaded between clips
+-  ([Clips in a kept worker](clip-worker.md)).
++  ([Several clips in a row](clip-worker.md)).
+ - **Still pictures** (P-Image-OSS) go through the same DiT code from `image_pipeline.py`, with a text encoder and a decoder of
+   their own.
+ 
+diff --git a/docs/architecture.zh-CN.md b/docs/architecture.zh-CN.md
+index 6c4c6d5..4dca12d 100644
+--- a/docs/architecture.zh-CN.md
++++ b/docs/architecture.zh-CN.md
+@@ -64,7 +64,7 @@ DiT（diffusion transformer）是负责画的模型，有 330 亿个参数，就
+ 
+ - **内存比较大：** `--dit-resident-gb N` 让用过的 block 留在内存，最多 N GB。`--no-low-memory` 让文本编码器和两个解码器也一直加载着；DiT 还是逐个 block 加载，除非再加 `--no-stream-blocks` 而且不用 LoRA。
+ - **没有 `--stream-mux` 时**，先解码画面，再解码声音，最后由 `media.py` 写文件。
+-- **一次做好几个：** `generate.py` 每次都从头开始；`scripts/generate_worker.py` 会让一些部分在两个视频之间留在内存（[常驻的 worker](clip-worker.md)，英文）。
++- **一次做好几个：** `generate.py` 每次都从头开始；`scripts/generate_worker.py` 会让一些部分在两个视频之间留在内存（[连续做好几个](clip-worker.md)，英文）。
+ - **图片**（P-Image-OSS）从 `image_pipeline.py` 走同一套 DiT 代码，文本编码器和解码器是它自己的。
+ 
+ ## 模块
+diff --git a/docs/architecture.zh-TW.md b/docs/architecture.zh-TW.md
+index 671fdca..b6a331f 100644
+--- a/docs/architecture.zh-TW.md
++++ b/docs/architecture.zh-TW.md
+@@ -64,7 +64,7 @@ DiT（diffusion transformer）是負責畫的模型，有 330 億個參數，就
+ 
+ - **記憶體比較大：** `--dit-resident-gb N` 讓用過的 block 留在記憶體，最多 N GB。`--no-low-memory` 讓文字編碼器和兩個解碼器也一直載著；DiT 還是逐個 block 載入，除非再加 `--no-stream-blocks` 而且不用 LoRA。
+ - **沒有 `--stream-mux` 時**，先解碼畫面，再解碼聲音，最後由 `media.py` 寫檔。
+-- **一次做好幾支：** `generate.py` 每次都從頭開始；`scripts/generate_worker.py` 會讓一些部分在兩支影片之間留在記憶體（[常駐的 worker](clip-worker.md)，英文）。
++- **一次做好幾支：** `generate.py` 每次都從頭開始；`scripts/generate_worker.py` 會讓一些部分在兩支影片之間留在記憶體（[連續做好幾支](clip-worker.md)，英文）。
+ - **圖片**（P-Image-OSS）從 `image_pipeline.py` 走同一套 DiT 程式，文字編碼器和解碼器是它自己的。
+ 
+ ## 模組
+diff --git a/docs/audio-jobs.md b/docs/audio-jobs.md
+index 711d16a..5ff5d97 100644
+--- a/docs/audio-jobs.md
++++ b/docs/audio-jobs.md
+@@ -1,6 +1,8 @@
+-[Home](../README.md) / [Voice and lip-sync](../README.md#tasks) / Voice lines and lip-sync: technical notes · English only
++[Home](../README.md) / [Voice and lip-sync](../README.md#tasks) / Every switch · English only
+ 
+-# Voice lines and recording-driven clips
++<a id="voice-lines-and-recording-driven-clips"></a>
++
++# Voice lines and lip-sync: every switch and measurement
+ 
+ Two kinds of job that the stock command line cannot express, and what makes them fast:
+ 
+diff --git a/docs/clip-worker.md b/docs/clip-worker.md
+index d0d8ee3..9cdb4eb 100644
+--- a/docs/clip-worker.md
++++ b/docs/clip-worker.md
+@@ -1,6 +1,8 @@
+-[Home](../README.md) / [Architecture](architecture.md) / Clips in a kept worker · English only
++[Home](../README.md) / [Architecture](architecture.md) / Several clips in a row · English only
+ 
+-# Clips in a kept worker
++<a id="clips-in-a-kept-worker"></a>
++
++# Several clips in a row: keep the model loaded
+ 
+ `scripts/generate_worker.py` runs `scripts/generate.py`'s clips in one process, so what every clip loads again (the
+ text encoder, the streamed DiT's statics and block provider, both VAEs, the Metal kernels and the Python imports) is
+diff --git a/docs/p-image.md b/docs/p-image.md
+index b1b5fda..a88c8df 100644
+--- a/docs/p-image.md
++++ b/docs/p-image.md
+@@ -1,6 +1,8 @@
+-[Home](../README.md) / [Images](../README.md#tasks) / P-Image-OSS: technical notes · English only
++[Home](../README.md) / [Images](../README.md#tasks) / Every switch · English only
+ 
+-# P-Image-OSS on Apple Silicon: text-to-image and picture editing
++<a id="p-image-oss-on-apple-silicon-text-to-image-and-picture-editing"></a>
++
++# Pictures with P-Image-OSS: every switch and measurement
+ 
+ Dates on this page are Taipei time (UTC+8).
+ 
+diff --git a/docs/voice.md b/docs/voice.md
+index 7d5a621..3534089 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -11,7 +11,7 @@ own gives it the voice of up to three reference recordings. With a 4-bit Ref2VA
+ DiT scores like BF16 over four voices (character error rate 0, mean DNSMOS SIG 3.26 against 3.27) but changes the
+ voice slightly (speaker similarity 0.91 to the BF16 line at the same seed, one line). `scripts/generate_worker.py` runs several
+ lines in one process: a batch of five took 14 % less on the M5 Ultra, every WAV identical to its single run. Video clips can share one too:
+-[clips in a kept worker](clip-worker.md).
++[several clips in a row](clip-worker.md).
+ 
+ Weights (official links only; this repository mirrors none):
+ 
+diff --git a/scripts/README.md b/scripts/README.md
+index be384bf..ac08c3f 100644
+--- a/scripts/README.md
++++ b/scripts/README.md
+@@ -13,7 +13,7 @@ else; [Install](../docs/install.md) has the commands in order.
+ | `quantize_text_encoder.py` | builds the 4-bit text encoder |
+ | `convert_int8_w8a8.py` | builds the int8 store of the fast path (`--w8a8-weights`) |
+ | `generate.py` | makes a clip, or a voice line with `--audio-only` ([First video](../docs/first-video.md)) |
+-| `generate_worker.py` | makes several clips in one process ([Clips in a kept worker](../docs/clip-worker.md)) |
++| `generate_worker.py` | makes several clips in one process ([Several clips in a row](../docs/clip-worker.md)) |
+ | `fetch_p_image.py` | downloads and checks the weights for pictures ([Images](../docs/image.md)) |
+ | `generate_image.py` | makes or edits a picture |
+ | `doctor.py` | checks the installation without loading a model |

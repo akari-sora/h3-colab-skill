@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:45:25 +0800
+Subject: [PATCH] Community models: ask for the licence before a dry run too
+
+A dry run fetches headers and compares a few rows with the official model, so it is a download like any other. The store builder
+of the engine now notes which file a converted video model is from; without that the engine took its store for the official
+model's and refused the pair. The dry run says that the size of the picture encoder is an upper limit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/community-models.md              |  2 +-
+ docs/community-models.zh-CN.md        |  2 +-
+ docs/community-models.zh-TW.md        |  2 +-
+ scripts/convert_community_model.py    |  8 ++++----
+ scripts/convert_int8_w8a8.py          | 11 ++++++++++-
+ tests/test_convert_community_model.py | 17 +++++++++++++++++
+ tests/test_license_gate.py            |  2 +-
+ 7 files changed, 35 insertions(+), 9 deletions(-)
+
+diff --git a/docs/community-models.md b/docs/community-models.md
+index ab45e05..8c2f4e8 100644
+--- a/docs/community-models.md
++++ b/docs/community-models.md
+@@ -36,7 +36,7 @@ python scripts/convert_community_model.py v3
+ |---|---|---|
+ | video model (`transformer`, `w8a8`) | 66.3 GB | 47.0 GB |
+ | text encoder of clips (`text_encoder`) | 51.5 GB | 14.2 GB |
+-| text encoder of pictures (`p-image`) | 8.9 GB, and 8.9 GB of Qwen3-VL-4B-Instruct to compare with | 2.2 GB, the rest are links to P-Image-OSS |
++| text encoder of pictures (`p-image`) | 8.9 GB, and 8.9 GB of Qwen3-VL-4B-Instruct to compare with | 2.2 GB (the dry run says at most 2.5), the rest are links to P-Image-OSS |
+ 
+ Only the result is written; the downloads are not kept (`--keep-original DIR` keeps them). A file whose sha256 is not the
+ published one stops the run and changes nothing. A run that broke off goes on with the parts that are not there yet, and
+diff --git a/docs/community-models.zh-CN.md b/docs/community-models.zh-CN.md
+index 9aca31a..9cf136d 100644
+--- a/docs/community-models.zh-CN.md
++++ b/docs/community-models.zh-CN.md
+@@ -33,7 +33,7 @@ python scripts/convert_community_model.py v3
+ |---|---|---|
+ | 视频模型（`transformer`、`w8a8`） | 66.3 GB | 47.0 GB |
+ | 视频的文本编码器（`text_encoder`） | 51.5 GB | 14.2 GB |
+-| 图片的文本编码器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用来比对 | 2.2 GB，其余是指向 P-Image-OSS 的链接 |
++| 图片的文本编码器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用来比对 | 2.2 GB（试算显示最多 2.5 GB），其余是指向 P-Image-OSS 的链接 |
+ 
+ 磁盘上只写入结果，下载的文件不保留（加上 `--keep-original DIR` 才保留）。sha256 和公布的不同时，整个运行会停下，什么都不改。
+ 中断过的话，再运行一次就会接着做还没有的部分；网络慢时，可以先用 `hf download` 下载文件，再把路径交给它。
+diff --git a/docs/community-models.zh-TW.md b/docs/community-models.zh-TW.md
+index a2ccdfe..700caab 100644
+--- a/docs/community-models.zh-TW.md
++++ b/docs/community-models.zh-TW.md
+@@ -33,7 +33,7 @@ python scripts/convert_community_model.py v3
+ |---|---|---|
+ | 影片模型（`transformer`、`w8a8`） | 66.3 GB | 47.0 GB |
+ | 影片的文字編碼器（`text_encoder`） | 51.5 GB | 14.2 GB |
+-| 圖片的文字編碼器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用來比對 | 2.2 GB，其餘是指向 P-Image-OSS 的連結 |
++| 圖片的文字編碼器（`p-image`） | 8.9 GB，另外 8.9 GB 的 Qwen3-VL-4B-Instruct 用來比對 | 2.2 GB（試算顯示最多 2.5 GB），其餘是指向 P-Image-OSS 的連結 |
+ 
+ 磁碟上只寫入結果，下載的檔案不保留（加上 `--keep-original DIR` 才保留）。sha256 和公布的不同時，整個執行會停下，什麼都不改。
+ 中斷過的話，再執行一次就會接著做還沒有的部分；網路慢時，可以先用 `hf download` 下載檔案，再把路徑交給它。
+diff --git a/scripts/convert_community_model.py b/scripts/convert_community_model.py
+index 2813957..4434130 100644
+--- a/scripts/convert_community_model.py
++++ b/scripts/convert_community_model.py
+@@ -809,12 +809,11 @@ def main(argv: list[str] | None = None) -> int:
+     ap.add_argument("--keep-projections", action="store_true", help="keep the video model's four big projections in BF16 "
+                     "too, about 40 GB more: for running without --w8a8-weights, or for build_stream_quant.py")
+     ap.add_argument("--keep-original", type=Path, metavar="DIR", help="also save the downloaded files in DIR")
+-    ap.add_argument("--dry-run", action="store_true", help="read the headers and print the sizes; write nothing")
++    ap.add_argument("--dry-run", action="store_true", help="fetch the headers only, print the sizes and write nothing")
+     ap.add_argument("--list", action=ListModels, nargs=0, help="the models this script knows, and exit")
+     license_gate.add_argument(ap)
+     args = ap.parse_args(argv)
+-    if not args.dry_run:
+-        license_gate.gate(args, "converting a community model", args.models.expanduser())
++    license_gate.gate(args, "converting a community model", args.models.expanduser())
+     if not args.name or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,40}", args.name) or args.name == OFFICIAL:
+         ap.error(f"give a set: {', '.join(SETS)}, or a name of your own (small letters, digits, . _ -)")
+     preset = SETS.get(args.name, {})
+@@ -865,7 +864,8 @@ def main(argv: list[str] | None = None) -> int:
+         size = result_size(part, source, names[part], args.keep_projections)
+         need += size + (fetched if args.keep_original else 0)
+         todo.append(part)
+-        print(f"{part:13} {source.title} ({source.licence}): download {gb(fetched)}, result {gb(size)}"
++        most = "at most " if part == "p-image" else ""  # how many weights were changed shows only when they are read
++        print(f"{part:13} {source.title} ({source.licence}): download {gb(fetched)}, result {most}{gb(size)}"
+               + "".join(f"\n{'':13} {n}" for n in notes))
+     free = shutil.disk_usage(next(p for p in (models, *models.resolve().parents) if p.exists())).free
+     print(f"needs {gb(need)} of disk, {gb(free)} free in {models}")
+diff --git a/scripts/convert_int8_w8a8.py b/scripts/convert_int8_w8a8.py
+index 8528414..d61e096 100644
+--- a/scripts/convert_int8_w8a8.py
++++ b/scripts/convert_int8_w8a8.py
+@@ -68,6 +68,15 @@ def git_version() -> str:
+         return "unknown"
+ 
+ 
++def made_from(src: Path) -> dict:
++    """Which file a DiT made by convert_community_model.py is from, so the engine knows that this store belongs to it."""
++    try:
++        note = json.loads((src / "SOURCE.json").read_text())
++        return {k: note[k] for k in ("title", "repo", "revision", "file", "sha256") if k in note}
++    except (OSError, ValueError, TypeError):
++        return {}
++
++
+ def main(argv: list[str] | None = None) -> int:
+     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+     ap.add_argument("--transformer", required=True, help="DiT directory (config.json, model.safetensors.index.json, "
+@@ -120,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
+         "recipe": {"rotation": "block-diagonal orthonormal Hadamard along K", "max_hadamard_block": args.hadamard_block,
+                    "weights": "symmetric int8 per output channel, scale = absmax / 127",
+                    "activations": "symmetric int8 per token after the same rotation (at run time)"},
+-        "source": {"config_sha256": sha256_file(src / "config.json"),
++        "source": {**made_from(src), "config_sha256": sha256_file(src / "config.json"),
+                    "quant_config": quant, "num_layers": num_layers},
+         "tool": {"script": "scripts/convert_int8_w8a8.py", "git": git_version(), "mlx": mx.__version__},
+     })
+diff --git a/tests/test_convert_community_model.py b/tests/test_convert_community_model.py
+index b6fb972..06f74db 100644
+--- a/tests/test_convert_community_model.py
++++ b/tests/test_convert_community_model.py
+@@ -183,6 +183,9 @@ def test_the_engine_refuses_a_store_of_another_model(world):
+     assert f"add --w8a8-weights {store}" in refuse_mixed_models(ours, None)
+     run(world, "--dit", world.file, "--keep-projections")
+     assert refuse_mixed_models(ours, None) is None
++    again = world.tmp / "again"  # the engine's other builder on that folder: the store says where it is from as well
++    convert_int8_w8a8.main(["--transformer", str(ours), "--out", str(again)])
++    assert refuse_mixed_models(ours, again) is None and "is made from tiny_bf16" in refuse_mixed_models(world.native, again)
+     assert "is made from the official model" in refuse_mixed_models(ours, theirs)
+     assert "is made from tiny_bf16" in refuse_mixed_models(world.native, store)
+     assert refuse_mixed_models(ours, world.tmp / "nothing") is None  # W8A8Store says that there is no store
+@@ -213,6 +216,20 @@ def test_a_finished_set_is_left_alone(world, capsys):
+     assert ccm.store_fits(world.out / "transformer", world.out / "w8a8")
+ 
+ 
++def test_folders_with_a_shorter_note_are_taken_over(world, hub, monkeypatch, capsys):
++    """Folders put there by hand or by an earlier tool: repository, commit and sha256 are enough, nothing is fetched."""
++    monkeypatch.setitem(ccm.KNOWN, "tiny", hub.entry("transformer", [world.file]))
++    run(world, "--dit", "tiny")
++    note = {"repo": "an/older-name", "revision": COMMIT, "sha256": sha(world.file)}
++    (world.out / "transformer" / "SOURCE.json").write_text(json.dumps(note))
++    manifest = json.loads((world.out / "w8a8" / ccm.MANIFEST_NAME).read_text())
++    (world.out / "w8a8" / ccm.MANIFEST_NAME).write_text(json.dumps({**manifest, "source": note}))
++    (world.out / "set.json").unlink()
++    hub.asked.clear()
++    assert run(world, "--dit", "tiny") == 0 and not hub.asked
++    assert "there already" in capsys.readouterr().out and (world.out / "set.json").is_file()
++
++
+ @pytest.mark.parametrize("change,says", [
+     (lambda t: t.pop(PREFIX + "blocks.1.mlp.fc2.weight"), "1 tensors missing (e.g. blocks.1.mlp.fc2.weight)"),
+     (lambda t: t.update({PREFIX + "blocks.0.extra.weight": mx.zeros((2,))}), "1 unknown tensors (e.g. blocks.0.extra.weight)"),
+diff --git a/tests/test_license_gate.py b/tests/test_license_gate.py
+index dca4f4a..a97ca56 100644
+--- a/tests/test_license_gate.py
++++ b/tests/test_license_gate.py
+@@ -41,7 +41,7 @@ GATED = {  # script: the purpose it names and the one flag that may skip the che
+     "convert_comfy_lora_to_mlx.py": ("converting the LoRA", None),
+     "convert_turbo_lora_to_mlx.py": ("converting the Turbo LoRA", None),
+     "convert_p_image_lora.py": ("converting the P-Image-OSS LoRA", None),
+-    "convert_community_model.py": ("converting a community model", "dry_run"),
++    "convert_community_model.py": ("converting a community model", None),
+     "build_quant.py": ("building the quantized DiT", None),
+     "build_calibrated_int8.py": ("building the calibrated INT8 DiT", None),
+     "build_unquantized.py": ("building the unquantized DiT", None),
