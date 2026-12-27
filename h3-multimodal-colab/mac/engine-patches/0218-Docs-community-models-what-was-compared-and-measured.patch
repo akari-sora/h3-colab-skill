@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akari Sora <84017085+akari-sora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 17:23:16 +0800
+Subject: [PATCH] Docs: community models: what was compared and measured, said
+ exactly; the colour option keeps its sentence
+
+The compared set is the one made earlier with another tool; 13 GB is a short peak of one run on one Mac. The quality page was the only
+one that names --picture-match-tone, so it still does.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/community-models.md           | 6 +++---
+ docs/community-models.zh-CN.md     | 4 ++--
+ docs/community-models.zh-TW.md     | 4 ++--
+ docs/quality.md                    | 2 +-
+ docs/quality.zh-CN.md              | 2 +-
+ docs/quality.zh-TW.md              | 2 +-
+ scripts/convert_community_model.py | 2 +-
+ 7 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/docs/community-models.md b/docs/community-models.md
+index b678ad9..2765931 100644
+--- a/docs/community-models.md
++++ b/docs/community-models.md
+@@ -42,7 +42,7 @@ with the parts that are not finished, each from its first byte. On a slow line y
+ give its path (only Qwen3-VL-4B-Instruct is always fetched by the script).
+ 
+ The conversion runs on the CPU while it downloads. The whole set took 36 minutes on an M5 Ultra with 256 GB, at 62 MB/s: there the
+-download set the pace. The script used 13 GB of memory at its peak and mostly 3 to 7 GB (one run, 2026-12-27, written to a RAM disk).
++download set the pace. The script used 13 GB of memory at its short peaks and mostly 3 to 7 GB (one run, 2026-12-27, written to a RAM disk).
+ 
+ Leave a part official, or take another file:
+ 
+@@ -93,8 +93,8 @@ All on an M5 Ultra with 256 GB, one run each:
+   .538 .556 .699 .736; 36 to 41 s against 43 to 44 s for the clip. Only the three-forward clips had `--sharpen 0.15`; with it their
+   sharpness was +15, +6, -2 and +7 % against four (variance of the Laplacian divided by that of the brightness). Both ran with the first
+   forward on two thirds of each side, `--memory-limit-gb 16`, no resident blocks, and two development builds from before v0.4.0.
+-- **The conversion:** the whole set, made by this script from the published files, is bit for bit the weights these clips were made
+-  with (all 2,051 tensors), 2026-12-27.
++- **The conversion:** the whole set, made by this script from the published files, is bit for bit the one we had made earlier with
++  another tool and used for these clips (all 2,051 tensors), 2026-12-27.
+ - **V3 against Ref2VA, by V3's author:** six pairs of clips with a language model as the judge, 3.22 against 3.06 of 5 on average;
+   better in motion, look and sound, lower in staying true to the reference (3.00 against 3.42) and in stability (2.75 against 3.08).
+ - Not measured by us: V3 against the official model, and V3 on a 24 GB Mac.
+diff --git a/docs/community-models.zh-CN.md b/docs/community-models.zh-CN.md
+index 7079b3c..7b99bf5 100644
+--- a/docs/community-models.zh-CN.md
++++ b/docs/community-models.zh-CN.md
+@@ -39,7 +39,7 @@ python scripts/convert_community_model.py v3
+ 网络慢时，可以先用 `hf download` 下载文件，再把路径交给它（只有 Qwen3-VL-4B-Instruct 一定由脚本下载）。
+ 
+ 转换用 CPU 运行，边下载边转。整组在 M5 Ultra 256 GB 上以 62 MB/s 下载，共 36 分钟，时间主要花在下载。
+-脚本的内存峰值是 13 GB，大部分时间用 3 到 7 GB（2026-12-27 量了一次，写到内存磁盘）。
++脚本的内存峰值是 13 GB（很短），大部分时间用 3 到 7 GB（2026-12-27 量了一次，写到内存磁盘）。
+ 
+ 某一部分想保持官方版本，或想用别的文件：
+ 
+@@ -81,7 +81,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ - **从图片开始，FL2V 适配器三次前向对 Turbo v4 四次前向：** 864x480 与 480x864，124 帧，两张图片各两个种子，2026-12-25。
+   和图片中人脸的相似度（SFace 余弦，整段平均）.556 .555 .720 .767 对 .538 .556 .699 .736；整段 36 到 41 秒对 43 到 44 秒。
+   只有三次前向的视频加了 `--sharpen 0.15`；加了之后，清晰度和四次相比是 +15、+6、-2、+7 %（拉普拉斯方差除以亮度的方差）。两边的第一次前向都在长宽各三分之二的画布上，`--memory-limit-gb 16`，DiT 不留在内存，用的是 v0.4.0 之前的两个开发版本。
+-- **转换：** 用这个脚本从公布的文件做出整组，和生成上述视频所用的权重逐位相同（全部 2,051 个张量），2026-12-27。
++- **转换：** 用这个脚本从公布的文件做出整组，和我们之前用另一个工具做的、生成上述视频所用的那一组逐位相同（全部 2,051 个张量），2026-12-27。
+ - **V3 对 Ref2VA，V3 作者的数字：** 六组视频由语言模型评分，平均 3.22 对 3.06（满分 5）；动作、画面与声音较好，
+   与参考图的一致性（3.00 对 3.42）和稳定度（2.75 对 3.08）较低。
+ - 我们还没测：V3 对官方模型的比较，以及 V3 在 24 GB Mac 上的表现。
+diff --git a/docs/community-models.zh-TW.md b/docs/community-models.zh-TW.md
+index 4b98c6e..e8ed19a 100644
+--- a/docs/community-models.zh-TW.md
++++ b/docs/community-models.zh-TW.md
+@@ -39,7 +39,7 @@ python scripts/convert_community_model.py v3
+ 網路慢時，可以先用 `hf download` 下載檔案，再把路徑交給它（只有 Qwen3-VL-4B-Instruct 一定由腳本下載）。
+ 
+ 轉換用 CPU 執行，邊下載邊轉。整組在 M5 Ultra 256 GB 上以 62 MB/s 下載，共 36 分鐘，時間主要花在下載。
+-腳本的記憶體峰值是 13 GB，大部分時間用 3 到 7 GB（2026-12-27 量了一次，寫到記憶體磁碟）。
++腳本的記憶體峰值是 13 GB（很短），大部分時間用 3 到 7 GB（2026-12-27 量了一次，寫到記憶體磁碟）。
+ 
+ 某一部分想維持官方版本，或想用別的檔案：
+ 
+@@ -81,7 +81,7 @@ python scripts/generate.py 'A red fox trots through fresh snow at dawn, its brea
+ - **從圖片開始，FL2V 轉接器三次前向對 Turbo v4 四次前向：** 864x480 與 480x864，124 幀，兩張圖片各兩個種子，2026-12-25。
+   和圖片中人臉的相似度（SFace 餘弦，整段平均）.556 .555 .720 .767 對 .538 .556 .699 .736；整段 36 到 41 秒對 43 到 44 秒。
+   只有三次前向的片子加了 `--sharpen 0.15`；加了之後，清晰度和四次相比是 +15、+6、-2、+7 %（拉普拉斯變異數除以亮度的變異數）。兩邊的第一次前向都在長寬各三分之二的畫布上，`--memory-limit-gb 16`，DiT 不留在記憶體，用的是 v0.4.0 之前的兩個開發版本。
+-- **轉換：** 用這支腳本從公布的檔案做出整組，和生成上述影片所用的權重逐位元相同（全部 2,051 個張量），2026-12-27。
++- **轉換：** 用這支腳本從公布的檔案做出整組，和我們先前用另一個工具做的、生成上述影片所用的那一組逐位元相同（全部 2,051 個張量），2026-12-27。
+ - **V3 對 Ref2VA，V3 作者的數字：** 六組影片由語言模型評分，平均 3.22 對 3.06（滿分 5）；動作、畫面與聲音較好，
+   與參考圖的一致性（3.00 對 3.42）和穩定度（2.75 對 3.08）較低。
+ - 我們還沒測：V3 對官方模型的比較，以及 V3 在 24 GB Mac 上的表現。
+diff --git a/docs/quality.md b/docs/quality.md
+index 10fe577..6155dec 100644
+--- a/docs/quality.md
++++ b/docs/quality.md
+@@ -245,7 +245,7 @@ subtitle three times. A scene where nobody speaks and the prompt mentions no wor
+ small step the same seeds had neither, and the scene with the spoken line had neither with all four on the full canvas.
+ 
+ **Why not the 2-step LoRA.** In two of the clips looked at, made with [Singularity V3](community-models.md), the face came out longer
+-and harder than in the picture, and nothing corrects that.
++and harder than in the picture. `--picture-match-tone` corrects a clip's colours; nothing corrects the face.
+ 
+ **Why the first may be small.** It settles where things are, the others draw them. On two thirds of each side a step
+ takes 18 s in place of 51 s on the M6 24 GB. What decides the picture is how the estimate comes to the full canvas:
+diff --git a/docs/quality.zh-CN.md b/docs/quality.zh-CN.md
+index 8551ee1..3555ecf 100644
+--- a/docs/quality.zh-CN.md
++++ b/docs/quality.zh-CN.md
+@@ -211,7 +211,7 @@ H3 在第二步就画出[字幕](#台词变成字幕)，而字放大之后会坏
+ 有台词的场景试了七个种子：一个在脸上画出白色笔画，三个在字幕下面多出一行乱码。没有人说话、提示词也没提到任何文字的场景，六个种子里有一个出现乱码字幕。
+ 只有第一步是小的时候，两个场景同样的种子都没有这些问题；有台词的场景四步都在全尺寸时也没有。
+ 
+-**为什么不用两步 LoRA。** 看过的视频里有两段（[Singularity V3](community-models.zh-CN.md) 做的），脸比图片里的长，也比较硬，这没有办法修。
++**为什么不用两步 LoRA。** 看过的视频里有两段（[Singularity V3](community-models.zh-CN.md) 做的），脸比图片里的长，也比较硬。`--picture-match-tone` 可以修视频的颜色，脸没有办法修。
+ 
+ **为什么第一步可以小。** 它决定东西在哪里，后面的才把它画出来。长宽各三分之二时，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+ 画质取决于中间的估计怎么放大到全尺寸：
+diff --git a/docs/quality.zh-TW.md b/docs/quality.zh-TW.md
+index 339bdba..81fe98b 100644
+--- a/docs/quality.zh-TW.md
++++ b/docs/quality.zh-TW.md
+@@ -211,7 +211,7 @@ H3 在第二步就畫出[字幕](#台詞變成字幕)，而字放大之後會壞
+ 有台詞的場景試了七個種子：一個在臉上畫出白色筆畫，三個在字幕下面多出一行亂碼。沒有人說話、提示詞也沒提到任何文字的場景，六個種子裡有一個出現亂碼字幕。
+ 只有第一步是小的時候，兩個場景同樣的種子都沒有這些問題；有台詞的場景四步都在全尺寸時也沒有。
+ 
+-**為什麼不用兩步 LoRA。** 看過的片子裡有兩支（[Singularity V3](community-models.zh-TW.md) 做的），臉比圖片裡的長，也比較硬，這沒有辦法修。
++**為什麼不用兩步 LoRA。** 看過的片子裡有兩支（[Singularity V3](community-models.zh-TW.md) 做的），臉比圖片裡的長，也比較硬。`--picture-match-tone` 可以修片子的顏色，臉沒有辦法修。
+ 
+ **為什麼第一步可以小。** 它決定東西在哪裡，後面的才把它畫出來。長寬各三分之二時，M6 24 GB 一步只要 18 s，全尺寸要 51 s。
+ 畫質取決於中間的估計怎麼放大到全尺寸：
+diff --git a/scripts/convert_community_model.py b/scripts/convert_community_model.py
+index b094f3a..6e1cc7d 100644
+--- a/scripts/convert_community_model.py
++++ b/scripts/convert_community_model.py
+@@ -29,7 +29,7 @@ What happens to the weights:
+ * text encoder for pictures: P-Image-OSS has its own, trained further from Qwen3-VL-4B. The folder keeps it, by links to
+   P-Image-OSS, and adds what the community model changed in Qwen's: P-Image's + (changed - Qwen's), as BF16.
+ 
+-Runs on the CPU and needs up to 13 GB of memory.
++Runs on the CPU. Making the set v3 took 13 GB of memory at the peak (M5 Ultra, 256 GB, one run).
+ """
+ 
+ from __future__ import annotations
