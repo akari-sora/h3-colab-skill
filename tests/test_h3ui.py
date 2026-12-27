@@ -84,7 +84,7 @@ class Forms(unittest.TestCase):
         self.assertEqual(set(rows), set(forms))
         for kind in ("text", "frames"):
             self.assertNotIn("skip", rows[kind])
-            self.assertGreater(rows[kind]["estimate_s"], 60)
+            self.assertGreater(rows[kind]["estimate_s"], 20)  # M6 four minutes, M5 Ultra 48 s
         for kind in ("ref", "extend", "drive", "tts", "image"):
             self.assertRegex(rows[kind]["skip"], "setup")
 

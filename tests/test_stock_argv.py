@@ -137,7 +137,8 @@ class StockArgv(unittest.TestCase):
                 self.assertEqual(got[name], want[name])
 
     def test_stock_command_lines_are_unchanged(self):
-        self.compare(GOLDEN, {name: self.argv(job, profile, fast) for name, job, profile, fast in CASES})
+        with mock.patch.multiple(h3mac, chip_name=lambda: "Apple M6", total_memory_gb=lambda: 24):  # the Mac they were written on
+            self.compare(GOLDEN, {name: self.argv(job, profile, fast) for name, job, profile, fast in CASES})
 
     @contextlib.contextmanager
     def everything_installed(self, chip, memory):

@@ -34,6 +34,14 @@ import remote_job  # noqa: E402
 PROMPT = "A lighthouse keeper climbs a spiral staircase at dusk, warm lamp light, slow push-in, waves outside."
 
 
+def setUpModule():
+    """Times and command lines in these tests are those of an M6 with 24 GB, whatever Mac runs them; a test about another
+    one says so."""
+    mac = mock.patch.multiple(h3mac, chip_name=lambda: "Apple M6", total_memory_gb=lambda: 24)
+    mac.start()
+    unittest.addModuleCleanup(mac.stop)
+
+
 def text_job(**kw):
     return dict({"id": "shot01", "type": "video", "mode": "text", "prompt": PROMPT, "seconds": 5,
                  "aspect": "16:9", "resolution": "480P", "seed": 7}, **kw)
