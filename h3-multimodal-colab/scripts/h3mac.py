@@ -213,8 +213,8 @@ SMALL_START = ["--draft-upsample", "learned", "--draft-carry-noise"]
 SMALL_START_STEPS = 1
 SMALL_START_SIDES = (2, 3)
 SMALL_START_REACH = 0.05  # how far the sides may be off that ratio: the engine's own limit (latent_resize.LEARNED_REACH)
-# Such a clip's preview runs in three forwards, with the four-step LoRA lightx2v trained for first and last pictures (v1.3, 768p;
-# setup converts it) in place of Turbo v4. The noise levels are given one by one: on the grid of its own shift, 6, a waving hand
+# With a first picture alone the preview runs in three forwards, with the four-step LoRA lightx2v trained for first and last pictures
+# (v1.3, 768p; setup converts it) in place of Turbo v4. The noise levels are given one by one: on the grid of its own shift, 6, a waving hand
 # turned orange-red (the first jump too long), on that of 12 the picture was 10-20 % softer (the last one too long). At .973 the
 # first forward leaves the picture as noisy as with Turbo v4. A last level below .75 is sharper but glues the fingers of a waving
 # hand together; --sharpen makes up for the 8-23 % less detail.
@@ -224,6 +224,8 @@ SMALL_START_REACH = 0.05  # how far the sides may be off that ratio: the engine'
 # sound. Where the prompt wants subtitles, or it is not clear whether a quote is spoken, the clip takes the four forwards.
 # Up to PICTURE_TURBO_SECONDS only: of four clips of 10 s one had a half transparent hand that comes into the picture, the same
 # seeds in four forwards none.
+# Never with a last picture: in three forwards a waving hand turned orange-red, beside a first picture in 4 clips of 5 (in four
+# forwards in none), alone in 3 of 3.
 # Without the LoRA, with an engine without these switches or with H3MAC_PICTURE_TURBO=0: four forwards with Turbo v4.
 PICTURE_TURBO = "MiniMax-H3-FL2V-Turbo-4step-v1.3-768p-MLX"
 PICTURE_TURBO_LABEL = "FL2V Turbo 4-step v1.3 768p (lightx2v, MLX)"
@@ -303,13 +305,14 @@ def picture_turbo_off():
 
 
 def picture_turbo_wanted():
-    """Whether clips from a picture should run in three forwards here, if the LoRA is there."""
+    """Whether clips from a first picture should run in three forwards here, if the LoRA is there."""
     return not picture_turbo_off() and engine_knows([*PICTURE_SWITCHES[::2], SOUND_FIRST, PICTURE_PROMPT])
 
 
-def picture_turbo(steps, pictures, seconds, prompt=""):
-    """Whether a clip with this many first and last pictures runs in three forwards with the LoRA made for them."""
-    if not (pictures and steps == PROFILES["preview"]["steps"] and seconds <= PICTURE_TURBO_SECONDS and picture_turbo_wanted()
+def picture_turbo(steps, pictures, seconds, prompt="", last=False):
+    """Whether a clip with this many first and last pictures runs in three forwards with the LoRA made for them; never with a
+    last one (last)."""
+    if last or not (pictures and steps == PROFILES["preview"]["steps"] and seconds <= PICTURE_TURBO_SECONDS and picture_turbo_wanted()
             and adapter_ready(MODELS / PICTURE_TURBO)):
         return False
     quiet, sure = without_speech(prompt)
@@ -737,11 +740,11 @@ def sound_first_s(seconds, pictures=0, width=0, height=0):
     return SOUND_STEPS * forward_s(tokens_for(*SOUND_CANVAS, seconds) + 77 + 2 * round(seconds * 40) + seen)
 
 
-def clip_estimate_s(width, height, seconds, steps, pictures, prompt=""):
-    """Seconds of a clip from text, or from its first and last picture, that is not on the fast path."""
+def clip_estimate_s(width, height, seconds, steps, pictures, prompt="", last=False):
+    """Seconds of a clip from text, or from its first and last picture (last: it has a last one), that is not on the fast path."""
     start = small_start(width, height, steps, pictures)
     sound = 0
-    if picture_turbo(steps, pictures, seconds, prompt):
+    if picture_turbo(steps, pictures, seconds, prompt, last):
         steps, sound = PICTURE_STEPS, sound_first_s(seconds, pictures, width, height) if picture_prompt(prompt, seconds) else 0
     est = faster_estimate_s(width, height, seconds, steps, pictures, start=start)
     if est:
@@ -1799,7 +1802,7 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
             anchors = [(None, a) for a in ("first", "last") if job.get(a)]
             if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:   # as below, when it is planned
                 p = dict(PROFILES["quality"], resolution=p["resolution"])
-            est = clip_estimate_s(width, height, seconds, p["steps"], len(anchors), str(job.get("prompt") or ""))
+            est = clip_estimate_s(width, height, seconds, p["steps"], len(anchors), str(job.get("prompt") or ""), bool(job.get("last")))
             return {"deferred": True, "width": width, "height": height, "seconds": seconds,
                     "frames": frames_for(seconds), "steps": p["steps"], "profile": p, "mode": mode, "task": "FL2VA",
                     "warnings": [], "estimate_s": est}
@@ -1845,7 +1848,8 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
     if job.get("fast") is False and p["steps"] < PROFILES["quality"]["steps"]:
         p = dict(PROFILES["quality"], resolution=p["resolution"])
         warnings.append("fast: false：這一段用 quality 的步數")
-    est = clip_estimate_s(width, height, seconds, p["steps"], len(images), prompt)
+    last = any(anchor == "last" for _, anchor in images)
+    est = clip_estimate_s(width, height, seconds, p["steps"], len(images), prompt, last)
     plan = {"width": width, "height": height, "seconds": seconds, "frames": frames, "seed": seed,
             "steps": p["steps"], "profile": p, "prompt": prompt, "warnings": warnings, "mode": mode, "task": task,
             "images": images, "estimate_s": est}
@@ -1856,7 +1860,7 @@ def plan_for_m6(job, profile, rng, base, batch_ids):
             plan["small_start"] = (*(int(x) for x in fast_draft(width, height, quick)[1].split("x")), 1)
     elif refs is None:
         plan["small_start"] = small_start(width, height, p["steps"], len(images))
-        if picture_turbo(p["steps"], len(images), seconds, prompt):
+        if picture_turbo(p["steps"], len(images), seconds, prompt, last):
             plan.update(picture_turbo=True, steps=PICTURE_STEPS, from_clip=job.get("from_clip", False),
                         picture_prompt=picture_prompt(prompt, seconds))
     if refs is not None:
@@ -2286,10 +2290,10 @@ def check(args=None, quiet=False):
     out.append("✅ 快速路徑的兩份權重也裝好了" if not lacking else
                f"⚠️ 快速路徑少 {'、'.join(lacking)}：片段照舊跑（較慢）；跑 setup 會準備（約 21 GB）")
     if picture_turbo_wanted():
-        out.append("✅ 照片開頭／結尾、5.5 秒以內的片段用三步的 FL2V Turbo v1.3" if adapter_ready(MODELS / PICTURE_TURBO) else
-                   "⚠️ 照片開頭／結尾、5.5 秒以內的片段用的 FL2V Turbo v1.3 還沒轉好：先用 Turbo v4 四步，慢約三成；跑 setup 會下載並轉好")
+        out.append("✅ 照片開頭（沒有尾格）、5.5 秒以內的片段用三步的 FL2V Turbo v1.3" if adapter_ready(MODELS / PICTURE_TURBO) else
+                   "⚠️ 照片開頭（沒有尾格）、5.5 秒以內的片段用的 FL2V Turbo v1.3 還沒轉好：先用 Turbo v4 四步，慢約三成；跑 setup 會下載並轉好")
     elif adapter_ready(MODELS / PICTURE_TURBO) and not engine_knows([PICTURE_PROMPT]):
-        out.append("⚠️ 引擎太舊，不認得 --picture-prompt：照片開頭／結尾的片段都走四步，台詞可能燒成字幕；跑 setup 更新引擎")
+        out.append("⚠️ 引擎太舊，不認得 --picture-prompt：從圖片開始的片段都走四步，台詞可能燒成字幕；跑 setup 更新引擎")
     # optional: without them ref / extend jobs are skipped, text and frames still run
     out.append("✅ 參考生成（Ref2VA DiT＋Ref2V Turbo）也裝好了：ref／extend、配音（tts）、鎖音（drive_audio）可以做"
                if ref_ready() else

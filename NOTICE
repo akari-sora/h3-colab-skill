@@ -92,7 +92,7 @@ https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora
     licence files: none
 https://huggingface.co/lightx2v/Minimax-h3-Turbo
     used for: the Ref2V Turbo 4-step v1.0 768p and the FL2V Turbo 4-step v1.3 768p LoRA (Mac: clips from
-    references, clips from a first or last picture), revision ff0edf44; setup converts them to the engine's layout
+    references, clips from a first picture), revision ff0edf44; setup converts them to the engine's layout
     HF tag: other (minimax-h3-community-license-agreement)
     licence files: LICENSE (MiniMax text), NOTICE
 https://huggingface.co/PrunaAI/P-Image-OSS

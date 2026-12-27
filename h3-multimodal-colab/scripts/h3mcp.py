@@ -42,7 +42,7 @@ INSTRUCTIONS = (
 
 PROFILE = {"type": "string", "enum": ["preview", "quality"], "default": "preview",
            "description": "preview (default): text clips of 5-10 s up to 720P take the two-step fast path, clips up to 5.5 s with "
-                          "a first or last picture three steps, everything else four; the short recipes are lossy and make "
+                          "a first picture and no last one three steps, everything else four; the short recipes are lossy and make "
                           "another clip than four steps. quality: 8 DiT forwards"}
 MANIFEST = {"type": "string", "description": "absolute path of a manifest.json (skill format)"}
 JOBS = {"type": "array", "items": {"type": "object"},

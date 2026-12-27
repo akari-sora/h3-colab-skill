@@ -55,7 +55,7 @@ sh <skill>/scripts/h3mac.sh ui --lan      # 讓自己的手機也能用（見下
 放進來的素材會列出縮圖，點下面的標籤（`@圖片1`、`@影片1`、`@音訊1`；配音是 `<Audio 1>`）就會插進提示詞。
 提示詞寫法見 [prompt-guide.md](../h3-multimodal-colab/references/prompt-guide.md)：影片要用完整的英文描述，
 太短 H3 可能在畫面上燒字幕。說出口的話用 `<d>[Mandarin] …</d>` 寫：5 秒的試拍，
-「文生影片」和「首尾格」（首尾格更短的也算）會先照整段提示詞做聲音，再把這些話從畫面的提示詞拿掉，台詞就不會變成字幕。
+「文生影片」和只放首格的「首尾格」（後者更短的也算）會先照整段提示詞做聲音，再把這些話從畫面的提示詞拿掉，台詞就不會變成字幕。
 
 <img src="img/zh-TW-phone-form.png" width="260" alt="手機上的參考生成表單：三個素材和標籤">　<img src="img/zh-TW-phone-consent.png" width="260" alt="同一個表單往下：預估時間與聲音同意">
 

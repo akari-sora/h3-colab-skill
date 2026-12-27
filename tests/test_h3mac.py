@@ -1724,13 +1724,15 @@ class FastPath(unittest.TestCase):
 
     def test_a_preview_from_a_picture_runs_in_three_forwards(self):
         """With the converted FL2V LoRA and an engine that takes noise levels: that LoRA, --steps 4 and the levels, on every shape,
-        for a first picture, a last one or both. Nothing else changes, and nothing at all without one of the two or with the switch off."""
+        for a first picture without a last one. Nothing else changes, and nothing at all without one of the two or with the switch off."""
         engine, home = h3mac.ENGINE, Path(tempfile.mkdtemp(prefix="h3mac-three-"))
         subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1", "-frames:v", "1",
                         str(home / "pic.png")], check=True)
         first = dict(mode="frames", first="pic.png", prompt=PROMPT)
-        kinds = [(first, "preview", True), (dict(first, last="pic.png"), "preview", True), (dict(first, first=None, last="pic.png"), "preview", True),
-                 (dict(first, seconds=5.5), "preview", True), (dict(first, seconds=6), "preview", False),
+        spoken = dict(first, prompt='She looks up and says, <d>[English] Not the "EXIT" sign!</d> A sign reads "EXIT".')
+        kinds = [(first, "preview", True), (dict(first, last="pic.png"), "preview", False), (dict(first, first=None, last="pic.png"), "preview", False),
+                 (dict(spoken, last="pic.png"), "preview", False), (dict(spoken, first=None, last="pic.png"), "preview", False),
+                 (dict(first, last="pic.png", from_clip=True), "preview", False), (dict(first, seconds=5.5), "preview", True), (dict(first, seconds=6), "preview", False),
                  (dict(first, seconds=12), "preview", False), (dict(first, resolution="720P", aspect="9:16"), "preview", True),
                  (dict(prompt=PROMPT, seconds=12), "preview", False), (first, "quality", False), (dict(first, fast=False), "preview", False),
                  (dict(mode="ref", inputs=["pic.png"], prompt="@圖片1 waves."), "preview", False)]
@@ -1771,7 +1773,6 @@ class FastPath(unittest.TestCase):
                         self.assertNotIn("--sigmas-video", made(job, profile, H3MAC_FAST_PATH="0")[1])
                 for seconds, given in ((5.5, True), (5.6, False)):   # a longer picture makes letters up when it does not get the words
                     self.assertEqual(h3mac.picture_prompt("He says, <d>[English] Hi.</d>", seconds) is not None, given)
-                spoken = dict(first, prompt='She looks up and says, <d>[English] Not the "EXIT" sign!</d> A sign reads "EXIT".')
                 plan, cmd = made(spoken, "preview")   # somebody speaks: the sound first, the picture without the words
                 self.assertEqual(cmd[2], plan["prompt"])
                 self.assertIn("Not the", cmd[2])
@@ -1785,8 +1786,6 @@ class FastPath(unittest.TestCase):
                 self.assertTrue(12 < more < 16, more)   # measured on the M6: 14.5 s
                 self.assertIn("+ Turbo v4 step600 EMA (sound)", h3mac.clip_weights(plan, cmd))
                 self.assertNotIn("(sound)", h3mac.clip_weights(quiet_plan, quiet))
-                both = [made(dict(j, last="pic.png"), "preview")[0]["estimate_s"] for j in (spoken, first)]
-                self.assertGreater(both[0] - both[1], more)   # two pictures: more rows beside the sound
                 self.assertLess(plan["estimate_s"], made(spoken, "preview", H3MAC_PICTURE_TURBO="0")[0]["estimate_s"])
                 for other in (dict(spoken, seconds=6), dict(spoken, fast=False)):
                     self.assertNotIn("--picture-prompt", made(other, "preview")[1])
@@ -1823,6 +1822,34 @@ class FastPath(unittest.TestCase):
                     self.assertIn("from_clip", h3mac.plan_job(text_job(seconds=5, **wrong), "preview", base=home, batch_ids=("later",))["skip"])
         finally:
             h3mac.ENGINE = engine
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_a_last_picture_takes_four_forwards(self):
+        """In three a waving hand turned orange-red. The plan, its time and the time of a clip that still waits for its picture agree."""
+        home = Path(tempfile.mkdtemp(prefix="h3mac-last-"))
+        (home / "out").mkdir()
+        everything = unittest.mock.patch.multiple(h3mac, engine_knows=lambda flags: True, int8_ready=lambda: True,
+                                                  adapter_ready=lambda *a, **k: True)
+        try:
+            with everything:
+                for pictures, last, three in ((1, False, True), (1, True, False), (2, True, False)):
+                    self.assertEqual(h3mac.picture_turbo(5, pictures, 5, PROMPT, last), three)
+                for prompt in (PROMPT, "She waves. <d>[English] We open at nine.</d>"):
+                    seconds = {}
+                    for anchors, steps in ((("first",), 4), (("first", "last"), 5), (("last",), 5)):
+                        with self.subTest(prompt=prompt, anchors=anchors):
+                            job = text_job(mode="frames", seconds=5, prompt=prompt, **dict.fromkeys(anchors, "@pic"))
+                            (home / "out" / "pic.png").unlink(missing_ok=True)
+                            waiting = h3mac.plan_job(job, "preview", base=home, batch_ids=("pic",))
+                            subprocess.run([h3mac.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=864x480:duration=1",
+                                            "-frames:v", "1", str(home / "out" / "pic.png")], check=True)
+                            plan = h3mac.plan_job(job, "preview", base=home, batch_ids=("pic",))
+                            self.assertTrue(waiting["deferred"])
+                            self.assertEqual((plan["steps"], bool(plan.get("picture_turbo"))), (steps, steps == 4))
+                            self.assertEqual(waiting["estimate_s"], plan["estimate_s"])
+                            seconds[anchors] = plan["estimate_s"]
+                    self.assertGreater(min(seconds["first", "last"], seconds["last",]), seconds["first",] + 15)
+        finally:
             shutil.rmtree(home, ignore_errors=True)
 
     def test_a_job_can_ask_for_the_quicker_recipe(self):
