@@ -1356,8 +1356,9 @@ class Check(unittest.TestCase):
 
         def no_file(cmd, models):           # the download reports success, the file is not there
             pass
-        with self.assertRaises(subprocess.CalledProcessError):          # v0.1 is needed
+        with self.assertRaises(SystemExit) as stop:                     # v0.1 is needed
             self.setup_adapters(offline)
+        self.assertEqual(str(stop.exception), "❌ 參考片段和配音要用的 v0.1 沒有裝好（下載或轉換失敗，原因在上面）：再跑一次 setup 會接著做")
 
         def damaged(cmd, models):
             self.adapter_tools(cmd, models)
@@ -1368,7 +1369,9 @@ class Check(unittest.TestCase):
                 models, said, built = self.setup_adapters(sh, lambda old, new: write_adapter(old))
                 self.assertFalse((models / "comfy-loras" / "lora").exists() or (models / "v1.0").exists())
                 self.assertEqual(built, ["fast", "tts", "w8a8"])
-                self.assertTrue(any("v1.0 沒有裝好" in s for s in said), said)
+                said = next(s for s in said if "v1.0 沒有裝好" in s)
+                self.assertIn({"offline": "（下載或轉換失敗，原因在上面）", "no_file": "（No such file or directory）", "damaged": "（lora 的 sha256 不對，已刪掉）"}[sh.__name__], said)
+                self.assertNotIn("Command", said)
 
     def test_setup_leaves_out_an_adapter_that_is_switched_off(self):
         said, asked = {}, {}

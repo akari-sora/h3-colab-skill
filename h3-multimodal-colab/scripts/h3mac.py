@@ -2595,10 +2595,11 @@ def setup(args):
             remove_tree(adapter)
             os.replace(fresh, adapter)
         except (subprocess.CalledProcessError, SystemExit, OSError) as e:
+            why = "下載或轉換失敗，原因在上面" if isinstance(e, subprocess.CalledProcessError) else getattr(e, "strerror", None) or str(e).removeprefix("❌ ")
             if adapter == REF_TURBO:
-                raise
+                sys.exit(f"❌ 參考片段和配音要用的 {adapter.name} 沒有裝好（{why}）：再跑一次 setup 會接著做")
             instead = "參考生成先用 v0.1" if adapter == REF_TURBO_VIDEO else "照片開頭的片段先用 Turbo v4，四步"
-            say(f"   ⚠️ {adapter.name} 沒有裝好（{e}）：{instead}；再跑一次 setup 會重新轉")
+            say(f"   ⚠️ {adapter.name} 沒有裝好（{why}）：{instead}；再跑一次 setup 會重新轉")
         finally:
             remove_tree(fresh)
     say(f"⑦ 配音用的 4-bit Ref2VA → {TTS_Q4}")
