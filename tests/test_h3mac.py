@@ -1930,6 +1930,21 @@ class FastPath(unittest.TestCase):
             h3mac.fast_path_ready, h3mac.ENGINE = orig, engine
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_plan_names_the_recipe(self):
+        """quick and the picture's own prompt, only where the plan has them."""
+        say = 'A woman says: <d>[English] Hello.</d>'
+        jobs = [text_job(id="usual", prompt=say), text_job(id="quick", prompt=say, quick=True), text_job(id="slow", fast=False)]
+        with unittest.mock.patch.multiple(h3mac, fast_path_ready=lambda: True, engine_knows=lambda flags: True), \
+                tempfile.TemporaryDirectory() as d:
+            (Path(d) / "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                h3mac.plan_report(unittest.mock.Mock(manifest=str(Path(d) / "manifest.json"), profile="preview"))
+        usual, quick, slow = json.loads(out.getvalue())["jobs"]
+        self.assertEqual([r.get("quick") for r in (usual, quick, slow)], [False, True, None])
+        self.assertNotIn("Hello", usual["picture_prompt"])
+        self.assertNotIn("picture_prompt", quick)
+        self.assertNotIn("picture_prompt", slow)
+
     def test_a_switch_that_does_nothing_is_said(self):
         """quick and from_clip on a voice line, a picture or a clip without a first picture: a warning, the plan stays the same."""
         voice = dict(id="v", type="tts", prompt="[Shot 1] <Subject 1> (S1) says, <d>[English] Hello there.</d>", seed=1)

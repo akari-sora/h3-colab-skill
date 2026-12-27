@@ -3483,7 +3483,7 @@ def plan_report(args):
         RUN_STATE["sizes"].clear()
         summary = spec_summary(m, plans, args.profile)
     keys = ("task", "mode", "width", "height", "seconds", "frames", "steps", "estimate_s", "seed", "warnings",
-            "fast_path", "rows")
+            "fast_path", "quick", "picture_prompt", "rows")
     jobs = []
     for j in m["jobs"]:
         p = plans[j["id"]]
@@ -3491,7 +3491,7 @@ def plan_report(args):
         if "skip" in p:
             row["skip"] = p["skip"]
         else:
-            row.update({k: p[k] for k in keys if k in p})
+            row.update({k: p[k] for k in keys if p.get(k) is not None})
             if p.get("deferred"):
                 row["deferred"] = True  # its input comes from an earlier job of the batch: planned again at run time
             if "steps" in p and j["type"] != "image":
