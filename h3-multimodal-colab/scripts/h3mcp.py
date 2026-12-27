@@ -41,8 +41,9 @@ INSTRUCTIONS = (
     "queue.")
 
 PROFILE = {"type": "string", "enum": ["preview", "quality"], "default": "preview",
-           "description": "preview (default): 4 DiT forwards; a 5 s 480P text clip in 16:9 or 9:16 takes the two-step fast "
-                          "path, which is lossy and makes another clip than 4 steps. quality: 8 DiT forwards"}
+           "description": "preview (default): text clips of 5-10 s up to 720P take the two-step fast path, clips up to 5.5 s with "
+                          "a first or last picture three steps, everything else four; the short recipes are lossy and make "
+                          "another clip than four steps. quality: 8 DiT forwards"}
 MANIFEST = {"type": "string", "description": "absolute path of a manifest.json (skill format)"}
 JOBS = {"type": "array", "items": {"type": "object"},
         "description": "inline manifest jobs (skill format) instead of `manifest`; file paths must be absolute"}
@@ -61,8 +62,9 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"manifest": MANIFEST, "jobs": JOBS, "profile": PROFILE},
                      "additionalProperties": False}, "annotations": {"readOnlyHint": True}},
     {"name": "run", "title": "Queue a generation",
-     "description": "Queue a manifest; returns the job id at once (a clip takes 2-30 minutes). Inputs are copied into "
-                    "the job, so it can be re-run later.",
+     "description": "Queue a manifest; returns the job id at once (on a 24 GB Mac a 5 s 480P preview takes 2-15 minutes, a long "
+                    "720P or quality clip up to two hours; plan has the estimate). Inputs are copied into the job, so it can "
+                    "be re-run later.",
      "inputSchema": {"type": "object", "properties": {
          "manifest": MANIFEST, "jobs": JOBS, "profile": PROFILE,
          "confirmed": {"type": "boolean", "default": False,
