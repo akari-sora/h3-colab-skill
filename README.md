@@ -2,16 +2,30 @@
 
 **在 Mac 上使用 MLX**　請先看 [Mac 安裝與空間需求](localguide.md#mac-mlx)。裝好後可以用[瀏覽器介面](docs/ui.md)操作（手機也能開），或讓 Claude Code、Codex 經 [MCP](docs/mcp.md) 直接呼叫。這個 fork 的 `mac-mlx` 分支包含 Mac 後端，以下 Colab 安裝連結指向上游專案。
 
-[引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)　同一段 864×480、5 秒的狐狸影片提示詞，引擎 v0.3.0 的快速路徑在 M6 24 GB 上是 85.20 秒，在 M5 Ultra 256 GB 上是 18.19 秒；原始的四步指令是 427.84 秒和 118.86 秒。不開 profiler，每個指令先暖機一次，再各測三次取中位數；M6 24 GB 的記憶體放不下權重，每次都從硬碟讀。快速路徑是有損的，成片和四步的不同。
+**Mac 這一版（引擎 v0.4.0）**
+- **臉乾淨了**：純文字的 preview 走新的快速路徑，臉上不再有像痣的小黑點和深色筆畫，聲音底下的轟聲也沒有了。480P 和 720P、5～10 秒、直式橫式都能用（720P 沒有 21:9）。
+- **台詞不會燒成字幕**：5.5 秒以內、有人說話的片段，畫面用的提示詞會自動拿掉說出口的話。純文字原本 14 支有 9 支出現字幕，現在 0 支。
+- **從圖片開始的片段走三步**：5.5 秒以內，臉也比四步更像圖片裡的人；更長的走四步，第一步在小畫布上畫。
+- **延伸的接點不會閃**：開頭 1.5 秒會從原片最後一格的亮度和顏色慢慢過渡。
+- **參考生成、延伸、鎖音的主角不再滑出畫面**：改用 Ref2V Turbo v1.0 768p。
+- **先講時間再開始**：估計照 24 GB M6 的實測重新算過。M5 Ultra 約是五分之一到四分之一。
+- 寫錯的欄位名會直接被擋下，整批不開始（以前會默默略過）。
 
-**Mac 這一版（引擎 v0.3.0）**
-- 頭尾格、參考圖、`quality`、其他尺寸和更長的片段，也用快速路徑的引擎開關。步數和 LoRA 不變。
-- 直式 480×864、5 秒的純文字 preview 也走兩步快速路徑：M6 24 GB 91 秒（引擎含載入，開著 profiler，1 次）。
-- 自己發聲的片段會調到 -16 LUFS；不走快速路徑的最多放大 20 dB。
-- **有損的部分**：兩步快速路徑的成片和四步 preview 不同；480P 面積以內的片段用 W8A8 的 DiT 和 int8 影片解碼，輸出不是逐位相同。`H3MAC_FAST_PATH=0` 全部關掉，指令和上一版一樣。
-- `setup` 現在也會準備快速路徑要的 pDMD LoRA 和 W8A8 權重（約 21 GB）。以前裝過的人再跑一次 `setup` 就有；[細節在指南裡](localguide.md#快速路徑要的兩份權重)。
+| preview，整段含載入 | M6 24 GB | M5 Ultra 256 GB |
+|---|---:|---:|
+| 純文字，480P、5 秒 | 132 秒 | 27.7 秒 |
+| 純文字，480P、10 秒 | 346 秒 | 70 秒 |
+| 純文字，720P、5 秒 | 427 秒 | 85 秒 |
+| 從圖片開始，480P、5 秒 | 154 秒 | 35 秒 |
+| 從圖片開始，480P、5 秒，有人說話 | 174 秒 | 41 秒 |
 
-M6 24 GB 實測（480P、5 秒，seed 43，各 1 次，引擎含載入，開著 profiler，兩份權重都有）：第一格 244 秒、頭尾格 266 秒、一張參考圖 267 秒、純文字 `quality` 415 秒。其他尺寸與記憶體見[指南](localguide.md#preview-的快速路徑2026-12-20)。
+都不開 profiler。第一列是[引擎實測](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/fox-benchmark.md)的狐狸影片，先暖機一次、再測三次取中位數；其他列沒有重複測三次，只當參考。
+480P、5 秒的純文字比上一版慢（上一版 85.2 秒和 18.2 秒），換到的是乾淨的臉和聲音。
+
+- **有損的部分**：preview 的成片和四步不同；W8A8 的 DiT 和 int8 影片解碼不是逐位相同。`H3MAC_FAST_PATH=0` 全部關掉，回到最早的四步（參考生成的 LoRA 另外用 `H3MAC_REF_TURBO=v0.1` 換回去）。
+- **以前裝過的人再跑一次 `setup`**：會更新引擎，並多下載兩個 Turbo LoRA（共 3.9 GB）、在這台轉好。沒有它們也能用，會自動改用舊做法並說明；[用在哪、怎麼略過](localguide.md#turbo-loras)。
+
+做法、品質比較和其他尺寸的時間見[指南](localguide.md#fast-path)。
 
 ## Colab GPU
 
@@ -54,15 +68,13 @@ AI 開始時會問你要用 Colab 還是本地。完整說明：**[localguide.md
 
 **Apple Silicon Mac**（M 系列、24 GB 以上統一記憶體）也能在本機跑：用 MLX 引擎，不用 ComfyUI、不用先裝任何東西（`sh scripts/h3mac.sh setup`），
 做**參考生成（圖片、影片、聲音）、延伸、純文字與頭尾格影片、配音（TTS）、鎖音（畫面照一段錄音對嘴）與圖片（P-Image-OSS 文生圖與改圖）**。
-`sh scripts/h3mac.sh caps` 會列出這台裝好、能做的類型；setup 另外準備配音用的 4-bit 權重（約 25 GB）、Ref2VA W8A8 權重（約 18–19 GB）與 P-Image-OSS（約 15 GB）。
+`sh scripts/h3mac.sh caps` 會列出這台裝好、能做的類型；setup 共下載約 205 GB，裝好約 290 GB；其中包括在這台轉好的配音用 4-bit 權重（約 25 GB）、兩份 W8A8 權重（各約 19 GB）與 P-Image-OSS（約 15 GB）。
 請在 `h3-multimodal-colab/` 目錄執行上述指令，詳見 [Mac 版指南](localguide.md#mac-mlx)。
 
 **模型授權**：三條路（Colab 的第一次 `run`、兩種本地版的第一次 `setup`）都會先印 MiniMax H3 Community License 的重點，
 你同意了才下載模型（[義務摘要](#模型授權的義務)）。AI 代你操作時，會先把這幾點告訴你，你同意後它才加
 `--accept-license`；服務或 CI 用 `H3MAC_ACCEPT_LICENSE=1`。已經裝好的舊安裝不會被擋，只印一次重點。同意過的授權 sha256
 記在 `~/.config/minimax-h3-mlx/license-accepted.json`，之後不再問。
-
-**Ref2VA 畫面漂移（2026-12-21）**：目前公開的 Mac skill 在參考生成、延伸和鎖音時使用 Ref2V Turbo v0.1，主角可能往旁邊漂移。在一組 480×864 的對照中，使用相同參考圖、提示詞和 seed，v0.1 的橫向位移為 -182 px，LightX2V v1.0 768p 為 -0.2 px（各一支影片）。若只需指定首格，可改用 `frames`。要試用 v1.0，請依[引擎手動轉換步驟](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/audio-jobs.md#ref2va-the-v10-768p-adapter)直接執行引擎。
 
 ## 需要什麼
 
@@ -126,7 +138,7 @@ localguide.md                 本地版（ComfyUI Desktop）說明
 - 本 repo：MIT。
 - 影片與圖片工作流的接法與參數來自 [minimax-h3-colab](https://github.com/dseditor/minimax-h3-colab)（同作者），已經整理成可以直接送 ComfyUI 的檔案。
 - [google-colab-cli](https://pypi.org/project/google-colab-cli/)（Google，Apache-2.0）；登入流程照它的 `auth.py`。
-- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-Image-OSS（原名 P-H3-Image，PrunaAI；同上，它的文字編碼器以 [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 為基礎，那部分是 Apache-2.0）、Mac 快速路徑用的 pDMD 兩步 LoRA（[pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。權重一律從來源下載、不放在這個 repo；每個模型儲存庫的用途、Hugging Face 授權標籤與授權檔列在 [NOTICE](NOTICE)。
+- 模型依各自授權：MiniMax H3（[MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE)，**請先讀**，部分地區另有限制；授權的可接受使用政策要求公開發布生成的內容時清楚標明是 AI 生成，用 H3 開發的產品或服務另有 "Powered by MiniMax H3" 的鼓勵標示，商業產品另有條款）、P-Image-OSS（原名 P-H3-Image，PrunaAI；同上，它的文字編碼器以 [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) 為基礎，那部分是 Apache-2.0）、Mac 快速路徑用的 pDMD 兩步 LoRA（[pdmd2026/pdmd_2NFE_lora](https://huggingface.co/pdmd2026/pdmd_2NFE_lora)）、Mac 版首尾格與參考生成用的 FL2V／Ref2V Turbo LoRA（[lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo)）、各 LoRA 見 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。權重一律從來源下載、不放在這個 repo；每個模型儲存庫的用途、Hugging Face 授權標籤與授權檔列在 [NOTICE](NOTICE)。
 - 前人經驗：[bockybocky/colab-gpu-runner](https://github.com/bockybocky/colab-gpu-runner)（MIT）的 Windows 補丁與排錯原則。
 - H3 官方提示詞指南不轉載，skill 會請 AI 直接讀官方固定版本。
 

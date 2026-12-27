@@ -2294,7 +2294,7 @@ def check(args=None, quiet=False):
         out.append(f"❌ {mem_line}：至少要 24 GB 統一記憶體")
         ok = False
     elif free is not None and free < 12:
-        out.append(f"⚠️ {mem_line}：生成時記憶體峰值約 9–10 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
+        out.append(f"⚠️ {mem_line}：生成時記憶體峰值 480P 約 10 GB、720P 約 12 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
     else:
         out.append(f"✅ {mem_line}")
     out.append(("✅" if disk > 5 else "⚠️") + f" 硬碟剩 {disk:.0f} GB" + ("" if disk > 5 else "（成品要空間）"))

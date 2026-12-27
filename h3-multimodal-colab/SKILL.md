@@ -73,8 +73,8 @@ python scripts/h3local.py run h3job/manifest.json [--confirmed]
 完整說明在 localguide.md 的「Apple Silicon Mac 版」。同一份 manifest、同一套提示詞規則，差別：
 ```
 sh scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
-sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些類型（JSON：types 每種 ok／reason，只看檔案，不到一秒）
-sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 200 GB 模型（可以重跑）
+sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些類型（JSON：types 每種 ok／reason，job_fields 是這版認得的工作欄位；只看檔案，不到一秒）
+sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 205 GB 模型（可以重跑）
 sh scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```
@@ -121,30 +121,41 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
     提示詞用 `@圖片N`／`@影片N`／`@音訊N` 點名；沒點名的素材不會用到（results.json 會有 warning）。
     至少要一張圖或一支影片，聲音不能單獨當參考。手機直拍照（EXIF 轉向）、直拍影片（旋轉標記）會先轉正。
     參考圖照 ComfyUI 的預設縮到和畫面一樣的面積（`match`）。480P、5 秒 preview 一張圖約 4.5 分鐘、九張約 8 分鐘（M6、24 GB 實測，記憶體峰值 10.6／8.7 GB；setup 第 ⑧ 步轉好 Ref2VA 的 W8A8）。
+    沒有台詞的片段，`overall_soundscape` 寫至少一種具體的聲音（風聲、腳步聲、杯子放下）：只寫安靜或不寫，16:9 的片段會自己冒出像說話的聲音，寫「沒有人說話」也沒有用（試過一張圖、兩個種子）。
     參考影片只取和這一段一樣長的開頭，也縮到畫面的面積（ComfyUI 是放到 768 短邊，這台跑不動）。
     它有聲音時，聲音自動當成參考、排在聲音檔前面：`@音訊N`／`<Audio N>` 永遠是 inputs 裡第 N 個聲音檔
     （送給 H3 前自動改號），影片自己的聲音不用、也不能點名。
-    **參考影片很貴**：一支 5 秒的參考影片讓這一段變成約 29 分鐘、峰值 13.3 GB（序列長一倍、每步慢三倍），
-    3 秒的約 18 分鐘、10.2 GB。超過 4 萬列（例如兩支 5 秒的參考影片）直接 skipped，reason 寫估計的分鐘數和記憶體。
-    **Ref2VA 畫面漂移（2026-12-21）**：目前公開的 Mac skill 執行 `ref`、`extend`、`drive_audio` 時，preview 和 quality 都使用 Ref2V Turbo v0.1，主角可能往旁邊漂移。
-    一組 480×864 對照使用相同參考圖、提示詞和 seed，v0.1 的橫向位移為 -182 px，LightX2V v1.0 768p 為 -0.2 px（各一支影片）。
-    若只需指定首格，可建議使用 `frames`，但它無法取代鎖音或自動接片。要試用 v1.0，請依[引擎手動轉換步驟](https://github.com/akari-sora/minimax-h3-mac/blob/mac-m6/docs/audio-jobs.md#ref2va-the-v10-768p-adapter)直接執行引擎。
-  - `extend`：寫前面某個 job 的 id（同一批，會等它做好再規劃）或一支影片檔。原片最後 22 格和最後 1 秒的聲音釘在新片開頭、
-    原片最後一格加成最後一張參考圖，生成後切掉開頭、接回原片：`out/<id>.mp4` 是接好的完整版，`out/<id>_part.mp4` 是新的那一段。
-    `seconds` 是新生成的長度（含被切掉的 0.92 秒），所以新的部分比 seconds 短將近一秒。480P、5 秒 preview 約 13 分鐘。
+    **參考影片很貴**：一支 5 秒的參考影片讓這一段變成約 14 分鐘、峰值約 14.5 GB（24 GB 的 M6 實測），
+    3 秒的約 9 分鐘（估計）。M5 Ultra 實測：5 秒的參考影片 3.6 分鐘、峰值 36 GB；兩支 5 秒的約 7.5–8 分鐘、峰值 38 GB（人物照第一支、場景和動物照第二支）。
+    太長的直接 skipped，reason 寫估計的分鐘數：超過 4 萬列（例如兩支 5 秒的參考影片）；128 GB 以上的 Mac 是 10 萬列。鎖音片段有參考影片時也一樣。
+  - `extend`：寫前面某個 job 的 id（同一批，會等它做好再規劃）或一支影片檔。原片的最後 22 格和最後 1 秒的聲音釘在新片開頭。
+    想要更清楚、更快，可以加 `"extend_from": "latent"`：原片是這裡做的、尺寸相同、沒有再剪過，就從它留下的原始畫面資料
+    （`.h3mac/tails/`）接著拍；23 次有 3 次接點會跳一下，自動檢查抓到 2 次，所以拍完一定要看接點。
+    results.json 的 `continued_from` 寫這次用哪一種（`latent`／`pixels`）。兩種都會把原片最後一格加成
+    最後一張參考圖，生成後切掉開頭、接回原片：`out/<id>.mp4` 是接好的完整版，`out/<id>_part.mp4` 是新的那一段。
+    `seconds` 是新生成的長度（含被切掉的 0.92 秒），所以新的部分比 seconds 短將近一秒。480P、5 秒 preview 約 6 分鐘（24 GB 的 M6 實測；M5 Ultra 1.5 分鐘，720P 4.5 分鐘）。
   - `frames`：`first`／`last` 放首格、尾格圖片（manifest 旁邊的檔案），或同一批前面 image job 的 `@id`。
+    首格是前一支片子的最後一格時，加 `"from_clip": true`：每接一次畫面會軟一點，這樣會多補一些細節（只在 5.5 秒以內的 `preview` 有作用）。
     `aspect` 寫 `auto` 就照首格的比例。results.json 會多 `first_frame_match`／`last_frame_match`
-    （第一格／最後一格和圖片的 PSNR、SSIM），低於 20 dB 會有 warning：看一下第一格。480P、5 秒 preview 約 4.5 分鐘（M6、24 GB 實測，記憶體峰值 12.2 GB）。
+    （第一格／最後一格和圖片的 PSNR、SSIM），低於 20 dB 會有 warning：看一下第一格。480P、有首格的 preview（M6、24 GB，記憶體峰值 11.2 GB）：5 秒約 2.6 分鐘（有人說話約 2.9 分鐘）、10 秒約 9 分鐘；720P 5 秒約 8.6 分鐘（推算）；首尾兩格都有會再久一些。
   - `drive_audio`（鎖音）：和 Colab 同樣的規則（`ref` 或 `text` 模式、不能 `frames`／`extend`、inputs 不放聲音、
     一段 ≤ 15 秒、長度＝錄音長度），提示詞的 `@音訊1` 就是這段錄音。錄音直接鎖進影片的聲音（不重新生成），
     畫面跟著它對嘴；成品的聲音就是原錄音（照它自己的取樣率，剪或補到影片長度），results.json 寫
-    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 7 分鐘（24 GB，峰值約 10.5 GB）；setup 第 ⑧ 步轉好 Ref2VA 的 W8A8 後約快三成（24 GB 實測 405 → 277 秒；ref 參考生成 479 → 388 秒）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。更長的段落在 24 GB 上（BF16 的規劃估計）：480P preview 10 秒約 21 分鐘、15 秒約 36 分鐘，720P 5／10／15 秒約 24／59／102 分鐘，quality 再約 ×1.8；以 `run` 印出的估計為準，送出前先跟使用者說。
+    `"audio_source": "recording"`。一次全尺寸生成（Colab 是先小後放大兩段）。480P、5 秒 preview 約 4.6 分鐘（24 GB 實測 277 秒，峰值約 10.5 GB；setup 第 ⑧ 步的 Ref2VA W8A8 沒有轉好時約 7 分鐘）；128 GB 以上的 Mac 會把 DiT 留在記憶體裡，約 1–1.5 分鐘。更長的段落在 24 GB 上（估計，沒有實測；有一張參考圖）：480P preview 10 秒約 13 分鐘、15 秒約 25 分鐘，720P 5／10／15 秒約 18／46／80 分鐘，quality 再約 ×1.9；以 `run` 印出的估計為準，送出前先跟使用者說。
   - `tts`（配音）：和 Colab 同一套提示詞處理（開頭祭品「嗯。」、繁轉簡、秒數），32×32 只解聲音，`voices` 最多 3 條
     （檔案或 `@id`，例如前一句配音的成品），成品是 `out/<id>.wav`，已經切掉開頭的「嗯」（results.json 的
     `lead_cut`）。配音用 setup 轉好的 4-bit Ref2VA：一句 5 秒約 25 秒、15 秒約 40 秒（24 GB，峰值約 12.7 GB），沒轉的話用 BF16 約 50 秒；同一句 4-bit 和 BF16 的辨識錯字率一樣。
   哪些類型這台裝好了，以 `h3mac.sh caps` 為準；沒裝好的那種會寫成 `"status": "skipped"`、`"unsupported": true` 和原因。
-- `--profile preview`（預設，試拍）／`quality`（定稿）：4 次／8 次 DiT。純文字、480P（16:9 或 9:16）、5 秒的 preview 改走快速路徑（pDMD 兩步＋W8A8＋一次只算聲音的 DiT），約 2 分鐘，畫面構圖偏近景；缺 pDMD／W8A8 權重（`setup` 第 ⑤ 步準備）或 `H3MAC_FAST_PATH=0` 時照舊。快速路徑、480P 的 W8A8 DiT 和 int8 影片解碼都是有損的。480P、16:9、5 秒的 quality 約 7 分鐘（M6、24 GB 實測，記憶體峰值 9.3 GB）；`H3MAC_FAST_PATH=0` 時 preview／quality 實測 8.0／13.8 分鐘。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
-- 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；10 秒的段落不走快速路徑，480P preview 約 11 分鐘；720P、5 秒約 17 分鐘。
+- `--profile preview`（預設，試拍）／`quality`（定稿）：`quality` 是 8 次 DiT，`preview` 依片段自己選做法（`run` 會印出來，不用你選）：
+  - **純文字，480P／720P、5～10 秒**（任何比例；720P 沒有 21:9）：快速路徑。先用 Turbo v4 做完聲音，再用 pDMD 兩步把畫面畫在全尺寸上，臉乾淨。畫面構圖偏近景。15 秒不走（臉上會有深色筆畫）。
+  - **有首格或尾格圖片，5.5 秒以內**：用專為首尾圖做的 LoRA 走三步，臉比四步更像圖片裡的人；更長的走四步。第一步都在三分之二大的畫布上畫，再放大畫完（results.json 的 `first_canvas`、`first_canvas_forwards`）。
+  - **其他**（參考素材、延伸、鎖音、超過 10 秒）：四步，都在全尺寸。
+  - **有人說話、5.5 秒以內的純文字和首尾格片段**：先照整段提示詞做聲音，再把說出口的話從畫面的提示詞拿掉，台詞才不會燒成字幕。說出口的話用 `<d>[語言] …</d>` 寫最準；提示詞要求字幕時不拿掉。results.json 的 `picture_prompt` 是畫面實際用的提示詞。
+  - 24 GB 的 M6：純文字 480P 5 秒約 2.3 分鐘、10 秒約 6 分鐘、720P 5 秒約 7 分鐘（實測）；720P 10 秒約 23 分鐘（推算，記憶體沒有量過）。480P、5 秒的 quality 約 7 分鐘（實測，峰值 9.3 GB）。
+  - 這些做法都是有損的，和四步的成片不同：LoRA 不同，W8A8 的 DiT 和 int8 影片解碼也不是逐位相同。同一個 seed 換 quality 會是另一支更細的影片，不是放大。
+  - 缺權重時（`setup` 第 ⑤、⑥ 步準備）自動用四步，`check` 會說缺什麼。要自己關掉：`H3MAC_FAST_PATH=0` 全部關（preview／quality 實測 8.0／13.8 分鐘），`H3MAC_PICTURE_TURBO=0` 首尾格都走四步，`H3MAC_SMALL_START=0` 每一步都用全尺寸。
+- 估計時間是照 24 GB 的 M6 算的；M5 Ultra（256 GB）實測約是五分之一到四分之一。
+- 兩支以上一定先給使用者看 `run` 印出的規格與估計時間，再 `--confirmed`；超過 10 秒的段落、參考素材和鎖音要久得多，以 `run` 印出的估計為準。
 - 第 1 節的流程照走：第 6 步換成 `h3mac.sh run`，第 8 步不用問保留 GPU；
   第 7 步看 `out/results.json` 每段的 `warning`（例如 intensity 沒有作用、實際秒數）並告訴使用者。
 
@@ -219,7 +230,7 @@ python scripts/h3run.py check              # 看到剩餘運算單元＝成功
 | 有角色要說話、對戲、要鎖住臉和衣服 | `mode: "ref"`，角色照＋場景圖放 `inputs`，提示詞用 `@圖片N` 點名 |
 | 動作必須落在某個姿勢、換場要精準銜接 | `mode: "frames"`，`first`／`last` 放首格、尾格 |
 | 空景、氣氛、快速試想法 | `mode: "text"` |
-| 「接著往下演」「再長一點」 | `mode: "ref"` ＋ `extend: "<上一段的 id 或影片檔>"` |
+| 「接著往下演」「再長一點」 | `mode: "ref"` ＋ `extend: "<上一段的 id 或影片檔>"`；提示詞從上一段最後一格的樣子寫起 |
 | 已經有歌／錄音，要角色對嘴唱或講 | `drive_audio: "<錄音檔>"`，用 `ref`（有角色照）或 `text` 模式，**不能用 `frames`**（要從一張圖開始，就把它放進 `inputs` 用 ref）；提示詞用 `@音訊1`（＝這段錄音）寫「她跟著 @音訊1 唱」，並照錄音內容寫出歌詞與時間 |
 
 鎖音的規則：一段錄音 ≤ 15 秒，**長度就是影片長度**（不用填 `seconds`）；長歌先切在樂句之間，每段一個 job。
