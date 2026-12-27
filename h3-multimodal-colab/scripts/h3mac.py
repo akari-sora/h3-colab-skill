@@ -121,8 +121,9 @@ REF_NFE_FACTOR = 1.11    # a forward of the Ref2VA DiT (W8A8 store) against the 
 RUNNER_S = 7.0           # a job around the engine: planning, checks, copies (4-10 s on three jobs of a 24 GB M6)
 # Clips and voice lines on the chips they were timed on: seconds = a + b times the estimate for the 24 GB M6 (here_s). M5 Ultra
 # 256 GB, engine v0.4.0, 2026-12-27, whole jobs, estimate / measured: text 5 s 29 / 28, 10 s 69 / 67, 720P 84 / 84, quick 20 / 21,
-# first picture 33 / 35, 10 s 106 / 105, reference picture 53 / 51, lip-sync 45 / 45, extension 71 / 72, voice line 7 / 7. Too low
-# there: H3MAC_FAST_PATH=0 (91 / 119). Pictures have their own numbers (IMAGE_STEP_FIT).
+# first picture 33 / 35, 10 s 106 / 105, reference picture 53 / 51, lip-sync 45 / 45, extension 71 / 72, voice line 7 / 7. A second
+# round that day: quick 20 / 18, lip-sync of 3 s 25 / 28, voice line 7 / 5. Too low there: the first clip after an install, which
+# builds caches (29 / 37), and H3MAC_FAST_PATH=0 (91 / 119). Pictures have their own numbers (IMAGE_STEP_FIT).
 CHIP_TIMES = {"Apple M6": (0.0, 1.0), "Apple M5 Ultra": (4.0, 0.178)}
 # Keyframes (mode "frames"): the streamed text encoder takes the vision tower from the BF16 text_encoder; the
 # language layers stay 4-bit (same frames, same frame-0 PSNR as BF16, 2 GB lower peak). Keyframes add ~25 s
