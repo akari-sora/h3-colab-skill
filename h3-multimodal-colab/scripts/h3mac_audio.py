@@ -277,6 +277,8 @@ def build_ref_w8a8(h):
     d = ref_w8a8_dir(h)
     import shutil
     shutil.rmtree(d, ignore_errors=True)
+    if not h.room_for(h.FAST_W8A8_GB, "Ref2VA 照樣用 BF16"):  # as large as the other store
+        return
     h.sh([h.PY, h.ENGINE / "scripts" / "convert_int8_w8a8.py", "--transformer", h.REF_TRANSFORMER, "--out", d])
     manifest = h.read_manifest(ref_w8a8_manifest(h))
     bad = h.tree_mismatches(d, manifest)

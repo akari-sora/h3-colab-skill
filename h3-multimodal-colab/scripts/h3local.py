@@ -210,11 +210,13 @@ def fetch(repo, name, dst):
     part.replace(dst)
 
 
-def git_clone(url, dest):
-    if Path(dest).is_dir():
-        subprocess.run(["git", "-C", str(dest), "pull", "--ff-only"], check=False)
-    else:
-        subprocess.run(["git", "clone", "--depth", "1", url, str(dest)], check=True)
+def git_clone(name, url, dest):
+    """A node pack at the version the graphs are written for (R.NODE_COMMITS, as on Colab), else its newest."""
+    try:
+        R.clone(url, dest, R.NODE_COMMITS.get(name))
+    except subprocess.CalledProcessError:
+        shutil.rmtree(dest, ignore_errors=True)  # half a pack would count as installed the next time
+        raise
 
 
 def setup(args):
@@ -234,7 +236,7 @@ def setup(args):
         for name, url in R.NODES.items():
             d = c.custom_nodes / name
             if not d.is_dir():
-                git_clone(url, d)
+                git_clone(name, url, d)
                 new_nodes.append(d)
     miss = missing_models(c, args.with_pictures, official_flag(args), getattr(args, "jobs", None))
     print(f"② 模型 → {c.models}（缺 {len(miss)} 個）")

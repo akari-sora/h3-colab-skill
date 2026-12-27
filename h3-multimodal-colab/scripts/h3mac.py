@@ -554,6 +554,7 @@ TTS_LEAD_CUT = {"min_lead": 0.12, "max_resume": 2.6, "min_start": 0.10, "max_lea
 # forwards (--dit-resident-gb, 12 GB, no swap) 18 s; same CER (0) and DNSMOS SIG (3.4 vs 3.5), speaker similarity
 # 0.91 to the BF16 line of the same seed. Only voice lines use it; without it they run the BF16 DiT.
 TTS_Q4 = MODELS / "MiniMax-H3-Ref2VA-MLX-4bit"
+TTS_Q4_GB = 25
 TTS_Q4_MANIFEST = MAC / "ref2va-4bit.sha256"
 TTS_Q4_RESIDENT_GB = 12
 # drive_audio: engine switches whose output is bit-identical (fused LoRA/AdaLN kernels, buffer recycling, faster text
@@ -2598,6 +2599,14 @@ def build_fast_weights(env=None):
         "核對表是在 M6 和 M5 Ultra 上做的，其他晶片算出來可能差一點，那種晶片上的畫質沒有量過")
 
 
+def room_for(gb, instead):
+    """Whether a conversion of this size fits on the disk; says so when not, and setup goes on without it."""
+    free = shutil.disk_usage(MODELS).free / 1e9
+    if free < gb + 5:
+        say(f"   ⚠️ 硬碟剩 {free:.0f} GB，轉換要 {gb + 5} GB：這次跳過，{instead}；騰出空間後再跑一次 setup")
+    return free >= gb + 5
+
+
 def build_tts_q4():
     """The voice-line DiT: built from the BF16 Ref2VA DiT shard by shard (about 25 GB, under a minute), then every
     file checked against mac/ref2va-4bit.sha256. On a mismatch it is removed and voice lines keep the BF16 DiT."""
@@ -2610,6 +2619,8 @@ def build_tts_q4():
         return
     licence()
     shutil.rmtree(TTS_Q4, ignore_errors=True)
+    if not room_for(TTS_Q4_GB, "配音照樣用 BF16 的 DiT（較慢）"):
+        return
     sh([PY, ENGINE / "scripts" / "build_stream_quant.py", "--src", REF_TRANSFORMER, "--out", TTS_Q4,
         "--bits", "4", "--group-size", "64", "--adaln-bits", "8"])
     bad = tree_mismatches(TTS_Q4, manifest)
@@ -3252,7 +3263,12 @@ def plan_report(args):
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the JSON
         m, base = load_manifest(args.manifest)
         ids = [j["id"] for j in m["jobs"]]
-        plans = {j["id"]: plan_job(j, args.profile, base=base, batch_ids=ids) for j in m["jobs"]}
+        plans = {}
+        for j in m["jobs"]:  # like `run`: a clip that starts from a picture of the batch takes that picture's shape
+            plans[j["id"]] = plan_job(j, args.profile, base=base, batch_ids=ids)
+            if j["type"] == "image":
+                note_picture_size(j, plans[j["id"]])
+        RUN_STATE["sizes"].clear()
         summary = spec_summary(m, plans, args.profile)
     keys = ("task", "mode", "width", "height", "seconds", "frames", "steps", "estimate_s", "seed", "warnings",
             "fast_path", "rows")

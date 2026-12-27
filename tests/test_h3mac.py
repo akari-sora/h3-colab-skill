@@ -2036,6 +2036,32 @@ class FastPath(unittest.TestCase):
                 self.assertEqual([(p["width"], p["height"]) for p in (waits, plan)], [size] * 2)
                 self.assertAlmostEqual(waits["estimate_s"], plan["estimate_s"], delta=1)
 
+    def test_plan_shows_the_shape_that_run_takes(self):
+        """A clip that starts from a picture of the same batch: `plan` and `run` have the same canvas, time and skip reasons."""
+        class Planned(Exception):
+            pass
+        home, got = self.shape_folder(), {}
+        args = mock.Mock(manifest=str(home / "manifest.json"), profile="preview", force=False, confirmed=False)
+        for aspect, resolution, size in (("9:16", "480P", (480, 864)), ("1:1", "480P", (480, 480)), ("21:9", "480P", (1152, 480)),
+                                         ("21:9", "720P", None)):    # over the canvas limit
+            jobs = [{"id": "pic", "type": "image", "prompt": "a lamp at dusk", "aspect": aspect, "seed": 1},
+                    text_job(id="clip", mode="frames", first="@pic", aspect="auto", resolution=resolution)]
+            (home / "manifest.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                h3mac.plan_report(args)
+            planned = json.loads(out.getvalue())["jobs"][1]
+            self.assertEqual(h3mac.RUN_STATE["sizes"], {})
+            with mock.patch.object(h3mac, "spec_summary", lambda m, plans, profile: got.update(plans) or (_ for _ in ()).throw(Planned)), \
+                    self.assertRaises(Planned):
+                h3mac.run(args)
+            with self.subTest(aspect=aspect, resolution=resolution):
+                self.assertEqual("skip" in planned, size is None)
+                if size:
+                    self.assertEqual((planned["width"], planned["height"]), size)
+                for key in ("width", "height", "frames", "estimate_s", "skip"):
+                    self.assertEqual(planned.get(key), got["clip"].get(key), key)
+
     def test_a_clip_that_waits_for_its_last_picture_has_the_shape_of_the_first(self):
         home = self.shape_folder()
         self.draw(home / "out/done.png", 640, 640)

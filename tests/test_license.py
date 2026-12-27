@@ -546,12 +546,18 @@ class Setup(unittest.TestCase):
                 mock.patch.object(h3mac_audio, "ref_w8a8_wanted", return_value=True), \
                 mock.patch.object(h3mac_audio, "ref_w8a8_ready", return_value=False), \
                 mock.patch("shutil.rmtree") as rmtree, \
+                mock.patch("shutil.disk_usage", return_value=mock.Mock(free=31e9)) as disk, \
                 mock.patch("builtins.print"):
             h3mac.build_tts_q4()
             self.assertEqual(calls[:2], ["licence", "sh"])
             calls.clear()
             h3mac_audio.build_ref_w8a8(h3mac)
             self.assertEqual(calls[:2], ["licence", "sh"])
+            calls.clear()
+            disk.return_value.free = 24e9    # both are skipped with a message, setup goes on
+            h3mac.build_tts_q4()
+            h3mac_audio.build_ref_w8a8(h3mac)
+            self.assertEqual(calls, ["licence", "licence"])
         self.assertTrue(rmtree.called)  # stubbed: the real store folders are never touched
 
     def test_setup_takes_the_flag(self):
@@ -637,6 +643,28 @@ class Local(unittest.TestCase):
                 mock.patch("builtins.print"), self.assertRaises(SystemExit):
             h3local.setup(args)
         self.assertIs(gate.call_args.kwargs["existing"], False)
+
+    def test_h3local_takes_the_node_version_the_graphs_are_written_for(self):
+        import h3local
+        import remote_job
+        name = "ComfyUI-H3-Motion-Context"
+        with tempfile.TemporaryDirectory() as t:
+            pack, other = Path(t, name), Path(t, "other")
+            with mock.patch.object(remote_job.subprocess, "run") as ran:
+                h3local.git_clone(name, "https://x/pack", pack)
+                h3local.git_clone("other", "https://x/other", other)
+            said = [" ".join(c.args[0]) for c in ran.call_args_list]
+            self.assertTrue(any("fetch" in s and s.endswith(remote_job.NODE_COMMITS[name]) for s in said), said)
+            self.assertIn(f"git clone --depth 1 https://x/other {other}", said)
+
+            def no_network(cmd, **kw):
+                if "init" in cmd:
+                    pack.mkdir()
+                if "fetch" in cmd:
+                    raise subprocess.CalledProcessError(128, cmd)
+            with mock.patch.object(remote_job.subprocess, "run", side_effect=no_network), self.assertRaises(subprocess.CalledProcessError):
+                h3local.git_clone(name, "https://x/pack", pack)
+            self.assertFalse(pack.exists())    # else the next setup would take it for installed
 
 
 if __name__ == "__main__":
