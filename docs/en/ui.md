@@ -60,6 +60,8 @@ licence version asks again. An install from before the licence step only had the
 
 Types this Mac is not set up for (for example the picture model is not downloaded yet) are marked with the reason,
 so nothing fails after you press Generate.
+With a [community model set](../../localguide.md#model-sets) (Chinese) installed, every form has a "Model" menu too; the history shows
+which set made a clip, and running it again uses the same one.
 
 Added files show as thumbnails. Tap a tag below the prompt (`@圖片1`, `@影片1`, `@音訊1`; `<Audio 1>` for voice
 lines) to insert it. See [prompt-guide.md](../../h3-multimodal-colab/references/prompt-guide.md) (Chinese) for

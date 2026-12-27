@@ -11,6 +11,7 @@ interrupted. Media come from $FAKE_H3_MEDIA (clip.mp4, line.wav, pic.png; see ma
 Words in a prompt change what happens:  SLOW  the engine runs until stopped;  HANG  SLOW, and this process also
 ignores SIGTERM (only SIGKILL stops it);  FAILME  the engine fails;  SKIPME  the job is skipped.
 $FAKE_H3_STEP: seconds per engine step (default 0.15).  $FAKE_H3_OFF: comma-separated types caps reports off.
+$FAKE_H3_SETS: comma-separated model sets caps reports beside the official one; one that starts with "-" is not whole.
 """
 import fcntl
 import json
@@ -54,8 +55,13 @@ def caps():
         types[t] = {"ok": t not in off}
         if t in off:
             types[t]["reason"] = f"(test) {t} is switched off"
+    models = [{"name": "official", "title": "MiniMax", "default": True, "ok": True, "types": types}]
+    for name in filter(None, os.environ.get("FAKE_H3_SETS", "").split(",")):
+        ok, why = name[0] != "-", f"(test) {name[1:]} is not whole"
+        models.append({"name": name.lstrip("-"), "title": f"Test set {name.lstrip('-')}", "default": False, "ok": ok,
+                       "types": types if ok else {t: {"ok": False, "reason": why} for t in types}})
     print(json.dumps({"skill": "test", "engine": "test-engine", "engine_pin": "test-engine", "fast_path": True,
-                      "types": types}, ensure_ascii=False, indent=1))
+                      "types": types, "models": models}, ensure_ascii=False, indent=1))
 
 
 def plan_one(j, profile):
@@ -157,7 +163,7 @@ def run(manifest, profile, confirmed):
             dst = out / f"{jid}{SUFFIX[t]}"
             shutil.copyfile(Path(os.environ["FAKE_H3_MEDIA"]) / SOURCE[t], dst)
             r = {"type": t, "status": "done", "file": dst.name, "seed": seed, "seconds_used": round(time.time() - t0, 2),
-                 "profile": profile, "engine": "minimax-h3-mac@test"}
+                 "profile": profile, "engine": "minimax-h3-mac@test", "model": j.get("model", "official")}
             if t == "video" and j.get("extend"):
                 part = out / f"{jid}_part.mp4"
                 shutil.copyfile(dst, part)

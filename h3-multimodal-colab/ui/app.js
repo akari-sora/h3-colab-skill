@@ -21,7 +21,7 @@ const STR = {
     kd_drive: "拿一段錄音（唱歌、台詞）驅動畫面，嘴型跟著錄音，成品的聲音就是原錄音。",
     kd_tts: "說一句台詞：照描述設計聲音，或用一段聲音當音色參考。", kd_image: "文生圖；或放圖片進來改（第 1 張是要改的那張）。",
     f_prompt: "提示詞", f_seconds: "秒數", f_aspect: "比例", f_resolution: "解析度", f_profile: "品質", f_seed: "seed",
-    f_size: "大小", f_lead_in: "自動處理開頭（加一聲「嗯」再切掉，開頭比較乾淨）",
+    f_model: "模型", m_official: "官方（MiniMax）", model_used: "模型 {m}", f_size: "大小", f_lead_in: "自動處理開頭（加一聲「嗯」再切掉，開頭比較乾淨）",
     f_first: "首格圖片", f_last: "尾格圖片", f_inputs_ref: "參考素材（圖片、影片、聲音）", f_inputs_extend: "加參考（選填：圖片、聲音）",
     f_extend: "要延伸的影片", f_drive_audio: "錄音（15 秒以內）", f_inputs_drive: "人物或場景圖（選填）",
     f_voices: "參考聲音（選填，最多 3 段）", f_inputs_image: "要改的圖和參考圖（選填，最多 8 張）",
@@ -62,7 +62,7 @@ const STR = {
     kd_drive: "A recording (singing, lines) drives the picture; the lips follow it and the clip's sound is the recording itself.",
     kd_tts: "A spoken line: design a voice from a description, or use a recording as the timbre.", kd_image: "Text to picture, or edit pictures (the first one is the one edited).",
     f_prompt: "Prompt", f_seconds: "Seconds", f_aspect: "Aspect", f_resolution: "Resolution", f_profile: "Quality", f_seed: "Seed",
-    f_size: "Size", f_lead_in: "Clean start (adds a short \"mm\" and cuts it off)",
+    f_model: "Model", m_official: "Official (MiniMax)", model_used: "model {m}", f_size: "Size", f_lead_in: "Clean start (adds a short \"mm\" and cuts it off)",
     f_first: "First frame", f_last: "Last frame", f_inputs_ref: "References (pictures, videos, sounds)", f_inputs_extend: "More references (optional: pictures, sounds)",
     f_extend: "Clip to extend", f_drive_audio: "Recording (up to 15 s)", f_inputs_drive: "Person or scene picture (optional)",
     f_voices: "Voice references (optional, up to 3)", f_inputs_image: "Picture to edit and references (optional, up to 8)",
@@ -116,7 +116,7 @@ const FINAL = new Set(["done", "partial", "error", "skipped", "cancelled", "inte
 
 const S = {
   lang: pickLang(), kind: "text", forms: {}, files: {}, jobs: [], caps: null, license: null, selected: null,
-  detail: null, view: "compose", lanUrl: null, lan: false, macBusy: false, planSeq: 0, consent: false, voice: false,
+  detail: null, view: "compose", lanUrl: null, lan: false, macBusy: false, planSeq: 0, consent: false, voice: false, model: null,
 };
 
 function pickLang() {
@@ -215,8 +215,11 @@ function wireLicense() {
 }
 
 /* ---------------------------------------------------------------- kinds and form */
+// The model sets of this install; with only one there is nothing to choose and the page looks as it always did
+function models() { return (S.caps && S.caps.models) || []; }
+function modelNow() { return models().find((m) => m.name === S.model) || models().find((m) => m.default) || null; }
 function capOk(kind) {
-  const c = S.caps && S.caps.types;
+  const m = modelNow(), c = (m && m.types) || (S.caps && S.caps.types);
   if (!c) return { ok: true };
   const [type, mode] = kind.cap;
   const tc = c[type];
@@ -264,7 +267,7 @@ function renderForm() {
   parts.push(el("div", { class: "field" }, el("label", { for: "prompt", text: t("f_prompt") }), ta,
     el("div", { id: "ref-chips" }, refChips(k)), el("p", { class: "hint", text: t(k.hint) + (k.files.some((x) => x.refs) ? " " + t("hint_refs") : "") })));
   const row = el("div", { class: "row" }), extras = [];
-  for (const o of k.opts) {
+  for (const o of models().length > 1 ? [...k.opts, "model"] : k.opts) {
     const n = optField(o, f, k);
     if (!n) continue;
     if (o === "profile" || o === "lead_in") extras.push(n); else row.append(n);
@@ -307,6 +310,12 @@ function optField(o, f, k) {
     return wrap("aspect", t("f_aspect"), sel("aspect", vals, vals.map((v) => (v === "auto" ? t("auto") : v))));
   }
   if (o === "resolution") return wrap("resolution", t("f_resolution"), sel("resolution", ["480P", "720P"]));
+  if (o === "model") {
+    const s = el("select", { id: "model", onchange: (e) => { S.model = e.target.value; renderForm(); } },
+      models().map((m) => el("option", { value: m.name, text: m.name === "official" ? t("m_official") : `${m.name}: ${m.title}` })));
+    s.value = modelNow().name;
+    return wrap("model", t("f_model"), s);
+  }
   if (o === "size") return wrap("size", t("f_size"), sel("size", ["1K", "1.3K", "1.6K", "2K", "2.7K"]));
   if (o === "seed") {
     const i = el("input", { type: "text", id: "seed", inputmode: "numeric", placeholder: t("seed_ph"), autocomplete: "off",
@@ -437,6 +446,7 @@ function body() {
   if (k.opts.includes("seconds")) out.seconds = Number(f.seconds);
   if (k.opts.includes("seconds_opt") && f.seconds_opt) out.seconds = Number(f.seconds_opt);
   if (k.opts.includes("lead_in")) out.lead_in = f.lead_in !== false;
+  if (models().length > 1) out.model = modelNow().name;
   const profile = k.opts.includes("profile") ? f.profile : "preview";
   return { kind: k.id, profile, form: out, uploads, consent: $("#consent").checked };
 }
@@ -650,7 +660,7 @@ function renderViewer() {
   const e = pick ? pick.e : {};
   const facts = [statusText(d), kindName(d.kind), d.profile ? t(d.profile) : null,
     e.seed !== undefined ? t("seed_used", { s: e.seed }) : null, e.seconds_used ? t("took", { t: dur(e.seconds_used) }) : null,
-    e.video || null].filter(Boolean);
+    e.model && e.model !== "official" ? t("model_used", { m: e.model }) : null, e.video || null].filter(Boolean);
   const actions = [];
   if (pick) actions.push(el("a", { href: `/files/${d.id}/out/${encodeURIComponent(pick.file)}`, download: pick.file, "data-act": "download" }, t("download")));
   actions.push(el("button", { type: "button", class: "ghost", "data-act": "rerun-same", onclick: () => rerun(d.id, true) }, t("rerun_same")));
@@ -696,6 +706,7 @@ function editFrom(d) {
     seed: src.seed === null || src.seed === undefined ? "" : String(src.seed), size: src.size || f.size, profile: d.profile || "preview" });
   if (src.seconds) { f.seconds = src.seconds; f.seconds_opt = src.seconds; }
   if (src.lead_in === false) f.lead_in = false;
+  if (src.model) S.model = src.model;
   for (const spec of k.files) S.files[k.id + ":" + spec.f] = jobFiles(d, spec);
   setView("compose");
   renderForm();

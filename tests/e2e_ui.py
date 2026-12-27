@@ -82,10 +82,10 @@ def free_port():
 
 
 class UIServer:
-    def __init__(self, home, port, lan=False, step="0.08"):
+    def __init__(self, home, port, lan=False, step="0.08", sets=""):
         self.home, self.port, self.lan = home, port, lan
         env = dict(os.environ, H3MAC_HOME=str(home), H3UI_RUNNER=json.dumps(RUNNER), FAKE_H3_MEDIA=str(MEDIA),
-                   FAKE_H3_STEP=step, MINIMAX_H3_LICENSE_RECORD=str(Path(home) / "license-accepted.json"),
+                   FAKE_H3_STEP=step, FAKE_H3_SETS=sets, MINIMAX_H3_LICENSE_RECORD=str(Path(home) / "license-accepted.json"),
                    H3MAC_ACCEPT_LICENSE="", MINIMAX_H3_ACCEPT_LICENSE="")
         cmd = [sys.executable, "-I", str(H3MAC), "ui", "--port", str(port)] + (["--lan"] if lan else [])
         self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True)
@@ -343,6 +343,43 @@ class Session:
             check(r["status"] == "done" and len(m["inputs"]) == 2 and len(api(pg, self.base, "api/jobs")["jobs"]) == seen + 2,
                   f"{self.tag} and that form can be sent again with both files")
 
+    def choose_a_model(self):
+        """One set: no menu. More: the menu decides what the form may make and what the job runs on; the history says it."""
+        pg = self.page
+        self.view("compose")
+        pg.click("#kinds button[data-kind=text]")
+        check(pg.locator("#model").count() == 0, f"{self.tag} no model menu with only the official model")
+        self.server.stop()
+        self.server = UIServer(self.home, self.port, sets="v3,-half")
+        pg.reload()
+        pg.wait_for_selector("#model")
+        self.errors = [e for e in self.errors if "ERR_CONNECTION_REFUSED" not in e and "Could not connect" not in e]
+        check(pg.input_value("#model") == "official" and pg.locator("#model option").count() == 3, f"{self.tag} model menu: the official model is chosen")
+        pg.fill("#prompt", PROMPTS["text"])
+        pg.select_option("#model", "half")
+        check(pg.is_disabled("#submit") and "half is not whole" in pg.inner_text("#kind-note") and pg.input_value("#prompt") == PROMPTS["text"],
+              f"{self.tag} a set that is not whole: the reason, no sending, the prompt stays")
+        pg.select_option("#model", "v3")
+        pg.click("#kinds button[data-kind=tts]")
+        check(pg.input_value("#model") == "v3" and no_overflow(pg), f"{self.tag} the choice holds for every kind of job")
+        jid = self.submit_kind("text")
+        r = wait_final(pg, self.base, jid)
+        model = lambda j: json.loads((self.home / "ui" / "jobs" / j / "manifest.json").read_text())["jobs"][0].get("model")  # noqa: E731
+        check(r["status"] == "done" and model(jid) == "v3", f"{self.tag} the job names the chosen set")
+        self.view("work")
+        self.open_job(jid)
+        pg.wait_for_selector("#viewer .facts")
+        check("v3" in pg.inner_text("#viewer .facts"), f"{self.tag} the history says which set made it")
+        with pg.expect_response(lambda r: "/rerun" in r.url) as info:
+            pg.click("#viewer [data-act=rerun-new]")
+        check(wait_final(pg, self.base, info.value.json()["id"])["status"] == "done" and model(info.value.json()["id"]) == "v3", f"{self.tag} a re-run keeps the set")
+        self.view("compose")
+        pg.select_option("#model", "official")
+        self.view("work")
+        self.open_job(jid)
+        pg.click("#viewer [data-act=edit]")
+        check(pg.input_value("#model") == "v3", f"{self.tag} 'change and redo' brings the set back")
+
     def rerun_without_a_record(self):
         pg, record = self.page, self.home / "license-accepted.json"
         self.view("work")
@@ -537,6 +574,7 @@ def main():
                 s.time_on_another_chip()
                 s.rerun_without_a_record()
                 s.cancel_and_restart()
+                s.choose_a_model()
             finally:
                 s.close()
         if not args.shots_only:
