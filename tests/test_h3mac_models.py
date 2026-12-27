@@ -338,6 +338,13 @@ class Around(unittest.TestCase):
             self.assertEqual(bool(out.getvalue()), bool(says))
             self.assertIn(says, out.getvalue())
 
+    def test_the_other_routes_name_the_fields_that_only_the_mac_reads(self):
+        jobs = [stock.text(id="a", quick=True, from_clip=False), stock.text(id="b", quick=True, extend_from="latent"),
+                {"id": "c", "type": "tts", "pronounce": {"x": "y"}}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            h3run.mac_models_only({"jobs": jobs})
+        self.assertEqual([line.split("：")[0] for line in out.getvalue().splitlines()], ["⚠️ a、b 寫了 quick", "⚠️ b 寫了 extend_from", "⚠️ c 寫了 pronounce"])
+
     def test_the_page_and_mcp_pass_the_choice_on(self):
         job = h3ui.build_job("text", {"prompt": "x", "model": "v3"}, lambda field: [])[0]
         self.assertEqual(job["model"], "v3")

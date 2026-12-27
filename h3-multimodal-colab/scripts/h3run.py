@@ -216,11 +216,19 @@ def load_manifest(path):
     return m, base
 
 
+MAC_ONLY = ("quick", "from_clip", "extend_from", "pronounce")   # and "model", which mac_models_only names on its own
+
+
 def mac_models_only(m):
-    """Colab and ComfyUI have no model sets of the Mac kind: say so, instead of making the clip on other weights without a word."""
+    """Colab and ComfyUI have no model sets of the Mac kind, and nothing there reads MAC_ONLY: say so, instead of making the clip on
+    other weights or in another way without a word."""
     asked = [str(j["id"]) for j in m["jobs"] if j.get("model", h3mac_models.OFFICIAL) != h3mac_models.OFFICIAL]
     if asked:
         print(f"⚠️ {'、'.join(asked)} 寫了 model：只有 Mac 版能換這種模型組，這裡照 model_set 選的權重做", flush=True)
+    for field in MAC_ONLY:
+        asked = [str(j["id"]) for j in m["jobs"] if j.get(field)]
+        if asked:
+            print(f"⚠️ {'、'.join(asked)} 寫了 {field}：只有 Mac 版看這個欄位，這裡沒有作用", flush=True)
 
 
 # ---------------------------------------------------------------- run
