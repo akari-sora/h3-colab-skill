@@ -83,7 +83,9 @@ Only continue after the user agrees.
 
 ## Step 2 — Install
 
-Clone (or download) `https://github.com/dseditor/h3-colab-skill`, then:
+Clone (or download) `https://github.com/dseditor/h3-colab-skill`. On an Apple Silicon Mac (MLX) clone this fork's branch
+instead, the repository above has no Mac backend: `git clone -b mac-mlx https://github.com/akari-sora/h3-colab-skill`
+(without git, download that branch as a zip from GitHub). Then, in that folder:
 
 - Windows (PowerShell): `powershell -ExecutionPolicy Bypass -File install\install.ps1`
 - macOS / Linux: `bash install/install.sh`

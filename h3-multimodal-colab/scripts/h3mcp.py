@@ -63,7 +63,7 @@ TOOLS = [
                      "additionalProperties": False}, "annotations": {"readOnlyHint": True}},
     {"name": "run", "title": "Queue a generation",
      "description": "Queue a manifest; returns the job id at once (on a 24 GB Mac a 5 s 480P preview takes 2-15 minutes, a long "
-                    "720P or quality clip up to two hours; plan has the estimate). Inputs are copied into the job, so it can "
+                    "720P or quality clip up to about three hours; plan has the estimate). Inputs are copied into the job, so it can "
                     "be re-run later.",
      "inputSchema": {"type": "object", "properties": {
          "manifest": MANIFEST, "jobs": JOBS, "profile": PROFILE,

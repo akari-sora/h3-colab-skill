@@ -64,8 +64,8 @@ so nothing fails after you press Generate.
 Added files show as thumbnails. Tap a tag below the prompt (`@圖片1`, `@影片1`, `@音訊1`; `<Audio 1>` for voice
 lines) to insert it. See [prompt-guide.md](../../h3-multimodal-colab/references/prompt-guide.md) (Chinese) for
 prompts: describe videos fully in English, because a short prompt can make H3 burn captions into the picture. Write spoken
-lines as `<d>[English] …</d>`: in previews up to 5.5 s, "Text to video" and "First/last frame" make the sound from the whole
-prompt first and then leave those lines out of the picture's prompt, so they do not come up as captions.
+lines as `<d>[English] …</d>`: previews of 5 to 5.5 s from "Text to video", and up to 5.5 s from "First/last frame", make the
+sound from the whole prompt first and then leave those lines out of the picture's prompt, so they do not come up as captions.
 
 <img src="../img/en-phone-form.png" width="260" alt="A references form on a phone: three files and their tags">　<img src="../img/en-phone-consent.png" width="260" alt="Further down the same form: the estimate and the voice consent">
 

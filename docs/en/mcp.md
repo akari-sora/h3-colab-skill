@@ -74,7 +74,7 @@ Start the web UI with the same `H3MAC_HOME` to see the same queue.
 | `caps` | Which job types and video modes this Mac makes (file checks only, under a second) | no |
 | `check` | Engine, weights, ffmpeg, free memory and disk; `ok=false` lists what setup must fix | no |
 | `plan` | Per job: canvas, frames, steps, time estimate, warnings, why this Mac would skip it, and whether the user must confirm. Generates nothing | no |
-| `run` | Queues the work and returns a `job_id` at once (on a 24 GB Mac a 5 s 480P preview takes 2–15 minutes, a long 720P or `quality` clip up to two hours; `plan` has the estimate) | yes |
+| `run` | Queues the work and returns a `job_id` at once (on a 24 GB Mac a 5 s 480P preview takes 2–15 minutes, a long 720P or `quality` clip up to about three hours; `plan` has the estimate) | yes |
 | `status` | A job's status and progress; `wait_seconds` (up to 50) blocks until it ends; without `job_id`, the 20 newest jobs | no |
 | `cancel` | Cancels a queued or running job; the engine stops with everything it started | yes |
 | `results` | The job's `results.json` and the full path of every file it made | no |

@@ -75,7 +75,7 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 
 節點組（3 個）：[minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)、
 [comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift)、
-[ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)。
+[ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)（要 0.9.3 版，`setup` 會裝這一版；1.0.0 拿掉了延伸要用的輸入，已經裝了的話，刪掉那個資料夾、重開 ComfyUI、再跑一次 `setup`）。
 圖片生成要較新的 ComfyUI（有 `PH3ImageConditioning` 節點）：`check` 說缺它時，先把 ComfyUI Desktop 更新到最新版。
 
 完整清單以 `remote/remote_job.py` 的 `BASE_MODELS`／`PICTURE_MODELS`／`NODES` 為準（本地版與 Colab 版共用同一份）。
@@ -109,6 +109,9 @@ python <skill>/scripts/h3local.py run h3job/manifest.json   # 生成，檔案放
 沒有 NVIDIA 顯示卡、但有 **M 系列晶片、24 GB 以上統一記憶體**的 Mac，用這一版：
 同一份 `manifest.json`、同一套提示詞規則，生成交給 Mac 上的 MLX 引擎
 [minimax-h3-mac 的 mac-m6 分支](https://github.com/akari-sora/minimax-h3-mac/tree/mac-m6)（基於 [Argus-AiTeam 的 MLX 引擎](https://github.com/Argus-AiTeam/minimax-h3-mac)，Apache-2.0），不用 ComfyUI、不用 Colab。
+
+Mac 版在這個 fork 的 `mac-mlx` 分支：`git clone -b mac-mlx https://github.com/akari-sora/h3-colab-skill`（沒有 git 就在 GitHub 下載這個分支的 zip），
+再到那個資料夾裡跑 `bash install/install.sh`。
 
 | | 本地版（`h3local.py`） | Mac 版（`h3mac.py`） |
 |---|---|---|
@@ -317,7 +320,7 @@ skipped 的那一段會寫進 `out/results.json`（`"status": "skipped"` 和 `"r
 | 症狀 | 處理 |
 |---|---|
 | `xcode-select: note: No developer tools were found` | 用了系統的 `python3`／`git`。改用 `sh h3mac.sh …`，不用裝 Xcode |
-| `check`：記憶體可用不到 17 GB | 關掉瀏覽器、其他模型或大型 App 再跑；生成時記憶體峰值 480P 約 10 GB，720P 約 12 GB，5 秒的參考影片 14.5 GB |
+| `check`：記憶體可用不到 12 GB | 關掉瀏覽器、其他模型或大型 App 再跑；生成時記憶體峰值 480P 約 10 GB，720P 約 12 GB，5 秒的參考影片 14.5 GB |
 | `已經有一批在跑` | 24 GB 一次只能跑一段：等前一批做完（看 `.h3mac/<id>.log`） |
 | 某一段 `error` | 看 `out/results.json` 的 `error` 和 `.h3mac/<id>.log` 的最後幾行，只重送那一段（做好的會自動跳過） |
 | 下載中斷 | 再跑一次 `setup`，會接著下載；同一個檔案失敗兩次就會停下來回報 |
