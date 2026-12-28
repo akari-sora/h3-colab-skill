@@ -100,7 +100,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   Codex：`codex mcp add h3mac -- sh <skill 完整路徑>/scripts/h3mac.sh mcp`（`tool_timeout_sec` 設 120 以上）。
   `run` 的 `accept_license`、`voice_consent`、`confirmed` 只在使用者看過、同意後才帶 true。說明在 repo 的 `docs/mcp.md`。
 - **換社群模型**（使用者指名 Singularity V3 或別的 H3 社群模型時才做，平常用官方模型）：`sh scripts/h3mac.sh setup --model v3` 會從作者的頁面下載約 136 GB、在這台轉好約 64 GB，
-  先告訴使用者這兩個數字。做好後在 manifest 最外層或工作裡寫 `"model": "v3"`；裝了哪些、齊不齊看 `caps` 的 `models`。那一組不齊時工作會 skipped，不會改用官方模型。
+  先告訴使用者這兩個數字。做好後在 manifest 最外層或工作裡寫 `"model": "v3"`，影片、配音和圖片都用它（圖片只在 M5 Ultra 256 GB 上量過，24 GB 的 Mac 沒試過，先跟使用者說）；裝了哪些、齊不齊看 `caps` 的 `models`。那一組不齊時工作會 skipped，不會改用官方模型。
   和 `model_set` 不同（那是 Colab／ComfyUI 的欄位）。和官方模型差在哪、什麼還沒測過：localguide.md 的「社群模型組」。
 - 一定從 `h3mac.sh` 進去：沒有 Xcode 命令列工具的 Mac，`python3`／`git` 一碰就跳安裝視窗。
 - 480P、5 秒一段 2–8 分鐘；`quality`、720P、10 秒以上、有參考影片的更久（`run` 會先印估計，長的超過 40 分鐘），比工具的前景逾時長：**在背景跑、輸出寫進 log，再用短指令看進度**：
@@ -112,7 +112,7 @@ sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confi
   還在跑時不要再送一批（會被鎖擋下）。要中止就 `pkill -f h3mac.py`：它會停掉引擎，在 results.json 記下中斷。
 - **生成 `type: "image"`（生圖、改圖）、`type: "tts"`（配音），和 `type: "video"` 的 `ref`（預設）、`text`、`frames`、`extend`、`drive_audio`（鎖音）**。
   送出前跟使用者說一句會花多久（下面每一種都有 24 GB 的實測時間）；配音的聲音和 Colab 版不會一模一樣（這裡是官方 Ref2VA，Colab 是社群合併模型）；鎖音的聲音就是原錄音。
-  - `image`（P-Image-OSS：同一顆 H3 DiT 加 PrunaAI 的 LoRA、Qwen3-VL-4B 文字編碼器、它自己的圖片 VAE）：和 Colab 版同一套規劃。
+  - `image`（P-Image-OSS：H3 的 DiT 加 PrunaAI 的 LoRA，平常是官方的 DiT，寫 `"model": "v3"` 就是 V3 的；Qwen3-VL-4B 文字編碼器、它自己的圖片 VAE）：和 Colab 版同一套規劃。
     `size` 是長邊：`1K`／`1.3K`／`1.6K`／`2K`（預設）／`2.7K`；`aspect` 寫 `auto` 就照第 1 張圖（沒有圖就是正方形）。
     `inputs` 最多 8 張圖，**第 1 張是要被改的那張**，其餘是參考，提示詞用 `@圖片N` 點名；沒點名的圖、不是圖片的素材不會用到（有 warning）。
     固定 8 次 DiT、沒有 CFG。`inputs` 和 `frames` 的 `first`／`last` 都可以寫同一批前面 image job 的 `@id`

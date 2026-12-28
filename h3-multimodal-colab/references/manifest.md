@@ -74,7 +74,7 @@
 | `quick` | video(text，只有 Mac 版) | `true`＝比較快的試拍，時間約少三分之一。臉上可能有小黑點或深色筆畫，聲音底下有低沉的轟聲，台詞可能燒成字幕。只用在 480P 的 16:9 或 9:16、5 秒的 `preview`，其他片段照平常的做法並註明。不寫＝`false` |
 | `steps` | video(text，只有 Mac 版) | 畫面走幾步（DiT 跑幾次）：`2`、`4` 或 `8`。不寫＝照平常：`preview` 5～10 秒走兩步、其他長度四步，`quality` 八步。`4`：比兩步慢；不會把台詞從畫面的提示詞拿掉，有人說話時可能出現字幕。`2`：片段不能走兩步時不做，不會改用別的步數。`8`：和 `"fast": false` 相同。和同一個工作的 `fast`、`quick` 或 `--profile quality` 矛盾時，這一段跳過並寫明原因。`results.json` 的 `nfe` 就是這個數字（那裡的 `steps` 會多 1） |
 | `model_set` | video（也可寫在 manifest 頂層，當整批預設） | `default`（預設：社群客製化組）／`official`（Comfy-Org 官方權重；參考與純文字用 Ref2VA 組、頭尾格用 FL2VA 組，MysticXXX 移除）。換了什麼、下載多少、畫質差異見 `official.md`。整批都是 `official` 時不下載社群主模型 |
-| `model` | 全部（也可寫在 manifest 頂層，當整批預設；只有 Mac 版） | 這一段用哪一組模型：`official`（預設，官方模型），或這台用 `setup --model` 做好的社群模型組，例如 `v3`。一組可以換影片模型、文字編碼器和生圖的文字編碼器，沒有的部分用官方的。工作裡寫的優先，再來是頂層，再來是環境變數 `H3MAC_MODEL`（整個安裝的預設）。那一組不齊時這一段會跳過並寫明少什麼，不會偷偷換成官方模型。有哪些、齊不齊看 `h3mac.sh caps` 的 `models`；做法見 localguide.md 的「社群模型組」。和 `model_set` 無關：那是 Colab／ComfyUI 的欄位 |
+| `model` | 全部（也可寫在 manifest 頂層，當整批預設；只有 Mac 版） | 這一段用哪一組模型：`official`（預設，官方模型），或這台用 `setup --model` 做好的社群模型組，例如 `v3`。一組可以換影片模型、文字編碼器和生圖的文字編碼器，沒有的部分用官方的；換了影片模型的一組，圖片也畫在那個模型上。工作裡寫的優先，再來是頂層，再來是環境變數 `H3MAC_MODEL`（整個安裝的預設）。那一組不齊時這一段會跳過並寫明少什麼，不會偷偷換成官方模型。有哪些、齊不齊看 `h3mac.sh caps` 的 `models`；做法見 localguide.md 的「社群模型組」。和 `model_set` 無關：那是 Colab／ComfyUI 的欄位 |
 | `voices` | tts | 參考聲音，≤ 3，對應 `<Audio 1..3>` |
 | `lead_in` | tts | 預設 `true`：自動在第一句前加一句「嗯。」再切掉（見 prompt-guide.md 的 TTS 一節）。只有在你自己已經處理好開頭時才設 `false` |
 | `seed` | 全部 | 不給就隨機；要重現就固定 |
