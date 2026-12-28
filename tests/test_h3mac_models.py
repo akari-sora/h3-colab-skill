@@ -121,9 +121,10 @@ class Sets(stock.StockArgv):
                     self.assertEqual(eyes[at], str(self.models / "community" / "eyes" / "p-image"))
                     self.assertEqual(eyes[:at] + eyes[at + 1:], plain[:at] + plain[at + 1:])
 
-    def test_a_set_without_the_picture_lora_draws_nothing(self):
-        """The merged store has the LoRA inside, a set's own DiT has not: said, not drawn on the official model."""
-        lora = self.dir / "lora.safetensors"
+    @contextlib.contextmanager
+    def picture_files(self):
+        """Every file of the pictures and the merged store, but not the LoRA: gives its path."""
+        lora = self.models / "lora.safetensors"
         for f in (f for asset in h3mac.IMAGE_ASSETS for f in asset[4]):
             for root in (h3mac.MODELS / "P-Image-OSS", self.root / "p-image"):
                 (root / f).parent.mkdir(parents=True, exist_ok=True)
@@ -132,13 +133,41 @@ class Sets(stock.StockArgv):
         index = h3mac.MODELS / "P-Image-OSS" / "text_encoder" / "model.safetensors.index.json"
         index.write_text(json.dumps({"weight_map": {"a": "one.safetensors"}}), encoding="utf-8")
         (index.parent / "one.safetensors").write_text("x", encoding="utf-8")
-        with self.everything_installed(*stock.MACS["M5 Ultra, 256 GB"]), mock.patch.multiple(
-                h3mac, IMAGE_LORA=lora, IMAGE_DIR=h3mac.MODELS / "P-Image-OSS", image_ready=IMAGE_READY,
-                image_engine_ready=lambda: True, image_merged_ready=lambda: True):
+        with mock.patch.multiple(h3mac, IMAGE_LORA=lora, IMAGE_DIR=h3mac.MODELS / "P-Image-OSS", image_ready=IMAGE_READY,
+                                 image_engine_ready=lambda: True, image_merged_ready=lambda: True):
+            yield lora
+
+    def test_a_set_without_the_picture_lora_draws_nothing(self):
+        """The merged store has the LoRA inside, a set's own DiT has not: said, not drawn on the official model."""
+        with self.everything_installed(*stock.MACS["M5 Ultra, 256 GB"]), self.picture_files() as lora:
             self.assertIn("--prompt-file", self.cmd(PICTURE))
             self.assertEqual(self.cmd(dict(PICTURE, model="v3")), h3mac.SKIP["image"])
             lora.write_text("x", encoding="utf-8")
             self.assertIn("--lora", self.cmd(dict(PICTURE, model="v3")))
+
+    def test_check_looks_at_the_pictures_of_the_installs_own_set(self):
+        """check speaks of the job that names no model: a set's own DiT needs the LoRA, also where the merged store is there."""
+        make_set(self.models, "words", parts=["text_encoder"])
+        (make_set(self.models, "broken") / "p-image" / "text_encoder" / "model.safetensors.index.json").unlink()
+
+        def says(name):
+            with mock.patch.dict(os.environ, H3MAC_MODEL=name), contextlib.redirect_stdout(io.StringIO()) as out:
+                h3mac.check()
+            return "\n".join(line for line in out.getvalue().splitlines() if "模型組" not in line and "生圖" in line)
+
+        merged = "✅ 生圖（P-Image-OSS：合併好的 W8A8 store＋文字編碼器＋圖片 VAE）也裝好了"
+        with self.picture_files() as lora:
+            self.assertEqual([says(name) for name in ("official", "words", "broken")], [merged] * 3)   # broken: said in a line of its own
+            missing = says("v3")
+            for part in ("⚠️", TITLES["transformer"], "LoRA", "image 工作會跳過", "setup"):
+                self.assertIn(part, missing)
+            self.assertNotIn("也裝好了", missing)
+            lora.write_text("x", encoding="utf-8")
+            there = says("v3")
+            self.assertTrue(there.startswith("✅ 生圖") and there.endswith("也裝好了"), there)
+            self.assertIn(TITLES["transformer"], there)
+            self.assertNotIn("合併", there)
+            self.assertEqual(says("official"), merged)
 
     def test_the_job_decides_then_the_manifest_then_the_install(self):
         def of(manifest):

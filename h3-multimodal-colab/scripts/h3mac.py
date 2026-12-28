@@ -2473,10 +2473,16 @@ def check(args=None, quiet=False):
     probe_cc = subprocess.run([str(PY), "-I", "-c", "import opencc"], capture_output=True) if PY.is_file() else None
     if probe_cc is not None and probe_cc.returncode != 0:
         out.append("⚠️ 引擎的 Python 沒有 OpenCC：配音的中文台詞不會先轉簡體（跑 setup）")
-    out.append(("✅ 生圖（P-Image-OSS：合併好的 W8A8 store＋文字編碼器＋圖片 VAE）也裝好了" if image_merged_ready() else
-                "✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了") if image_ready() else
-               "⚠️ 裝好的引擎還沒有生圖：image 工作會跳過（換成含生圖的引擎版本後再跑 setup）" if not image_engine_ready()
-               else "⚠️ 沒有生圖的權重：image 工作會跳過（setup 會下載約 17 GB）")
+    # a job that names no model draws on the default set; one that is not whole gets its own ❌ line below
+    default = default_model()
+    with using_model(M.OFFICIAL if default != M.OFFICIAL and M.read_set(MODELS, default)["problems"] else default):
+        dit = M.title(set_dir("transformer")) if image_on_set() else None
+        out.append((f"✅ 生圖（{dit}＋P-Image-OSS 的 LoRA、文字編碼器、圖片 VAE）也裝好了" if dit else
+                    "✅ 生圖（P-Image-OSS：合併好的 W8A8 store＋文字編碼器＋圖片 VAE）也裝好了" if image_merged_ready() else
+                    "✅ 生圖（P-Image-OSS：LoRA＋文字編碼器＋圖片 VAE）也裝好了") if image_ready() else
+                   "⚠️ 裝好的引擎還沒有生圖：image 工作會跳過（換成含生圖的引擎版本後再跑 setup）" if not image_engine_ready() else
+                   f"⚠️ 生圖的權重不齊（{dit} 畫圖要有 P-Image-OSS 的 LoRA）：image 工作會跳過，跑 setup 會補齊" if dit else
+                   "⚠️ 沒有生圖的權重：image 工作會跳過（setup 會下載約 17 GB）")
     for name in installed_sets()[1:]:
         s, own = M.read_set(MODELS, name), name == default_model()
         out.append(f"{'❌' if own else '⚠️'} {not_whole(s, job=False)}" if s["problems"] else
