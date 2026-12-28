@@ -29,6 +29,7 @@ import h3mcp  # noqa: E402
 import h3run  # noqa: E402
 import h3ui  # noqa: E402
 
+IMAGE_READY = h3mac.image_ready
 PICTURE = {"id": "p", "type": "image", "prompt": "A red fox in the snow.", "size": "1K", "aspect": "16:9", "seed": 7}
 
 
@@ -97,12 +98,47 @@ class Sets(stock.StockArgv):
                     self.assertEqual(words[at], str(self.models / "community" / "words" / "text_encoder"))
                     self.assertEqual(words[:at] + words[at + 1:], plain[:at] + plain[at + 1:])
                     self.assertEqual(after(film, "--text-encoder"), str(self.models / h3mac.TE4))
-            for m in ("words", "film"):
-                self.assertEqual(self.cmd(dict(PICTURE, model=m)), self.cmd(PICTURE))
-            plain, ours = self.cmd(PICTURE), self.cmd(dict(PICTURE, model="v3"))
-            at = plain.index("--p-image") + 1
-            self.assertEqual(ours[at], str(self.root / "p-image"))           # and nothing else: the picture model stays
-            self.assertEqual(ours[:at] + ours[at + 1:], plain[:at] + plain[at + 1:])
+            self.assertEqual(self.cmd(dict(PICTURE, model="words")), self.cmd(PICTURE))
+
+    def test_a_set_draws_its_pictures_on_its_own_dit(self):
+        """Its DiT, its store and the LoRA that makes a picture model of H3; never the merged store, which is the official DiT."""
+        film = make_set(self.models, "film", parts=["transformer"])
+        make_set(self.models, "eyes", parts=["p-image"])
+        with self.everything_installed(*stock.MACS["M5 Ultra, 256 GB"]):
+            for merged in (True, False):
+                with self.subTest(merged=merged), self.pictures(), mock.patch.object(h3mac, "image_merged_ready", lambda: merged):
+                    plain = self.cmd(PICTURE)
+                    self.assertEqual("--lora" in plain, not merged)
+                    for name, root, reader in (("v3", self.root, self.root / "p-image"), ("film", film, h3mac.IMAGE_DIR)):
+                        plan = h3mac.plan_job(dict(PICTURE, model=name), "preview", base=self.dir)
+                        one = h3mac.image_engine_cmd(plan, self.dir / "p.png", self.dir / "p.json", self.dir / "p.txt")
+                        for cmd in (one, h3mac.image_batch_engine_cmd([plan, plan], self.dir / "b.json")):
+                            self.assertEqual([after(cmd, f) for f in ("--transformer", "--w8a8-weights", "--lora", "--p-image")],
+                                             [str(p) for p in (root / "transformer", root / "w8a8", h3mac.IMAGE_LORA, reader)])
+                            self.assertEqual([cmd.count(f) for f in ("--transformer", "--w8a8-weights", "--lora")], [1, 1, 1])
+                    eyes = self.cmd(dict(PICTURE, model="eyes"))             # no DiT of its own: only the text encoder changes
+                    at = plain.index("--p-image") + 1
+                    self.assertEqual(eyes[at], str(self.models / "community" / "eyes" / "p-image"))
+                    self.assertEqual(eyes[:at] + eyes[at + 1:], plain[:at] + plain[at + 1:])
+
+    def test_a_set_without_the_picture_lora_draws_nothing(self):
+        """The merged store has the LoRA inside, a set's own DiT has not: said, not drawn on the official model."""
+        lora = self.dir / "lora.safetensors"
+        for f in (f for asset in h3mac.IMAGE_ASSETS for f in asset[4]):
+            for root in (h3mac.MODELS / "P-Image-OSS", self.root / "p-image"):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                if not (root / f).exists():
+                    (root / f).write_text("{}", encoding="utf-8")
+        index = h3mac.MODELS / "P-Image-OSS" / "text_encoder" / "model.safetensors.index.json"
+        index.write_text(json.dumps({"weight_map": {"a": "one.safetensors"}}), encoding="utf-8")
+        (index.parent / "one.safetensors").write_text("x", encoding="utf-8")
+        with self.everything_installed(*stock.MACS["M5 Ultra, 256 GB"]), mock.patch.multiple(
+                h3mac, IMAGE_LORA=lora, IMAGE_DIR=h3mac.MODELS / "P-Image-OSS", image_ready=IMAGE_READY,
+                image_engine_ready=lambda: True, image_merged_ready=lambda: True):
+            self.assertIn("--prompt-file", self.cmd(PICTURE))
+            self.assertEqual(self.cmd(dict(PICTURE, model="v3")), h3mac.SKIP["image"])
+            lora.write_text("x", encoding="utf-8")
+            self.assertIn("--lora", self.cmd(dict(PICTURE, model="v3")))
 
     def test_the_job_decides_then_the_manifest_then_the_install(self):
         def of(manifest):
@@ -276,7 +312,11 @@ class Sets(stock.StockArgv):
                     for w in want:
                         self.assertEqual(w in label, model == "v3", label)
                     self.assertEqual("Argus" in label, model == "official" and want is words["text"], label)
-            self.assertIn("with the changes of Qwen3-VL-4B Heretic", h3mac.image_weights(h3mac.plan_job(dict(PICTURE, model="v3"), "preview", base=self.dir)))
+            ours = h3mac.image_weights(h3mac.plan_job(dict(PICTURE, model="v3"), "preview", base=self.dir))
+            for part in ("MiniMax-H3 Singularity V3 (W8A8 store) + P-Image-OSS LoRA", "with the changes of Qwen3-VL-4B Heretic"):
+                self.assertIn(part, ours)
+            for part in ("FL2VA", "Argus", "merged"):
+                self.assertNotIn(part, ours)
             self.assertEqual(h3mac.image_weights(h3mac.plan_job(PICTURE, "preview", base=self.dir)), h3mac.IMAGE_MERGED_WEIGHTS)
 
     def test_a_batch_never_mixes_sets(self):

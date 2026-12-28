@@ -516,9 +516,9 @@ sh <skill>/scripts/h3mac.sh setup --model v3
 
 | `v3` 的部分 | 來源 | 換掉的是 |
 |---|---|---|
-| 影片模型 | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | 影片和配音的 DiT |
+| 影片模型 | [MiniMax-H3 Singularity V3](https://huggingface.co/DataifyResearch/Minimax-h3_Singularity_V3) | 影片、配音和圖片的 DiT；圖片加上 P-Image-OSS 的 LoRA |
 | 文字編碼器 | [Qwen3-VL-32B Ultra Heretic for H3](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) | 影片和配音的文字編碼器 |
-| 生圖的文字編碼器 | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | P-Image-OSS 的文字編碼器；圖片模型本身不變 |
+| 生圖的文字編碼器 | [Qwen3-VL-4B Heretic](https://huggingface.co/DreamFast/Qwen3-VL-4b-Heretic) | P-Image-OSS 的文字編碼器 |
 
 Singularity V3 衍生自 MiniMax-H3，和官方模型一樣適用 MiniMax H3 Community License 與它的可接受使用政策；兩個文字編碼器是 Apache-2.0。
 換其中幾部分、或轉換別的檔案，見引擎的 `docs/community-models.zh-TW.md`。那支腳本做出來的每一組，這裡都可以用它的名稱來選。

@@ -261,8 +261,9 @@ CACHE = HOME / "cache"
 # docs/community-models.md). Planning, the engine's command and the labels work inside using_model(), and whatever names a DiT, a
 # store or a text encoder asks the functions here; a part the set does not have is the official one.
 # A set's DiT has the same layout as MiniMax's Ref2VA DiT, so it makes every kind of clip and the voice lines. Its four big
-# projections are only in its W8A8 store: no switch leaves that store out. Pictures keep the P-Image-OSS model and change only
-# the text encoder. The LoRAs and the steps are the official model's.
+# projections are only in its W8A8 store: no switch leaves that store out. Pictures are drawn on it too, with the LoRA that
+# makes a picture model of H3 (image_on_set); a set without a DiT changes only their text encoder. The LoRAs and the steps are
+# the official model's.
 IN_USE = {"set": None}
 
 
@@ -1394,8 +1395,8 @@ IMAGE_LORA_SOURCE = {"repo": "PrunaAI/P-Image-OSS-Comfy", "revision": "177745a63
 # the same LoRA in the engine's PEFT layout (scripts/convert_p_image_lora.py, deterministic: the hash is checked)
 IMAGE_LORA = MODELS / "P-Image-OSS-LoRA-PEFT" / "p-image-oss-lora-peft.safetensors"
 IMAGE_LORA_SHA256 = "6a422fe6ed7fa188e1fa4b8024110e3d07d07189e6b1cb911a3f20ded594602e"
-IMAGE_WEIGHTS = ("MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store) + P-Image-OSS LoRA, Qwen3-VL-4B text "
-                 "encoder and image VAE decoder (PrunaAI)")
+IMAGE_OFFICIAL_DIT = "MiniMax-H3 FL2VA + Argus calibrated INT8 DiT (W8A8 store)"
+IMAGE_WEIGHTS = f"{IMAGE_OFFICIAL_DIT} + P-Image-OSS LoRA, Qwen3-VL-4B text encoder and image VAE decoder (PrunaAI)"
 # Optional: a W8A8 store built from P-Image-OSS's own merged BF16 transformer (engine scripts/build_p_image_w8a8.py
 # --device cpu; the engine's p_image_assets.json pins its digest). No run-time LoRA. Against diffusers on the same noise
 # (five cases) its first forward is 5.3 % off on average vs 6.1 % for the LoRA route; image PSNR 29.3 vs 28.5 dB.
@@ -1546,9 +1547,17 @@ def image_engine_ready():
     return all((ENGINE / "scripts" / f).is_file() for f in ("generate_image.py", "convert_p_image_lora.py"))
 
 
+def image_on_set():
+    """A set with a DiT of its own draws its pictures on it: that DiT, its store and the P-Image-OSS LoRA. The merged store
+    is the official DiT with that LoRA inside, so it never goes with a set. M5 Ultra, 1,056 rows: 0.55 s per forward
+    against 0.48 with the merged store."""
+    return bool(set_dir("transformer"))
+
+
 def image_ready():
     """The P-Image-OSS files (every text-encoder shard its index names) and one DiT route: the merged W8A8 store when
-    it verifies, else the converted LoRA with the FL2VA W8A8 store. The merged route needs no LoRA files at all."""
+    it verifies, else the converted LoRA with the FL2VA W8A8 store. The merged route needs no LoRA files at all; a set
+    with its own DiT needs the LoRA."""
     if not image_engine_ready():
         return False
     for folder, _, _, _, need in IMAGE_ASSETS:
@@ -1558,6 +1567,8 @@ def image_ready():
     shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
     if not all((index.parent / s).is_file() for s in shards):
         return False
+    if image_on_set():
+        return IMAGE_LORA.is_file()  # the set's own store: read_set looked at it
     return image_merged_ready() or (IMAGE_LORA.is_file() and not fast_w8a8_missing())
 
 
@@ -1650,9 +1661,9 @@ def image_shared_flags(rows):
     """Engine flags every picture of a run shares (weights, caches, speed switches); rows = the largest picture."""
     cmd = ["--p-image", str(p_image()),
            "--checkpoint", str(MODELS / "MiniMax-H3" / "FL2VA"),
-           "--transformer", str(MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
-           *(["--w8a8-weights", str(IMAGE_MERGED)] if image_merged_ready()
-             else ["--lora", str(IMAGE_LORA), "--w8a8-weights", str(MODELS / FAST_W8A8)]),
+           "--transformer", str(set_dir("transformer") or MODELS / "MiniMax-H3-MLX-Argus-Calibrated-INT8"),
+           *(["--w8a8-weights", str(IMAGE_MERGED)] if image_merged_ready() and not image_on_set()
+             else ["--lora", str(IMAGE_LORA), "--w8a8-weights", str(set_dir("w8a8") or MODELS / FAST_W8A8)]),
            "--memory-pressure-guard",
            "--max-rows", str(IMAGE_MAX_ROWS),
            "--adaln-disk-cache", str(CACHE / "adaln"), "--video-vae-param-cache", str(CACHE / "vae-param"),
@@ -1662,7 +1673,7 @@ def image_shared_flags(rows):
 
 
 def image_engine_cmd(plan, output, report, prompt_file):
-    """The image engine command line: the official DiT, its W8A8 store and the fast path's bit-identical speed switches."""
+    """The image engine command line: the DiT, its W8A8 store and the fast path's bit-identical speed switches."""
     cmd = [str(PY), str(ENGINE / "scripts" / "generate_image.py"),
            "--prompt-file", str(prompt_file),
            "--width", str(plan["width"]), "--height", str(plan["height"]), "--seed", str(plan["seed"]),
@@ -1688,10 +1699,11 @@ def image_batch_engine_cmd(plans, batch_file):
 
 
 def image_weights(plan) -> str:
-    """results.json "weights" of a picture. A set changes the text encoder only."""
-    label = IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS
+    """results.json "weights" of a picture: the DiT that drew it and the text encoder that read the prompt."""
     with using_model(plan.get("model")):
-        ours = set_dir("p-image")
+        ours, dit = set_dir("p-image"), set_dir("transformer")
+    label = (IMAGE_WEIGHTS.replace(IMAGE_OFFICIAL_DIT, f"{M.title(dit)} (W8A8 store)") if dit else
+             IMAGE_MERGED_WEIGHTS if image_merged_ready() else IMAGE_WEIGHTS)
     return label.replace("Qwen3-VL-4B text encoder", f"Qwen3-VL-4B text encoder with the changes of {M.title(ours)}") if ours else label
 
 
@@ -2666,7 +2678,7 @@ def setup(args):
                 if attempt == 2:
                     sys.exit(f"❌ {asset[1]} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
                 say("   下載中斷，再試一次")
-    if image_merged_ready():
+    if image_merged_ready() and args.model in (None, M.OFFICIAL) and not M.names(MODELS):  # a model set draws with the LoRA
         say(f"   合併好的 W8A8 store（{IMAGE_MERGED.name}）核對過了：不用 LoRA")
     elif IMAGE_LORA.is_file() and sha256_file(IMAGE_LORA) == IMAGE_LORA_SHA256:
         say("   P-Image-OSS LoRA 已經轉好了")
