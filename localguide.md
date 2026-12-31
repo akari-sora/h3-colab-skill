@@ -135,6 +135,7 @@ Mac 沒有裝 Xcode 命令列工具時，`python3` 和 `git` 都不能用，所�
 sh <skill>/scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh <skill>/scripts/h3mac.sh caps                   # 這台會做哪些類型（JSON，給代理或前面的服務看）
 sh <skill>/scripts/h3mac.sh setup                  # 第一次：同意模型授權，裝引擎與 ffmpeg、下載模型、轉 4-bit 文字編碼器（可以重跑）
+sh <skill>/scripts/h3mac.sh slim [--yes]           # setup 做完後：刪掉只有轉檔時才讀的 63 GB（不加 --yes 只列出來），成品不變；同一份模型有幾個 skill 在用時，先全部更新
 sh <skill>/scripts/h3mac.sh setup --model v3       # 選用：再做好一組社群模型（見「社群模型組」）
 sh <skill>/scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh <skill>/scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]

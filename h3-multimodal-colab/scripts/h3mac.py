@@ -88,6 +88,7 @@ ASSETS = [  # (folder under models/, repo, revision, include patterns, files tha
      "9771f9c606a50671bb94ee57191461602f02d1fc", ["*.json", "shards/*"],  # turbo_lora.safetensors is not read
      ["conversion_manifest.json", "adapter.safetensors.index.json"]),
 ]
+BF16_TE = MODELS / "MiniMax-H3" / "FL2VA" / "text_encoder"
 TE4 = "MiniMax-H3-MLX-TextEncoder-4bit"  # built here from the BF16 text encoder (50 layers, 4-bit, group 64)
 WEIGHTS = "MiniMax-H3 FL2VA (MiniMax) + Argus calibrated INT8 DiT + 4-bit text encoder + Turbo v4 step600 EMA (MLX)"
 
@@ -2398,6 +2399,56 @@ def keyframe_match(video, image, n, width, height):
     return {"frame": n, "psnr_db": round(float(out["psnr"]), 2), "ssim": round(float(out["ssim"]), 3)}
 
 
+# ---------------------------------------------------------------- files only setup reads
+def te4_ready():
+    """The 4-bit text encoder is finished (its quant_config.json is written last), with every shard and all of their bytes."""
+    folder = MODELS / TE4
+    try:
+        index = json.loads((folder / "model.safetensors.index.json").read_text(encoding="utf-8"))
+        sizes = [(folder / shard).stat().st_size for shard in set(index["weight_map"].values())]
+        return (folder / "quant_config.json").is_file() and bool(sizes) and sum(sizes) >= index["metadata"]["total_size"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def spare_shards():
+    """Shards of the BF16 text encoder (13 of 14, 63 GB) that nothing reads any more once the 4-bit build is here: clips take
+    the language layers from that build and only the vision tower from the BF16 files. [] while one of them may be needed."""
+    if KEYFRAME_TE == "bf16" or not te4_ready():
+        return []
+    try:
+        names = json.loads((BF16_TE / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
+        seen = {shard for key, shard in names.items() if key.startswith("model.visual.")}
+        return sorted(set(names.values()) - seen) if seen else []
+    except (OSError, ValueError, KeyError, AttributeError):
+        return []
+
+
+def elsewhere(path):
+    """It is a link, or below one, to something outside this install."""
+    return MODELS.resolve() not in path.resolve().parents
+
+
+def slim(args):
+    """Delete what spare_shards() names. Without --yes it only says what would go. -> exit code"""
+    files = [f for f in (BF16_TE / s for s in spare_shards()) if f.is_file()]
+    if not files:
+        say("✅ 沒有可以省的檔案" if spare_shards() else "這個安裝還不能省空間：先跑完 `sh h3mac.sh setup`（要有完整的 4-bit 文字編碼器）")
+        return 0
+    if any(map(elsewhere, files)):
+        say(f"⚠️ {BF16_TE} 連到這個安裝以外的地方，別的程式可能還要用：不刪")
+        return 1
+    gb = sum(f.stat().st_size for f in files) / 1e9
+    say(f"文字編碼器原檔裡有 {len(files)} 個檔案（{gb:.0f} GB）只有 setup 轉 4-bit 時才讀，現在沒有東西會用到：\n   {BF16_TE}")
+    if not args.yes:
+        say("還沒刪。要騰出這些空間：`sh h3mac.sh slim --yes`（以後要用可以再從 Hugging Face 下載）")
+        return 0
+    for f in files:
+        f.unlink()
+    say(f"✅ 騰出 {gb:.0f} GB。成品不變，重跑 setup 也不會再下載它們")
+    return 0
+
+
 # ---------------------------------------------------------------- check
 def check(args=None, quiet=False):
     ok = True
@@ -2440,12 +2491,14 @@ def check(args=None, quiet=False):
             idx = [MODELS / folder / f for f in need if f.endswith(".safetensors.index.json")]
             for ix in idx:  # every shard the index points at
                 shards = set(json.loads(ix.read_text(encoding="utf-8"))["weight_map"].values())
+                if ix.parent == BF16_TE:
+                    shards -= set(spare_shards())
                 miss += [str(Path(ix.parent.name) / s) for s in shards if not (ix.parent / s).is_file()]
         if miss:
             out.append(f"❌ 少模型 {repo}@{rev[:7]}：{', '.join(miss[:4])}")
             ok = False
-    if not (MODELS / TE4 / "quant_config.json").is_file():
-        out.append(f"❌ 還沒做 4-bit 文字編碼器：{MODELS / TE4}")
+    if not te4_ready():
+        out.append(f"❌ {'4-bit 文字編碼器不完整' if (MODELS / TE4 / 'quant_config.json').is_file() else '還沒做 4-bit 文字編碼器'}：{MODELS / TE4}")
         ok = False
     if ok:
         out.append(f"✅ 模型齊全：{MODELS}")
@@ -2509,7 +2562,9 @@ def check(args=None, quiet=False):
         out.append(f"⚠️ {mem_line}：生成時記憶體峰值 480P 約 10 GB、720P 5 秒約 12 GB、10 秒約 19 GB，先關掉吃記憶體的程式（瀏覽器、其他模型）")
     else:
         out.append(f"✅ {mem_line}")
-    out.append(("✅" if disk > 5 else "⚠️") + f" 硬碟剩 {disk:.0f} GB" + ("" if disk > 5 else "（成品要空間）"))
+    spare = sum(f.stat().st_size for f in (BF16_TE / s for s in spare_shards()) if f.is_file() and not elsewhere(f)) / 1e9
+    out.append(("✅" if disk > 5 else "⚠️") + f" 硬碟剩 {disk:.0f} GB" + ("" if disk > 5 else "（成品要空間）")
+               + (f"；`sh h3mac.sh slim` 可以再騰出 {spare:.0f} GB（只有安裝時才讀的檔案）" if spare > 1 else ""))
     if not quiet:
         for line in out:
             say(line)
@@ -2572,8 +2627,10 @@ def hf_download_cmd(asset):
     """`hf download` of one pinned asset. One --include flag per pattern: with `--include a b`, b becomes a
     positional file name and a is silently dropped (FL2VA/model_index.json went missing that way)."""
     folder, repo, rev, include, _ = asset
+    gone = [s for s in spare_shards() if not (BF16_TE / s).is_file()] if folder == "MiniMax-H3" else []   # after `slim`
     return ([ENGINE / ".venv" / "bin" / "hf", "download", repo, "--revision", rev, "--local-dir", MODELS / folder,
-             "--max-workers", "8"] + [a for pat in include or [] for a in ("--include", pat)])
+             "--max-workers", "8"] + [a for pat in include or [] for a in ("--include", pat)]
+            + [a for s in gone for a in ("--exclude", f"FL2VA/text_encoder/{s}")])
 
 
 def setup(args):
@@ -2609,9 +2666,10 @@ def setup(args):
                     sys.exit(f"❌ {repo} 下載失敗兩次，停止（再跑一次 setup 會接著下載）")
                 say("   下載中斷，再試一次")
     say(f"④ 4-bit 文字編碼器 → {MODELS / TE4}")
-    if (MODELS / TE4 / "quant_config.json").is_file():
+    if te4_ready():
         say("   已經有了")
     else:
+        (MODELS / TE4 / "quant_config.json").unlink(missing_ok=True)
         sh([PY, ENGINE / "scripts" / "quantize_text_encoder.py", "--source", MODELS / "MiniMax-H3" / "FL2VA" / "text_encoder",
             "--output", MODELS / TE4, "--bits", "4", "--group-size", "64", "--num-layers", "50"])
     say(f"⑤ 快速路徑與生圖要的兩份權重：pDMD LoRA（1.4 GB）、FL2VA 的 W8A8 區塊（19 GB，在這台轉換）→ {MODELS}")
@@ -3565,6 +3623,8 @@ def main():
     s.add_argument("--accept-license", action="store_true",
                    help="同意 MiniMax H3 Community License（條款重點照樣印出；AI 先給使用者看過、使用者同意後才加）")
     s.add_argument("--model", metavar="NAME", help="也做好這一組社群模型，例如 v3（下載約 136 GB，做好約 64 GB；見 localguide.md）")
+    sl = sub.add_parser("slim", help="say which 63 GB only setup needed; --yes deletes them")
+    sl.add_argument("--yes", action="store_true")
     sub.add_parser("warm-cache", help="build the AdaLN cache entries of every tts / drive_audio job shape")
     r = sub.add_parser("run")
     r.add_argument("manifest")
@@ -3594,6 +3654,8 @@ def main():
         sys.exit(h3mcp.serve())
     if args.cmd == "check":
         sys.exit(0 if check() else 1)
+    if args.cmd == "slim":
+        sys.exit(slim(args))
     if args.cmd == "caps":
         print(json.dumps(capabilities(), ensure_ascii=False, indent=1))
         return

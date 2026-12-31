@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from unittest import mock
@@ -1236,6 +1237,71 @@ class Check(unittest.TestCase):
             ok = h3mac.check()
         self.assertFalse(ok)
         self.assertIn("model-00001.safetensors", out.getvalue())  # the shard the index names is missing
+
+    def test_slim_deletes_only_what_nothing_reads(self):
+        root = Path(tempfile.mkdtemp(prefix="h3mac-slim-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        models = root / "models"
+        raw, small = models / "MiniMax-H3/FL2VA/text_encoder", models / h3mac.TE4
+        raw.mkdir(parents=True)
+        small.mkdir()
+        index = "model.safetensors.index.json"
+        (raw / index).write_text(json.dumps({"weight_map": {"model.language_model.a": "1.safetensors", "lm_head.weight": "2.safetensors",
+                                                            "model.language_model.b": "3.safetensors", "model.visual.a": "3.safetensors"}}))
+        for name in "123":
+            (raw / f"{name}.safetensors").write_text("x")
+
+        def run(yes=False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = h3mac.slim(types.SimpleNamespace(yes=yes))
+            return code, sorted(f.stem for f in raw.glob("*.safetensors")), out.getvalue()
+
+        def lacks():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                h3mac.check()
+            return sorted(set(re.findall(r"text_encoder/(\d)\.safetensors", out.getvalue())))
+        asset = ("MiniMax-H3", "repo", "rev", ["FL2VA/text_encoder/*"], [f"FL2VA/text_encoder/{index}"])
+        with unittest.mock.patch.multiple(h3mac, MODELS=models, BF16_TE=raw, ASSETS=[asset]):
+            self.assertEqual(run(yes=True)[:2], (0, ["1", "2", "3"]))      # no 4-bit build yet
+            (small / "quant_config.json").write_text("{}")
+            (small / index).write_text(json.dumps({"metadata": {"total_size": 4}, "weight_map": {"a": "a.safetensors"}}))
+            self.assertEqual(run(yes=True)[:2], (0, ["1", "2", "3"]))      # one with a file missing
+            (raw / "1.safetensors").rename(root / "1")
+            self.assertEqual(lacks(), ["1"])                               # check asks for it as long as setup has to read it
+            (root / "1").rename(raw / "1.safetensors")
+            (small / "a.safetensors").write_text("x")
+            self.assertEqual(run(yes=True)[:2], (0, ["1", "2", "3"]))      # one with a file cut off
+            (small / "a.safetensors").write_text("xxxx")
+            with unittest.mock.patch.object(h3mac, "KEYFRAME_TE", "bf16"):
+                self.assertEqual(run(yes=True)[:2], (0, ["1", "2", "3"]))  # an install that reads the BF16 layers
+            self.assertNotIn("--exclude", h3mac.hf_download_cmd(asset))
+            code, left, said = run()
+            self.assertEqual((code, left, "slim --yes" in said), (0, ["1", "2", "3"], True))      # asked only
+            self.assertEqual(run(yes=True)[:2], (0, ["3"]))
+            self.assertEqual(lacks(), [])
+            cmd = [str(c) for c in h3mac.hf_download_cmd(asset)]
+            self.assertEqual([cmd[i + 1] for i, c in enumerate(cmd) if c == "--exclude"], ["FL2VA/text_encoder/1.safetensors", "FL2VA/text_encoder/2.safetensors"])
+            self.assertEqual(run(yes=True)[:2], (0, ["3"]))
+            (small / "a.safetensors").rename(root / "a")                   # broken later: check names it, setup makes it again
+            self.assertFalse(h3mac.te4_ready())
+            self.assertNotIn("--exclude", h3mac.hf_download_cmd(asset))
+            (root / "a").rename(small / "a.safetensors")
+            (raw / "3.safetensors").unlink()
+            self.assertEqual(lacks(), ["3"])                               # the vision tower stays asked for
+
+    def test_slim_leaves_another_installs_files_alone(self):
+        root = Path(tempfile.mkdtemp(prefix="h3mac-slim-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "other").mkdir()
+        (root / "models").mkdir()
+        (root / "other/1.safetensors").write_text("x")
+        (root / "models/te").symlink_to(root / "other")
+        with unittest.mock.patch.multiple(h3mac, MODELS=root / "models", BF16_TE=root / "models/te", spare_shards=lambda: ["1.safetensors"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(h3mac.slim(types.SimpleNamespace(yes=True)), 1)
+        self.assertTrue((root / "other/1.safetensors").is_file())
 
     def test_check_names_the_three_forwards_only_where_they_run(self):
         import contextlib, io

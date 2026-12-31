@@ -75,6 +75,7 @@ python scripts/h3local.py run h3job/manifest.json [--confirmed]
 sh scripts/h3mac.sh check                  # 引擎、模型、ffmpeg、可用記憶體與硬碟
 sh scripts/h3mac.sh caps                   # 這台裝好的版本會做哪些類型（JSON：types 每種 ok／reason，job_fields 是這版認得的工作欄位；只看檔案，不到一秒）
 sh scripts/h3mac.sh setup                  # 第一次：裝 uv／Python 3.12／引擎／ffmpeg，下載約 205 GB 模型（可以重跑）
+sh scripts/h3mac.sh slim                   # setup 做完後可以騰出多少：約 63 GB 只有轉檔時才讀；使用者同意後加 --yes 才刪
 sh scripts/h3mac.sh plan h3job/manifest.json [--profile …]   # 每段的規格與估計時間（JSON），不生成
 sh scripts/h3mac.sh run h3job/manifest.json [--profile preview|quality] [--confirmed]
 ```

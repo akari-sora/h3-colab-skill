@@ -66,7 +66,8 @@ first/last-frame video, TTS voice lines, audio lock (a clip driven by a recordin
 about 191 GB, three Turbo LoRAs of 2 GB each among them, and converts a 19 GB W8A8 store for the fast path; the 4-bit voice-line
 DiT, the Ref2VA W8A8 store and P-Image-OSS add about 60 GB, see `localguide.md`). Two of the LoRAs are optional: with
 `H3MAC_PICTURE_TURBO=0` or `H3MAC_REF_TURBO=v0.1` set, `setup` leaves them out and those clips use the older recipe. On an existing
-install, run `setup` once more after an update: it brings the engine up to date and fetches only what is new. Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
+install, run `setup` once more after an update (after `setup`, `h3mac.sh slim` names 63 GB that only the conversion
+reads and `slim --yes` deletes them; clips stay the same): it brings the engine up to date and fetches only what is new. Use `h3mac.sh`, not `python3`: a Mac without Xcode's command line tools has no working `python3`/`git`.
 See the "Apple Silicon Mac" part of `localguide.md`. After setup the user can also work from a browser
 (`sh <skill>/scripts/h3mac.sh ui`, see `docs/en/ui.md`), and you can be given the tools as an MCP server
 (`sh <skill>/scripts/h3mac.sh mcp`, see `docs/en/mcp.md` for the Claude Code and Codex settings).
